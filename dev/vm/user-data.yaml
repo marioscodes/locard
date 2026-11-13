@@ -1,0 +1,41 @@
+#cloud-config
+# First-boot setup for the team's dev VMs. vm.sh fills in the hostname and SSH key.
+hostname: __HOSTNAME__
+
+users:
+  # You. Passwordless sudo and the docker group: both are root-equivalent.
+  - name: dev
+    shell: /bin/bash
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_KEY__
+  # For running AI coding agents and red-team scripts: no sudo, no docker.
+  # Switch with: sudo -iu agent
+  - name: agent
+    shell: /bin/bash
+    lock_passwd: true
+
+ssh_pwauth: false
+
+package_update: true
+package_upgrade: false     # keeps first boot fast and the kernel version stable during the week
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - curl
+  - jq
+  - rsync
+  - build-essential
+  - python3-venv
+  - python3-pip
+
+runcmd:
+  - usermod -aG docker dev
+  # Headers and bpftool for the exact running kernel (bcc tools and debugging need them).
+  - apt-get install -y "linux-headers-$(uname -r)" "linux-tools-$(uname -r)" || true
+  - systemctl enable --now docker
+
+final_message: "Panopticon dev VM ready after $UPTIME seconds"
