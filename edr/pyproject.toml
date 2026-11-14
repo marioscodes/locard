@@ -1,0 +1,23 @@
+[project]
+name = "sentinel-edr"
+version = "0.1.0"
+description = "Sentinel Linux EDR sensor: finds AI agents by what their processes do"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# test: pytest, and jsonschema to check built events against contract/ (as contract/validate.py does)
+test = ["pytest>=8", "jsonschema>=4.18"]
+# eval: plots for the evaluation run (CUSUM traces, detection delay). Never needed by the sensor.
+eval = ["matplotlib>=3.8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sentinel_edr*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
