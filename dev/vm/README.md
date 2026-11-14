@@ -35,6 +35,8 @@ cd ~/panopticon && docker compose run --rm dev ./check_env.sh
 
 Windows or macOS laptop? Use VirtualBox, Hyper-V or UTM with the Ubuntu 24.04 ISO and the same specs. eBPF work needs a real Linux kernel, so not WSL.
 
+**EDR work:** recording with Tracee is described in [TRACEE.md](TRACEE.md).
+
 ## Getting code into the VM
 
 Pick one:

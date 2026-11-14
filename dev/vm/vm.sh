@@ -170,6 +170,25 @@ cmd_sync() {
     -e "ssh $(printf '%q ' "${o[@]}")" "$src/" "dev@127.0.0.1:$dest/"
 }
 
+cmd_tracee() {
+  running || die "'$VM_NAME' isn't running"
+  vm_ssh 'test -x ~/panopticon/dev/vm/tracee.sh' || die "tracee.sh isn't in the VM: run ./dev/vm/vm.sh sync first"
+  # shellcheck disable=SC2029  # arguments are quoted here on purpose, expanded in the VM
+  vm_ssh "cd ~/panopticon && ./dev/vm/tracee.sh $(printf '%q ' "$@")"
+}
+
+cmd_fetch() {
+  local src="${1:-recordings}"
+  local dest="${2:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/edr/recordings}"
+  need rsync "Install rsync on this machine."
+  running || die "'$VM_NAME' isn't running"
+  vm_ssh "test -d ~/$(printf '%q' "$src")" || die "no ~/$src in the VM yet: nothing has been recorded (./dev/vm/tracee.sh record NAME inside the VM, as dev, not with sudo)"
+  local o; mapfile -t o < <(ssh_opts)
+  mkdir -p "$dest"
+  info "Copying $VM_NAME:~/$src → $dest (never deletes anything here)"
+  rsync -az -e "ssh $(printf '%q ' "${o[@]}")" "dev@127.0.0.1:$src/" "$dest/"
+}
+
 cmd_stop() {
   running || { info "'$VM_NAME' isn't running"; rm -f "$PIDFILE"; return; }
   info "Shutting down '$VM_NAME'"
@@ -232,6 +251,8 @@ Usage: ./vm.sh COMMAND        (settings via environment variables, see the top o
   wait                wait until first-boot setup is done, then check kernel and BTF
   ssh [CMD]           log in, or run one command
   sync [SRC] [DEST]   copy a folder into the VM (default: this git repo → ~/panopticon)
+  fetch [SRC] [DEST]  copy a folder out of the VM (default: ~/recordings → edr/recordings/)
+  tracee ARGS         run dev/vm/tracee.sh inside the VM, e.g. tracee record smoke 20 (see TRACEE.md)
   stop                shut down cleanly
   snapshot NAME       save the stopped VM's state
   restore NAME        roll the stopped VM back
@@ -245,7 +266,7 @@ EOF
 }
 
 case "${1:-help}" in
-  create|start|wait|ssh|sync|stop|snapshot|restore|snapshots|status|destroy|help)
+  create|start|wait|ssh|sync|fetch|tracee|stop|snapshot|restore|snapshots|status|destroy|help)
     c="$1"; shift || true; "cmd_$c" "$@" ;;
   ssh-config) cmd_ssh_config ;;
   -h|--help) cmd_help ;;
