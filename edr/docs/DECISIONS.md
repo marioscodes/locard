@@ -2,7 +2,7 @@
 
 Marios makes these. Agents follow the decided ones (`E-n`) and stop at the open ones (`Q-n`) (see `../AGENTS.md`).
 Open questions are numbered `Q-n` so they don't clash with task numbers (`T<n>`). Older entries say "was T-n": that is the same question under its old name.
-Ideas for later go in `BACKLOG.md`, not here.
+Ideas for later go in `BACKLOG.md`, not here. The long reasoning behind a decision (examples, rejected options, what judges may ask) goes in `RATIONALE.md`.
 To change a decided one, add a new entry that replaces it; don't edit the old one.
 
 ## Decided
@@ -28,11 +28,10 @@ To change a decided one, add a new entry that replaces it; don't edit the old on
 | E17 | (was T-8) `python3 -c`, `bash -c` and a REPL with no script give the bare interpreter (`python3`, `bash`) | Inline code has no stable name to pool baselines on; the real command shows up as the child's own exec. |
 | E18 | (was T-10) Interpreters that get `interpreter:script` identities: `python*`, `node`, `bash`, `sh`, `dash`, `zsh`, `perl`, `ruby`, `bun`, `deno`. Everything else is a plain binary named by its file | Covers the agents and tools we expect; extend by a new decision. |
 | E19 | (was T-7) A chain longer than the contract's 16 entries keeps the **16 nearest the process** | The near end is the evidence (the agent and what it ran); no made-up `"…"` entries in a field of real identities. The contract has no truncation flag; see BACKLOG B1. |
-
-## Open
-
-The advisor's recommendation is given for each; Marios decides.
-
-| # | Question | Recommendation |
-|---|---|---|
-| Q-9 | (was T-9) What Tracee shows when a `#!` script is run directly | **Unverified.** Prediction: `pathname` = the script, argv rewritten by the kernel; `#!/usr/bin/env node` gives two Execs in one PID (`env`, then `node`). Check on `benign-01` before T1 is final. |
+| E20 | The interpreter name comes from `pathname`, not `argv[0]`. Python keeps its major version (`python3.12`→`python3`, `python2.7`→`python2`); other E18 interpreters drop trailing digits and dots (`node20`→`node`, `perl5.38`→`perl`) | The kernel gives `pathname`; `argv[0]` is set by the caller and can be faked (`exec -a`). See RATIONALE.md. |
+| E21 | For a script path, identity uses the file name without its last suffix (`Path.stem`): `run.server.py`→`run.server`, `.bashrc` stays. Module names after `-m` are kept whole (`python3:http.server`) | One rule, no extension list. Known flaw: `tool-1.2`→`tool-1` (rare, harmless for pooling). See RATIONALE.md. |
+| E22 | Other inline-code flags give the bare interpreter like `-c` (E17): `node -e/--eval/-p`, `perl -e/-E`, `ruby -e`. `--flag=value` and attached forms (`-Wignore`) are one argument; after `--` the next argument is the script | Same reasoning as E17, applied to every interpreter in E18. |
+| E23 | Requirements for `identity()`, in priority order: **R1 safe** (only file-name characters, length cap; never command text, code or secrets), **R2 fails toward the bare interpreter** when unsure, **R3 precise where it matters** (agents, common dev tools), **R4 maintainable**: no hardcoded tables in code; interpreter rules live in a data file that can be extended without code changes. R4 applies to the whole package: lists and fitted constants go in data files with source comments | Identity leaves the laptop in `process_chain` and is the pooling key for lineage and baselines: a wrong label leaks data and causes false alarms; a coarse one only loses detail. Replaces the E23 proposal (more flag lists). T1 is paused until the card is rewritten. See RATIONALE.md. |
+| E24 | Recordings are automated (approved Sun 15). A scenario is a bash script with a metadata header; session labels come from the header, never typed by hand; each run has a seed (saved) that varies order, pauses and inputs; each run has a `run_id` placed in the scenario's command line so evaluation finds the scenario's process tree in the recording; a laptop runner drives `vm.sh` batch by batch | Marios's VM time is the bottleneck; labels typed by hand are the most common error. See RATIONALE.md. |
+| E25 | Evaluation splits by **scenario family** (whole families held out), and hand-recorded and real-agent sessions form a separate test set, reported separately | Scripted sessions are more regular than people; without this we partly measure how well we recognise our own scripts. Refines the 60/20/20 rule. |
+| E26 | A fake AI endpoint runs in the VM: Python stdlib, HTTPS on `127.10.0.x:443`, reached through **real DNS** (`dnsmasq` behind `systemd-resolved`), never `/etc/hosts`. AI domains come from one data file, `edr/config/ai_domains.toml` | Enrollment maps IP → domain from DNS answers; `/etc/hosts` makes no DNS packet, so every AI recording would be silently wrong. A whole `127.10/16` block is loopback on Linux, so no network setup and never a real IP. |
