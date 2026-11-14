@@ -1,0 +1,26 @@
+# Which kernel events Tracee records for the EDR sensor.
+# Used by dev/vm/tracee.sh now, and by the tracee service in docker-compose later.
+# Tested against aquasec/tracee:0.24.1. If you change the version, re-check the event names.
+#
+# No filters on purpose: we record everything for these six events and do all filtering
+# in Python (reader.py, enroll.py), so a recording can be replayed against any detector
+# version. That makes recordings big (security_file_open is noisy); keep sessions short.
+apiVersion: tracee.aquasec.com/v1beta1
+kind: Policy
+metadata:
+  name: panopticon-edr
+  annotations:
+    description: Process, file and network events for the Panopticon EDR sensor
+spec:
+  scope:
+    - global
+  rules:
+    # Process tree: spawn, program change, exit
+    - event: sched_process_fork
+    - event: sched_process_exec
+    - event: sched_process_exit
+    # Files opened (taint sources, canaries, model files)
+    - event: security_file_open
+    # Outgoing connections (AI endpoints) and DNS answers (IP -> domain)
+    - event: security_socket_connect
+    - event: net_packet_dns
