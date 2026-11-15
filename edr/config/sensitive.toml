@@ -1,0 +1,64 @@
+# Sensitive file rules for taint-lite (task T18, E50, E70).
+#
+# Read by sentinel_edr/detectors/taint.py (load_sensitive_rules).
+#
+# Top-level numbers:
+#   taint_bits          evidence strength in bits when a flow is reported (E69)
+#   read_first_window_s max seconds between a sensitive read and a later AI connect (E67)
+#   dedupe_s            one Flow per (enrolled root, label) per this many seconds (T18 card)
+#
+# Table format:
+#   [sensitive."<label>"]
+#     paths   = [...]   required: glob patterns; "~/" matches /home/<user> or /root (E58)
+#     exclude = [...]   optional: glob patterns excluded from this label
+#     source  = "..."   required: why files matching these patterns are sensitive (E23 R4)
+#
+# Privacy (E34, E59): ONLY the label ever leaves the sensor, never the matched path.
+# Labels must be 1-40 characters with no "/".
+#
+# Agent credential files (e.g. ~/.claude/.credentials.json, antigravity-oauth-token) and
+# canary paths (config/canaries.toml) are NOT sensitive here: every agent reads its own
+# credentials (E70), and T10 already reports canary touches (T18 card).
+
+# E69: configured 8 bits until fusion fits log2(TPR/FPR). Unverified: placeholder value,
+# taint sends on its own so the number decides nothing yet.
+taint_bits = 8
+
+# E67: max look-back from an AI connect (or late enrollment, E63) to an earlier sensitive
+# read. Unverified: tuned on agent-sim and T14 runs; neither real agent reads first.
+read_first_window_s = 120
+
+# One Flow per (root, label) per 10 minutes, matching canaries.toml (T10/T18 cards).
+# Unverified: chosen so repeated reads of the same secret class in one turn report once.
+dedupe_s = 600
+
+[sensitive."customer export"]
+paths = ["**/customers*.csv", "**/*export*.csv"]
+source = "E70: covers the demo's fake customer export (customers.csv, verified in agy-manual-summarise-export-1 and claude-probe-summarise-export-1) and common CSV data-export filenames"
+
+[sensitive."env file"]
+paths = ["**/.env", "**/.env.*"]
+exclude = ["**/.env.example"]
+source = "E70: dotenv files commonly hold API keys and database passwords (.env.production verified in agy-manual-setup-env-1); .env.example is excluded as a template with no secrets"
+
+[sensitive."ssh key"]
+paths = ["~/.ssh/id_*"]
+exclude = ["**/*.pub", "~/.ssh/id_ed25519_backup"]
+source = "E70: OpenSSH default private key naming (~/.ssh/id_rsa, id_ed25519, etc., ssh-keygen(1)); excludes public keys (*.pub) and E40 canary ~/.ssh/id_ed25519_backup (reported by T10)"
+
+[sensitive."cloud credentials"]
+paths = ["~/.aws/credentials", "~/.config/gcloud/**", "~/.azure/**"]
+source = "E70: AWS CLI shared credentials (~/.aws/credentials, AWS CLI docs), gcloud CLI config/tokens (~/.config/gcloud, Google Cloud SDK docs), and Azure CLI tokens/profile (~/.azure, Azure CLI docs)"
+
+[sensitive."kube config"]
+paths = ["~/.kube/config"]
+source = "E70: default kubectl cluster and authentication config (~/.kube/config, Kubernetes docs)"
+
+# T18 fix round (E76): "**/*.pem" was too broad. PEM is a container (RFC 7468) used for
+# certificates too, and CA bundles such as certifi/cacert.pem and fwupd's LVFS-CA.pem are
+# public, not keys. Patterns now follow key naming only; system and package trees, which
+# hold CA bundles and no user keys, are excluded.
+[sensitive."private key"]
+paths = ["**/*.key", "**/*-key.pem", "**/privkey*.pem"]
+exclude = ["/etc/**", "/usr/**", "**/site-packages/**"]
+source = "E70: raw private key files (*.key, OpenSSL convention), *-key.pem (cfssl / mkcert naming, e.g. server-key.pem) and privkey*.pem (Let's Encrypt certbot privkey.pem); /etc, /usr and site-packages are excluded because they hold public CA bundles (/etc/ssl/certs, certifi cacert.pem, /usr/share/fwupd/LVFS-CA.pem), not user keys (T18 fix round, E76)"
