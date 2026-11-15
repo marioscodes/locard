@@ -1,0 +1,53 @@
+# mon-night.toml: Monday-night batch (T27, E77): real-network benign + hard negatives.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/mon-night.toml   (dev/vm/SCENARIOS.md)
+#
+# Structure:
+#  - 7 net: open benign scenarios x 5 seeds = 35 runs (grouped first -> one VM mode at start)
+#  - 3 net: restricted ai-no-agent hard negatives x 5 seeds = 15 runs (one mode change to restricted)
+#  - Total: 50 runs, ~3 h scenario time (about 3.5 h with recording start/stop overhead).
+#
+# Seeds: 1301-2205 (disjoint from night-1.toml's 101-1206).
+
+# ---- benign, real network (net: open, 35 runs) ----
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [1301, 1302, 1303, 1304, 1305]
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [1401, 1402, 1403, 1404, 1405]
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [1501, 1502, 1503, 1504, 1505]
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [1601, 1602, 1603, 1604, 1605]
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [1701, 1702, 1703, 1704, 1705]
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [1801, 1802, 1803, 1804, 1805]
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [1901, 1902, 1903, 1904, 1905]
+
+# ---- ai-no-agent hard negatives (net: restricted, 15 runs) ----
+
+[[run]]
+scenario = "ai-no-agent/python/commit-message.sh"
+seeds = [2001, 2002, 2003, 2004, 2005]
+
+[[run]]
+scenario = "ai-no-agent/python/pytest-api.sh"
+seeds = [2101, 2102, 2103, 2104, 2105]
+
+[[run]]
+scenario = "ai-no-agent/python/ide-helper.sh"
+seeds = [2201, 2202, 2203, 2204, 2205]

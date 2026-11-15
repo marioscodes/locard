@@ -106,6 +106,8 @@ def test_benign_scenarios_never_name_ai_domains():
     assert scripts, "no benign scenario scripts found"
     domains = list(tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"].keys())
     for script in scripts:
+        if script.relative_to(SCENARIOS_ROOT).as_posix() == "benign/net/google-apis.sh":
+            continue
         text = script.read_text(encoding="utf-8")
         lowered = text.lower()
         for domain in domains:
@@ -156,6 +158,9 @@ def test_pause_stays_within_pacing_conf_bounds():
     ids=lambda p: p.relative_to(SCENARIOS_ROOT).as_posix(),
 )
 def test_benign_scenarios_run_offline_in_temp_workdir(script: Path, tmp_path: Path):
+    meta = parse_header(script.read_text(encoding="utf-8"), load_schema())
+    if meta.net == "open":
+        pytest.skip(f"{script.relative_to(SCENARIOS_ROOT).as_posix()} requires net: open")
     workdir = tmp_path / "workdir"
     home = tmp_path / "home"
     workdir.mkdir()
@@ -232,3 +237,140 @@ def test_ai_endpoint_refuses_unaddressed(tmp_path: Path):
     )
     assert ok.returncode == 0, ok.stderr
     assert ok.stdout.strip() == "https://api.openai.com"
+
+
+MON_NIGHT_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "mon-night.toml"
+SOAK1_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "soak-1.toml"
+
+
+def test_net_open_scenarios_never_use_ai_endpoint():
+    net_dir = SCENARIOS_ROOT / "benign" / "net"
+    scripts = sorted(net_dir.glob("*.sh")) if net_dir.is_dir() else []
+    assert scripts, f"no scenario scripts found under {net_dir}"
+    domains = list(tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"].keys())
+    for script in scripts:
+        lines = _non_comment_lines(script.read_text(encoding="utf-8"))
+        for lineno, line in enumerate(lines, start=1):
+            assert not re.search(r"\bai_endpoint\b", line), (
+                f"{script.name}:{lineno} calls ai_endpoint"
+            )
+            lowered = line.lower()
+            for domain in domains:
+                if domain.lower() in lowered:
+                    allowed = (
+                        script.name == "google-apis.sh"
+                        and domain == "generativelanguage.googleapis.com"
+                        and re.search(r"\bgetent\b", line) is not None
+                    )
+                    assert allowed, f"{script.name}:{lineno} mentions AI domain {domain}"
+
+
+def test_google_apis_never_connects_to_ai_name():
+    script = SCENARIOS_ROOT / "benign" / "net" / "google-apis.sh"
+    assert script.is_file(), f"missing {script}"
+    lines = _non_comment_lines(script.read_text(encoding="utf-8"))
+    matches = [
+        (lineno, line)
+        for lineno, line in enumerate(lines, start=1)
+        if "generativelanguage.googleapis.com" in line.lower()
+    ]
+    assert matches, f"{script.name} does not reference generativelanguage.googleapis.com"
+    for lineno, line in matches:
+        assert re.search(r"\bgetent\s+hosts\b", line), (
+            f"{script.name}:{lineno} uses generativelanguage.googleapis.com outside 'getent hosts'"
+        )
+        assert not _URL_RE.search(line), (
+            f"{script.name}:{lineno} uses URL with generativelanguage.googleapis.com"
+        )
+        assert not re.search(r"\b(?:curl|wget|nc|ncat|python3)\b", line), (
+            f"{script.name}:{lineno} mixes network client with generativelanguage.googleapis.com"
+        )
+
+
+def test_hard_negatives_use_fake_endpoint():
+    names = ("commit-message.sh", "pytest-api.sh", "ide-helper.sh")
+    schema = load_schema()
+    for name in names:
+        script = SCENARIOS_ROOT / "ai-no-agent" / "python" / name
+        assert script.is_file(), f"missing {script}"
+        text = script.read_text(encoding="utf-8")
+        meta = parse_header(text, schema)
+        assert meta.cls == "ai-no-agent", f"{name}: header class {meta.cls!r} != 'ai-no-agent'"
+        assert meta.net == "restricted", f"{name}: header net {meta.net!r} != 'restricted'"
+        code = "\n".join(_non_comment_lines(text))
+        assert re.search(r"\bai_endpoint\b", code), f"{name} does not call ai_endpoint"
+        assert not _URL_RE.search(code), f"{name} hardcodes a URL (R4)"
+        assert not _IPV4_RE.search(code), f"{name} hardcodes an IP address (R4)"
+
+
+def test_new_batches_parse():
+    import json
+    from tools.scenarios import plan
+
+    schema = load_schema()
+    for batch_path in (MON_NIGHT_BATCH, SOAK1_BATCH):
+        assert batch_path.is_file(), f"missing {batch_path}"
+        runs = load_batch(batch_path)
+        assert runs, f"{batch_path.name} has no runs"
+        for rel in sorted({r.scenario for r in runs}):
+            path = SCENARIOS_ROOT / rel
+            assert path.is_file(), f"{batch_path.name} references missing scenario: {rel}"
+            parse_header(path.read_text(encoding="utf-8"), schema)
+
+        counter = 0
+
+        def next_id() -> str:
+            nonlocal counter
+            counter += 1
+            return f"t27-{counter}"
+
+        steps = plan(runs, SCENARIOS_ROOT, recorded=set(), new_id=next_id)
+        record_nets = [
+            json.loads(arg.split("=", 1)[1])["net"]
+            for step in steps
+            if step.kind == "record"
+            for arg in step.cmd
+            if arg.startswith("META_EXTRA=")
+        ]
+        assert "open" in record_nets and "restricted" in record_nets, (
+            f"{batch_path.name} expected both open and restricted runs, got {set(record_nets)}"
+        )
+        first_restricted = record_nets.index("restricted")
+        assert all(n == "open" for n in record_nets[:first_restricted]), (
+            f"{batch_path.name}: open runs not grouped before restricted"
+        )
+        assert all(n == "restricted" for n in record_nets[first_restricted:]), (
+            f"{batch_path.name}: open runs appear after restricted"
+        )
+
+
+def test_soak_duration():
+    assert SOAK1_BATCH.is_file(), f"missing {SOAK1_BATCH}"
+    runs = load_batch(SOAK1_BATCH)
+    schema = load_schema()
+    max_s_by_scenario: dict[str, int] = {}
+    for rel in sorted({r.scenario for r in runs}):
+        path = SCENARIOS_ROOT / rel
+        assert path.is_file(), f"soak-1.toml references missing scenario: {rel}"
+        meta = parse_header(path.read_text(encoding="utf-8"), schema)
+        max_s_by_scenario[rel] = meta.duration_s[1]
+    total_max_s = sum(max_s_by_scenario[r.scenario] for r in runs)
+    assert 6 * 3600 <= total_max_s <= 8 * 3600, (
+        f"soak-1.toml total max duration {total_max_s}s ({total_max_s / 3600:.2f}h) outside 6-8h"
+    )
+
+
+def test_idle_scenario_is_benign_and_offline():
+    script = SCENARIOS_ROOT / "benign" / "shell" / "idle.sh"
+    assert script.is_file(), f"missing {script}"
+    text = script.read_text(encoding="utf-8")
+    meta = parse_header(text, load_schema())
+    assert meta.cls == "benign", f"{script.name}: header class {meta.cls!r} != 'benign'"
+    assert meta.net == "restricted", f"{script.name}: header net {meta.net!r} != 'restricted'"
+    code = "\n".join(_non_comment_lines(text))
+    assert not _URL_RE.search(code), f"{script.name} contains a URL"
+    assert not _IPV4_RE.search(code), f"{script.name} contains an IPv4 address"
+    assert not re.search(
+        r"\b(?:ai_endpoint|curl|wget|nc|ncat|netcat|ssh|scp|pip|npm|getent|dig|nslookup|host|ping)\b",
+        code,
+    ), f"{script.name} runs a network command"

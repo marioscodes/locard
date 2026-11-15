@@ -38,7 +38,7 @@ for flag in "$@"; do
       # What eval/edr/scenarios/ needs (T11b; dev/vm/SCENARIOS.md "Writing a scenario").
       # libc6-dev: C headers (stdio.h); only a "Recommends" of gcc, so --no-install-recommends
       # would leave it out. npm: Ubuntu packages it apart from nodejs; npm-test.sh needs it.
-      "${APT[@]}" git make gcc libc6-dev python3-pytest nodejs npm curl
+      "${APT[@]}" git make gcc libc6-dev python3-pytest python3-venv nodejs npm curl
       echo "Scenario tools: $(git --version), $(make --version | head -n 1), gcc $(gcc -dumpversion)," \
            "pytest $(python3 -m pytest --version 2>&1 | tail -n 1), node $(node --version), npm $(npm --version)"
       ;;

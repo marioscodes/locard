@@ -1,0 +1,235 @@
+# soak-1.toml: benign soak batch for host-hours (T27, E77, E81).
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/soak-1.toml
+#
+# Structure:
+#  - Open group first (21 runs, max 7560 s = 2.10 h): 3 seeds each of the 7 benign/net/ scenarios,
+#    in seeded order.
+#  - Restricted group second (34 runs, max 17430 s = 4.84 h): 3 seeds each of night-1's 8 benign
+#    scenarios (24 runs, max 5430 s) interleaved in seeded order with 10 idle.sh gaps (max 12000 s).
+#  - Total: 55 runs, sum of max duration_s = 24990 s (6.94 h; inside 6-8 h).
+#
+# Seeds: 3001-4510 (disjoint from night-1.toml and mon-night.toml).
+
+# ---- net: open benign (21 runs, seeded order) ----
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3401]
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3001]
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3601]
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3201]
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3301]
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3501]
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3101]
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3202]
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3502]
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3002]
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3602]
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3402]
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3102]
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3302]
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3503]
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3103]
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3603]
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3003]
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3303]
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3203]
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3403]
+
+# ---- net: restricted benign + idle gaps (34 runs, seeded order) ----
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4101]
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3701]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4501]
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4201]
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3801]
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4401]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4502]
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3901]
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4301]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4503]
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4001]
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3702]
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4102]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4504]
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4302]
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4202]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4505]
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3802]
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3902]
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4402]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4506]
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4002]
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4203]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4507]
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3703]
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4303]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4508]
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4103]
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3803]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4509]
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4403]
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3903]
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4003]
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4510]
