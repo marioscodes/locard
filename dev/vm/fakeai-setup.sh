@@ -2,6 +2,9 @@
 # fakeai-setup.sh: install the fake AI endpoint INSIDE the VM (T11c, E26). Run by Marios:
 #   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh           install or update (safe to run again)
 #   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh --remove  undo everything this script did
+#   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh off       fake DNS answers off (T14, E45)
+#   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh on        fake DNS answers on again
+#   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh status    is the fake DNS on or off?
 # The first run needs the network (apt installs dnsmasq-base); start the VM WITHOUT NET_RESTRICT.
 # Later runs and the endpoint itself work with NET_RESTRICT=1 (everything stays on loopback).
 #
@@ -18,6 +21,9 @@
 #             /etc/systemd/system/fakeai.service         the HTTPS server, user fakeai, only CAP_NET_BIND_SERVICE
 #             /etc/systemd/system/fakeai-dns.service     dnsmasq with the config above
 #   services  fakeai, fakeai-dns (enabled, started); systemd-resolved (restarted to read the drop-in)
+# off / on (T14, E45): real agents (agy) must reach the real AI servers, so `off` stops only the
+# fake DNS (fakeai-dns) and removes the resolved drop-in that routes the AI domains to it. The fake
+# HTTPS server, the certificate and the user stay installed, so `on` is quick and needs no network.
 # It never edits /etc/hosts, /etc/resolv.conf or DNS for any name outside ai_domains.toml.
 set -euo pipefail
 
@@ -53,10 +59,46 @@ remove() {
   say "removed. dnsmasq-base stays installed (harmless, nothing runs it): apt-get remove dnsmasq-base"
 }
 
+# dns_switch off|on: the T14 switch. `off` stops fakeai-dns and removes the resolved drop-in, then
+# restarts systemd-resolved, so the AI domains resolve through the normal DNS again. `on` writes the
+# drop-in back (rendered from the installed copy of ai_domains.toml) and starts fakeai-dns. Safe to
+# repeat. Needs a finished install; says so if not.
+dns_switch() {
+  [[ -f "$ETC/ai_domains.toml" && -f "$OPT/fakeai.py" ]] \
+    || { echo "fake endpoint not installed: run 'sudo $0' first" >&2; exit 1; }
+  case "$1" in
+    off)
+      say "fake DNS off: the AI domains resolve normally again"
+      systemctl stop fakeai-dns.service
+      rm -f "$DROPIN"
+      ;;
+    on)
+      say "fake DNS on: the AI domains go to the fake endpoint"
+      install -d -m 0755 "$(dirname "$DROPIN")"
+      python3 -I "$OPT/fakeai.py" render-resolved --domains "$ETC/ai_domains.toml" > "$DROPIN.new"
+      chmod 0644 "$DROPIN.new"
+      mv "$DROPIN.new" "$DROPIN"
+      systemctl start fakeai-dns.service
+      ;;
+  esac
+  systemctl restart systemd-resolved
+}
+
+# status: "on" when the drop-in exists and fakeai-dns runs, else "off".
+dns_status() {
+  if [[ -f "$DROPIN" ]] && systemctl is-active --quiet fakeai-dns.service; then
+    echo "fake DNS: on"
+  else
+    echo "fake DNS: off"
+  fi
+}
+
 case "${1:-}" in
   "") ;;
   --remove) remove; exit 0 ;;
-  *) echo "usage: sudo $0 [--remove]" >&2; exit 1 ;;
+  off|on) dns_switch "$1"; dns_status; exit 0 ;;
+  status) dns_status; exit 0 ;;
+  *) echo "usage: sudo $0 [--remove | off | on | status]" >&2; exit 1 ;;
 esac
 
 for f in "$SRC_PY" "$SRC_DOMAINS" "$SRC_RESP/routes.toml" "$SRC_RESP/latency.toml"; do

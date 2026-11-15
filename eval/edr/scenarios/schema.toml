@@ -12,8 +12,9 @@ user = ["dev", "agent"]
 # Header `# net:`. Source: dev/vm/vm.sh NET_RESTRICT (0 = open, 1 = restricted).
 net = ["restricted", "open"]
 # Header `# ai_agent:`. Source: T11a card ("none | agent-sim | claude | ..."); agent-sim is
-# card T12 (Q-12), claude the real-agent sessions (Q-11). Add others when a scenario needs them.
-ai_agent = ["none", "agent-sim", "claude"]
+# card T12 (Q-12), claude the real-agent sessions (Q-11); agy (Antigravity CLI, Gemini) is the
+# real agent of card T14 / E45. Add others when a scenario needs them.
+ai_agent = ["none", "agent-sim", "claude", "agy"]
 # Header `# exfil:`. Source: T11a card; taint and canary are the two exfil detectors in
 # docs/Panopticon_Architecture.html.
 exfil = ["none", "taint", "canary"]

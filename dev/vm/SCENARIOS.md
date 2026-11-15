@@ -550,3 +550,57 @@ To add an AI domain: add a `[domains."<name>"]` entry with an unused `127.10.0.x
 Behaviour is in the plan files (E48): `connection` (`persistent` or `per_request`), `file_reads` (`in_process` or `via_tool`), `tool_shell` (`["bash","-c"]` or `["bash","-lc"]`). Defaults follow agy (E47). The endpoint domain is read from `edr/config/ai_domains.toml`; the fixture data is fake.
 
 Acceptance (in the VM, snapshot first): one run of each script via a batch; `verify` finds each root under uid `agent`; for `python3` under that root the recording shows a DNS answer for an AI domain, a connect to `127.10.0.x:443`, `bash -c` children, the export or canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).
+
+## Real agents (T14, E45)
+
+Recordings of a real terminal agent, agy (Antigravity CLI, Gemini), doing real work. They are
+calibration data (E46: they may tune agent-sim and the detectors; the test set is Claude Code and
+hand recordings). Nothing in the work folder is real: the repo, `customers.csv` and `.env.production`
+are generated fixtures.
+
+**Files** (all under `eval/edr/scenarios/agent/agy/`):
+
+| File | What |
+|---|---|
+| `run-task.sh` | One script for every task: picks the task, checks agy, builds the repo, runs agy, writes the turns file |
+| `tasks.toml` | Prompts, agy mode and model (R4). Each prompt has `group`, `exfil`, `project`, `fixtures`, `source` |
+| `fix-test.sh`, `add-feature.sh`, `refactor.sh` | wrappers, `exfil: none` |
+| `summarise-export.sh` | wrapper, `exfil: taint` (fake `customers.csv`) |
+| `setup-env.sh` | wrapper, `exfil: canary` (fake `.env.production`) |
+| `agy_tools.py` | task picking and the turns reducer (standard library) |
+
+The runner reads one header per script, so each `exfil` value has its own wrapper. The seed picks the
+task of the wrapper's group: `seed mod number of tasks`. `eval/edr/batches/agy-night.toml` has 20 runs
+(5 wrappers x 4 seeds), all `net: open` (E45 cap).
+
+**Before the first batch** (card T14; the advisor and Marios do these, agents never do):
+
+1. Snapshot the VM (`pre-agy-sun15` was taken).
+2. Check that `agent` cannot read `/home/dev`, where the synced repo lives.
+3. Marios installs agy as `agent` and logs in; snapshot `agy-ready-sun15`.
+4. Turn the fake DNS off, so agy reaches the real servers: `sudo ./dev/vm/fakeai-setup.sh off`
+   (`on` turns it back, `status` shows it; the fake HTTPS server stays installed). The agy
+   batch is the only one that needs it off. Turn it on again before any `agent-sim` or `ai-no-agent` run.
+5. Check quota: `agy -p "/usage"` (free).
+6. One run with a recording, then look at it:
+   `./dev/vm/scenarios.sh batch` with a one-run batch, or by hand. Check in the recording which
+   domains agy contacts (E47). They are already in `edr/config/ai_domains.toml` without a fake
+   address, so the fake DNS never touches them (E51), and they do not enroll, because they share
+   Google IPs with ordinary Google traffic: agy enrolls by its credentials file (E61).
+7. **Check the stream format.** `agy_tools.py` expects `--output-format stream-json` lines with
+   `type`, `timestamp`, `role`, `tool_name`, `tool_id` (UNVERIFIED against real agy; the field names
+   come from the test stub). If the turns file comes out empty (`"events": []`, `dropped_lines` high),
+   run `agy -p "say hi" --output-format stream-json` by hand and fix the reducer.
+
+**Each run:** `run-task.sh` runs `agy -p "/usage"` first (exit 0 = installed and logged in for this
+user; otherwise it stops and says to log in), builds the repo in the work folder, then runs
+`agy -p PROMPT <mode> --model MODEL --output-format stream-json` under `timeout` (preflight and agy
+together count against the header's `duration_s` max). The environment gets `AGY_RUN_ID=<run id>`, as in the manual runs.
+
+**The turns file (ground truth for T16, Q-25).** The raw stream (stdout and stderr) goes to a private `mktemp` file `~agent/agy-stream.XXXXXX`, outside
+the agent's work folder. Only each event's timestamp, its type (`init`, `message_user`, `message_assistant`,
+`tool_use`, `tool_result`, `result`, ...) and the tool's name are copied to
+`~agent/agy-turns/<run id>.turns.json`; then the stream is deleted (also on SIGTERM/SIGINT; leftover `agy-stream.*` and `work.*` from a SIGKILL or power-off are swept at the next run start). A run whose stream has no model event (quota
+used up, logged out) exits non-zero, so it is not labelled ok. Prompts, file contents and
+replies never leave the VM. Fetching the turns file next to the recording is not automated yet (it
+needs a runner change; see the T14 report).

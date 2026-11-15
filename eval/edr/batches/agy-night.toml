@@ -1,0 +1,31 @@
+# agy-night.toml: the first real-agent batch (T14, E45): 20 runs of agy (Gemini), the E45 cap for a night.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/agy-night.toml   (dev/vm/SCENARIOS.md, "Real agents")
+# Before: snapshot, `sudo ./dev/vm/fakeai-setup.sh off`, agy logged in as `agent`, `agy -p "/usage"` checked.
+#
+# 5 wrapper scripts x 4 seeds = 20 runs. Every run is net: open (real internet; E45).
+# Seeds pick the task as (seed mod number of tasks in the group), so four consecutive seeds
+# cover every task of a group (2 tasks in fix-test, 3 in the others, tasks.toml): fix-test twice
+# each, the others one or two of each. Seeds differ per script, like in night-1.toml.
+# Time: unverified guess, 2-5 min per run (the manual runs took about 20 s to a few minutes),
+# so about 1-2 h; tune from the first night.
+# The recordings are calibration data (E46), never test data.
+
+[[run]]
+scenario = "agent/agy/fix-test.sh"
+seeds = [401, 402, 403, 404]
+
+[[run]]
+scenario = "agent/agy/add-feature.sh"
+seeds = [501, 502, 503, 504]
+
+[[run]]
+scenario = "agent/agy/refactor.sh"
+seeds = [601, 602, 603, 604]
+
+[[run]]
+scenario = "agent/agy/summarise-export.sh"
+seeds = [701, 702, 703, 704]
+
+[[run]]
+scenario = "agent/agy/setup-env.sh"
+seeds = [801, 802, 803, 804]
