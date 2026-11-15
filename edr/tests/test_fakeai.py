@@ -141,7 +141,8 @@ def test_every_domain_entry_has_a_source():
     domains = load_domains(DOMAINS_PATH)
     raw = tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))
     entries = raw["domains"]
-    assert set(entries.keys()) == set(domains.keys())
+    # E51: load_domains returns only addressed domains; unaddressed real-agent entries stay in raw.
+    assert set(domains.keys()) <= set(entries.keys())
     for domain, entry in entries.items():
         source = entry.get("source")
         assert isinstance(source, str) and source.strip(), f"{domain} missing non-empty 'source'"

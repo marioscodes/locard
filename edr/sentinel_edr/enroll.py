@@ -100,9 +100,31 @@ class AiConfigRule:
 
 @dataclass(frozen=True)
 class AiSignalRules:
-    ai_domains: frozenset[str]  # lower case, no trailing dot
+    ai_domains: frozenset[str]  # enrolling domains only; lower case, no trailing dot
     model_files: tuple[ModelFileRule, ...]
     ai_configs: tuple[AiConfigRule, ...]
+    # E66/E70 (T17): EVERY listed domain -> vendor, enrolling or not. Defaults to empty so older
+    # callers that build rules by hand still work.
+    destinations: tuple[tuple[str, str], ...] = ()
+
+    def ai_destination_for(self, name: str) -> str | None:
+        """The listed AI domain (enrolling or not) that ``name`` equals or is a subdomain of.
+
+        Same matching as ``ai_domain_for`` (E39). Taint uses this one (E66), so a domain that
+        does not enroll (E61) is still a destination.
+        """
+        name = name.rstrip(".").lower()
+        for domain, _vendor in sorted(self.destinations):  # sorted: the same answer on every run
+            if name == domain or name.endswith("." + domain):
+                return domain
+        return None
+
+    def vendor_for(self, name: str) -> str | None:
+        """The vendor ("OpenAI", "Anthropic", "Google") of the listed domain matching ``name``."""
+        domain = self.ai_destination_for(name)
+        if domain is None:
+            return None
+        return dict(self.destinations)[domain] or None
 
     def ai_domain_for(self, name: str) -> str | None:
         """The listed AI domain that ``name`` equals or is a subdomain of, else None.
@@ -156,10 +178,29 @@ def _ai_config_rule(label: str, entry: dict) -> AiConfigRule:
     return AiConfigRule(label=label, patterns=patterns)
 
 
-def _load_ai_domains(path: Path) -> frozenset[str]:
-    # ai_domains.toml (T11c): [domains."api.openai.com"] address = ..., source = ...
+def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
+    """Read ai_domains.toml (T11c, T17): (enrolling domains, every domain with its vendor).
+
+    ``enroll`` is optional and defaults to true; ``false`` keeps a domain as a taint destination
+    only (E61, E66). ``address`` is not needed here (it is for fakeai.py).
+    """
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return frozenset(name.rstrip(".").lower() for name in data.get("domains", {}))
+    enrolling: set[str] = set()
+    destinations: list[tuple[str, str]] = []
+    for name, entry in data.get("domains", {}).items():
+        domain = name.rstrip(".").lower()
+        flag = entry.get("enroll", True)
+        if not isinstance(flag, bool):
+            raise ValueError(f"{path}: {name}: 'enroll' must be true or false")
+        # vendor is not enforced here (tests build small files without it); the real file's
+        # entries are checked by test_domains_file_valid. A missing vendor gives vendor_for -> "".
+        vendor = entry.get("vendor", "")
+        if not isinstance(vendor, str):
+            raise ValueError(f"{path}: {name}: 'vendor' must be a string")
+        destinations.append((domain, vendor))
+        if flag:
+            enrolling.add(domain)
+    return frozenset(enrolling), tuple(destinations)
 
 
 def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = None) -> AiSignalRules:
@@ -176,8 +217,10 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
     unknown = set(data) - {MODEL_FILE, AI_CONFIG}
     if unknown:
         raise ValueError(f"{path}: unknown sections {sorted(unknown)}")
+    enrolling, destinations = _load_ai_domains(domains_path)
     return AiSignalRules(
-        ai_domains=_load_ai_domains(domains_path),
+        ai_domains=enrolling,
+        destinations=destinations,
         model_files=tuple(_model_file_rule(k, v) for k, v in data.get(MODEL_FILE, {}).items()),
         ai_configs=tuple(_ai_config_rule(k, v) for k, v in data.get(AI_CONFIG, {}).items()),
     )

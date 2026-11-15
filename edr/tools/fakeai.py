@@ -71,7 +71,12 @@ _RNG_LOCK = threading.Lock()
 
 
 def load_domains(path: str | Path) -> dict[str, str]:
-    """Read the domains file and return {domain: address}. ValueError on any bad entry."""
+    """Read the domains file and return {domain: address} for the domains that have an address.
+
+    E51: an entry without `address` is a real AI domain that is never faked (agy's Google
+    domains, mcp-proxy.anthropic.com); it is skipped here. Every other check still applies to
+    all entries. ValueError on any bad entry.
+    """
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     entries = raw.get("domains")
     if not isinstance(entries, dict) or not entries:
@@ -88,8 +93,10 @@ def load_domains(path: str | Path) -> dict[str, str]:
         if not isinstance(source, str) or not source.strip():
             raise ValueError(f"{domain}: missing a non-empty 'source'")
         address = entry.get("address")
+        if address is None:
+            continue  # E51: listed for enrollment and taint only, not faked
         if not isinstance(address, str):
-            raise ValueError(f"{domain}: missing 'address'")
+            raise ValueError(f"{domain}: 'address' must be a string")
         try:
             ip = ipaddress.ip_address(address)
         except ValueError:

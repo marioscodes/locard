@@ -210,20 +210,27 @@ step() {
 
 # ---------------------------------------------------------------------------------------------
 # AI endpoints (only for ai-no-agent and agent scenarios).
-# ai_endpoint DOMAIN: prints https://DOMAIN if DOMAIN is in edr/config/ai_domains.toml (T11c),
-# else fails. The name goes through real DNS to the fake server (E26), so the URL is the real one;
-# what this check adds is that only configured, faked domains are ever contacted.
+# ai_endpoint DOMAIN: prints https://DOMAIN if DOMAIN is in edr/config/ai_domains.toml (T11c)
+# AND has an `address` (T17, E51), else fails. The name goes through real DNS to the fake server
+# (E26), so the URL is the real one; what this check adds is that only configured, faked domains
+# are ever contacted. A listed domain with no address is a real endpoint that is never faked, so
+# a scenario that used it would hit the real internet.
 # Read with a bash loop, not python3, so no extra process opens the file during the recording.
+# Tables start with `[domains."name"]`; `address = ` lines before the next table belong to it.
 ai_endpoint() {
-  local want="[domains.\"$1\"]" line
+  local want="[domains.\"$1\"]" line in_entry=0
   [[ -f "$_DOMAINS_FILE" ]] || { echo "lib.sh: missing $_DOMAINS_FILE" >&2; return 1; }
   while IFS= read -r line; do
-    if [[ "${line%%#*}" == "$want"* ]]; then
+    line="${line%%#*}"
+    if [[ "$line" == "["* ]]; then
+      in_entry=0
+      [[ "$line" == "$want"* ]] && in_entry=1
+    elif (( in_entry )) && [[ "$line" =~ ^[[:space:]]*address[[:space:]]*= ]]; then
       echo "https://$1"
       return 0
     fi
   done < "$_DOMAINS_FILE"
-  echo "lib.sh: $1 is not in ai_domains.toml" >&2
+  echo "lib.sh: $1 is not in ai_domains.toml, or has no fake address" >&2
   return 1
 }
 

@@ -123,7 +123,11 @@ def test_unknown_ip_returns_empty():
 @pytest.mark.skipif(not FAKEAI_DNS.exists(), reason="needs edr/recordings/fakeai-dns.ndjson")
 def test_replay_fakeai_dns_recording():
     cfg = tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))
-    addr_to_domain = {entry["address"]: domain for domain, entry in cfg["domains"].items()}
+    addr_to_domain = {
+        entry["address"]: domain
+        for domain, entry in cfg["domains"].items()
+        if "address" in entry  # E51: address is optional for real-agent domains
+    }
 
     nm = NetMap(protect=lambda name: name in cfg["domains"])
     seen_addrs: set[str] = set()

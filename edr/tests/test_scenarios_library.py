@@ -211,3 +211,24 @@ def test_night1_batch_references_existing_scenarios():
         path = SCENARIOS_ROOT / rel
         assert path.is_file(), f"night-1.toml references missing scenario: {rel}"
         parse_header(path.read_text(encoding="utf-8"), schema)
+
+
+def test_ai_endpoint_refuses_unaddressed(tmp_path: Path):
+    env = {**os.environ, "WORKDIR": str(tmp_path), "PACE": "0"}
+    bad = subprocess.run(
+        ["bash", "-c", 'source "$1"; ai_endpoint aicode.googleapis.com', "_", str(LIB_SH)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode != 0
+    assert bad.stdout == ""
+
+    ok = subprocess.run(
+        ["bash", "-c", 'source "$1"; ai_endpoint api.openai.com', "_", str(LIB_SH)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout.strip() == "https://api.openai.com"
