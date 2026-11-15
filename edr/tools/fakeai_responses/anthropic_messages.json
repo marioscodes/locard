@@ -1,0 +1,15 @@
+{
+  "id": "msg_fakeai_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "fakeai-model",
+  "content": [
+    {
+      "type": "text",
+      "text": "FAKEAI CANNED REPLY (Anthropic shape). This text comes from the Panopticon test endpoint in the dev VM, not from a model."
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 0, "output_tokens": 0}
+}

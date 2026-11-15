@@ -11,7 +11,9 @@
 # Then on the laptop: ./dev/vm/vm.sh fetch   (copies ~/recordings into edr/recordings/)
 #
 # Settings: TRACEE_IMAGE (pinned below), REC_DIR (default ~/recordings),
-#           EXEC_ENV=1 to also record environment variables of new programs (read the warning first).
+#           EXEC_ENV=1 to also record environment variables of new programs (read the warning first),
+#           META_EXTRA='{"key": ...}' a JSON object merged into the session file on record and on
+#           stop, replacing "label" (the runner's labels, see SCENARIOS.md). Without it nothing changes.
 set -euo pipefail
 
 TRACEE_IMAGE="${TRACEE_IMAGE:-aquasec/tracee:0.24.1}"
@@ -24,6 +26,15 @@ info() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 recording() { docker ps -q --filter "name=^${NAME_CT}$" | grep -q .; }
 current() { docker inspect -f '{{index .Config.Labels "panopticon.recording"}}' "$NAME_CT" 2>/dev/null; }
+
+# META_EXTRA: merge a JSON object into the session file (keys in META_EXTRA win) and drop the
+# hand-filled "label" field (scripted sessions carry "class" instead, E30). Unset: no-op.
+meta_extra_ok() { [[ -z "${META_EXTRA:-}" ]] || jq -e 'type == "object"' <<<"$META_EXTRA" >/dev/null 2>&1; }
+merge_meta_extra() {
+  local meta="$1"
+  [[ -n "${META_EXTRA:-}" ]] || return 0
+  jq --argjson extra "$META_EXTRA" '. + $extra | del(.label)' "$meta" > "$meta.tmp" && mv "$meta.tmp" "$meta"
+}
 
 cmd_check() {
   local ok=1
@@ -40,6 +51,7 @@ cmd_record() {
   local name="${1:-}" secs="${2:-}"
   [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || die "usage: tracee.sh record NAME [SECONDS]   (NAME: letters, digits, - and _)"
   [[ -z "$secs" || "$secs" =~ ^[0-9]+$ ]] || die "SECONDS must be a whole number"
+  meta_extra_ok || die "META_EXTRA must be a JSON object"
   recording && die "already recording '$(current)'; run: tracee.sh stop"
   mkdir -p "$REC_DIR"
   local out="$REC_DIR/$name.ndjson" meta="$REC_DIR/$name.meta.json"
@@ -70,6 +82,7 @@ cmd_record() {
         --arg image "$TRACEE_IMAGE" --arg host "$(hostname)" --arg opts "$opts" \
     '{name:$name, started_at:$started, ended_at:null, kernel:$kernel, tracee_image:$image,
       host:$host, output_options:$opts, label:"FILL IN: benign or attack", notes:""}' > "$meta"
+  merge_meta_extra "$meta"
 
   # Tracee needs a few seconds to load its eBPF programs; fail early if it dies.
   sleep 5
@@ -90,6 +103,7 @@ cmd_stop() {
   local meta="$REC_DIR/$name.meta.json"
   if [[ -f "$meta" ]]; then
     jq --arg ended "$(date -u +%FT%TZ)" '.ended_at=$ended' "$meta" > "$meta.tmp" && mv "$meta.tmp" "$meta"
+    if meta_extra_ok; then merge_meta_extra "$meta"; else echo "warning: META_EXTRA is not a JSON object; not merged" >&2; fi
   fi
   local out="$REC_DIR/$name.ndjson"
   info "Stopped '$name': $(wc -l < "$out") events, $(du -h "$out" | cut -f1)"
@@ -116,5 +130,5 @@ cmd_tail() {
 
 case "${1:-}" in
   check|record|stop|status|tail) c="$1"; shift; "cmd_$c" "$@" ;;
-  *) sed -n '2,15p' "$0" ;;
+  *) sed -n '2,17p' "$0" ;;
 esac

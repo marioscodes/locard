@@ -1,0 +1,74 @@
+# night-1.toml: the first overnight batch (T11b): every T11b scenario, several seeds each.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/night-1.toml   (dev/vm/SCENARIOS.md)
+#
+# How many runs, and why:
+#  - ai-no-agent gets the most runs (50 of 103): it is where false alarms come from (only trees
+#    with an AI signal are scored, docs/RATIONALE.md E24-E26).
+#  - Among benign scenarios, the two tricky cases (watch-tests, bash-lc-pipeline) get more runs
+#    than plain dev work, because they look most like an agent.
+#  - Every scenario is net: restricted, so the batch needs one VM restart at the start and no other.
+#
+# Time (estimate, UNVERIFIED until the first night; tune the seed counts after it):
+#  ~3 min per run on average = scenario time (most targets are 1-3 min; lib.sh picks a target in
+#  the lower two thirds of each duration_s range) + recording start/stop and sudo (~30-60 s,
+#  unverified guess).
+#    ai-no-agent: 14 + 14 + 12 + 10            = 50 runs
+#    benign:      8 + 8 + 7 + 6 + 6 + 6 + 6 + 6 = 53 runs
+#    total 103 runs x 3 min = 309 min = 5 h 9 min, + ~2 min VM restart + the final fetch
+#    => about 5.2 h. If runs average 3.5 min, 6 h.
+#
+# Seeds: different numbers per scenario, so no two scenarios share a seed sequence by accident.
+
+# ---- ai-no-agent (50 runs) ----
+
+[[run]]
+scenario = "ai-no-agent/python/one-shot-call.sh"
+seeds = [101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114]
+
+[[run]]
+scenario = "ai-no-agent/curl/curl-call.sh"
+seeds = [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214]
+
+[[run]]
+scenario = "ai-no-agent/python/chat-session.sh"
+seeds = [301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312]
+
+[[run]]
+scenario = "ai-no-agent/model/load-gguf.sh"
+seeds = [401, 402, 403, 404, 405, 406, 407, 408, 409, 410]
+
+# ---- benign, tricky cases (16 runs) ----
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [501, 502, 503, 504, 505, 506, 507, 508]
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [601, 602, 603, 604, 605, 606, 607, 608]
+
+# ---- benign, everyday dev work (37 runs) ----
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [701, 702, 703, 704, 705, 706, 707]
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [801, 802, 803, 804, 805, 806]
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [901, 902, 903, 904, 905, 906]
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [1001, 1002, 1003, 1004, 1005, 1006]
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [1101, 1102, 1103, 1104, 1105, 1106]
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [1201, 1202, 1203, 1204, 1205, 1206]

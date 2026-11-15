@@ -1,0 +1,14 @@
+# How long the fake endpoint waits before it answers (T11c).
+#
+# Delay = lognormal with the given median and sigma (of the underlying normal), clipped to
+# [min_s, max_s]. A lognormal because response times are positive and right-skewed: most replies
+# are quick, a few are slow.
+#
+# ALL VALUES ARE UNVERIFIED GUESSES, to be tuned on real API timings (time-to-complete of a short
+# non-streaming reply). Change them here, not in code.
+
+[latency]
+median_s = 1.5   # unverified: guess for a short non-streaming reply
+sigma = 0.5      # unverified: gives roughly 0.6 s .. 4 s for the middle 95%
+min_s = 0.3      # unverified: floor, no real API answers instantly
+max_s = 10.0     # unverified: cap, so a scenario never waits longer than this per call

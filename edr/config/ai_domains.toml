@@ -1,0 +1,26 @@
+# AI API domains -> fake address in the dev VM (T11c, E26).
+#
+# Read by edr/tools/fakeai.py (load_domains) and, through it, by dev/vm/fakeai-setup.sh, which
+# renders the dnsmasq config, the systemd-resolved drop-in and the certificate's names from it.
+# Shared later with enrollment (Q-10: the contract's ai_tool_domains has chat sites, not API domains).
+#
+# Rules, checked by load_domains():
+#   - every address is inside 127.10.0.0/16 (all of 127.0.0.0/8 is loopback on Linux, so these
+#     never leave the VM and are never a real IP; E26)
+#   - 127.10.0.53 is reserved: it is dnsmasq's listen address
+#   - each domain has its own address, so an IP in a recording names exactly one domain
+#   - each entry has a non-empty `source`: why this domain is an AI API endpoint
+#
+# To add a domain: add an entry, then re-run `sudo ./dev/vm/fakeai-setup.sh` in the VM.
+
+[domains."api.openai.com"]
+address = "127.10.0.1"
+source = "OpenAI API reference, base URL https://api.openai.com/v1 (platform.openai.com/docs/api-reference); used by the OpenAI SDKs and Codex CLI"
+
+[domains."api.anthropic.com"]
+address = "127.10.0.2"
+source = "Anthropic API docs, base URL https://api.anthropic.com/v1/messages (docs.anthropic.com/en/api/messages); used by the Anthropic SDKs and Claude Code"
+
+[domains."generativelanguage.googleapis.com"]
+address = "127.10.0.3"
+source = "Gemini API reference, https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent (ai.google.dev/api/generate-content); used by the google-genai SDK and Gemini CLI"

@@ -1,0 +1,45 @@
+# schema.toml: what a scenario header may say, and the runner's settings (T11a, E24).
+# Read by edr/tools/scenarios.py (parse_header, plan, verify). Data, not code (R4, E23):
+# extend a list here to allow a new value; no code change needed.
+# Every entry says where it comes from.
+
+[allowed]
+# Header `# class:`. Source: E24 / T11a card ("benign | ai-no-agent | agent").
+class = ["benign", "ai-no-agent", "agent"]
+# Header `# user:`. Source: dev/vm/user-data.yaml creates exactly these two users;
+# README.md in dev/vm: AI agents run as `agent`.
+user = ["dev", "agent"]
+# Header `# net:`. Source: dev/vm/vm.sh NET_RESTRICT (0 = open, 1 = restricted).
+net = ["restricted", "open"]
+# Header `# ai_agent:`. Source: T11a card ("none | agent-sim | claude | ..."); agent-sim is
+# card T12 (Q-12), claude the real-agent sessions (Q-11). Add others when a scenario needs them.
+ai_agent = ["none", "agent-sim", "claude"]
+# Header `# exfil:`. Source: T11a card; taint and canary are the two exfil detectors in
+# docs/Panopticon_Architecture.html.
+exfil = ["none", "taint", "canary"]
+
+[pattern]
+# Header `# family:` (free text, but it becomes part of the run name).
+# Source: tracee.sh accepts names matching ^[a-zA-Z0-9_-]+$; lower case keeps families from
+# splitting by spelling (Git vs git), which matters because E25 holds out whole families.
+family = "^[a-z0-9][a-z0-9-]*$"
+
+[runner]
+# The scenario is stopped at (header duration_s max) + timeout_margin_s.
+# Source: none, a guess (unverified): room for a slow VM start of python/node in a scenario.
+# Tune after the first night batch from the real run times.
+timeout_margin_s = 30
+# After the time limit, `timeout` sends TERM, then KILL after this many seconds.
+# Source: none, a guess (unverified): enough for a bash script to run its traps.
+kill_after_s = 10
+# Header `net:` value → NET_RESTRICT for `vm.sh start` (`scenarios.sh net MODE`).
+# Source: dev/vm/vm.sh (NET_RESTRICT=1 adds restrict=on: no outbound traffic; 0 = full access).
+net_restrict = { restricted = "1", open = "0" }
+
+[uid]
+# uid of each scenario user in the VM; `scenarios.sh verify` looks for the scenario root by it.
+# Source: cloud-init creates the users in the order of dev/vm/user-data.yaml, and the first
+# normal user gets 1000 (Ubuntu's UID_MIN in /etc/login.defs). UNVERIFIED in the VM:
+# check with `id -u dev; id -u agent` (acceptance checklist in dev/vm/SCENARIOS.md).
+dev = 1000
+agent = 1001

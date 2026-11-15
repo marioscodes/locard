@@ -4,6 +4,8 @@ Tracee (eBPF) records what processes do in the dev VM: which programs start, whi
 
 Tracee runs only in the VM, never on your laptop. It needs root, and it sees every process.
 
+**Most recordings are scripted:** see [SCENARIOS.md](SCENARIOS.md). That runner labels every session itself (`driver: "script"`). This page covers Tracee itself and recording by hand.
+
 | File | What it is |
 |---|---|
 | `dev/vm/tracee.sh` | Start, stop and inspect recordings. Runs **inside the VM**. |
@@ -72,7 +74,7 @@ Suggested names: `benign-01`, `benign-02`, … and `attack-<scenario>-01`, e.g. 
 1. Laptop: `./dev/vm/vm.sh tracee record benign-01`
 2. `./dev/vm/vm.sh ssh` and do the session. Run AI agents and red-team scripts **as `agent`** (`sudo -iu agent`), unless the scenario is deliberately testing escalation (see `README.md` in this folder).
 3. Laptop: `./dev/vm/vm.sh tracee stop`
-4. Laptop: `./dev/vm/vm.sh fetch`, then set `label` and `notes` in `edr/recordings/benign-01.meta.json`.
+4. Laptop: `./dev/vm/vm.sh fetch`, then set `label` and `notes` in `edr/recordings/benign-01.meta.json`, and add `"driver": "human"` so hand sessions are told apart from scripted ones (E25 reports them separately).
 
 Snapshot the VM before attack sessions (`vm.sh stop && vm.sh snapshot before-attack && vm.sh start`).
 

@@ -1,0 +1,13 @@
+# example.toml: the smallest useful batch, for the T11a acceptance check (dev/vm/SCENARIOS.md).
+# Each [[run]] is one scenario; each seed is one recording. Paths are relative to
+# eval/edr/scenarios/. Run names come out as <family>-<script stem>-s<seed>:
+# hello-hello-s1 (as dev) and hello-hello-agent-s1 (as agent). Both are net: restricted,
+# so the batch needs no VM restart between them.
+
+[[run]]
+scenario = "benign/hello/hello.sh"
+seeds = [1]
+
+[[run]]
+scenario = "benign/hello/hello-agent.sh"
+seeds = [1]
