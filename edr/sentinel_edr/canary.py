@@ -204,6 +204,10 @@ class CanaryWatch:
         # (label, root or process key) -> time of the last Touch we returned for it
         self._last_touch_ns: dict[tuple[str, ProcKey], int] = {}
 
+    def is_canary(self, ev: FileOpen) -> bool:
+        """True when ``ev`` matches a canary by inode, path or ``~/`` (ignores allowlist/dedupe)."""
+        return self._match(ev) is not None
+
     def observe(self, ev: FileOpen, node: Node) -> Touch | None:
         """Return a Touch if ``ev`` opened a canary and should alarm, else None."""
         label = self._match(ev)

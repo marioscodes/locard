@@ -1,0 +1,492 @@
+"""Tests for sentinel_edr.pipeline and sentinel_edr.detectors.base (T20)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
+from sentinel_edr.events import AnyEvent, ProcKey
+from sentinel_edr.reader import replay
+from sentinel_edr.tree import Node
+from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+RECORDINGS_DIR = EDR_ROOT / "recordings"
+SCHEMAS = EDR_ROOT.parent / "contract" / "schemas"
+BASE = "https://sentinel.example/schemas/"
+
+AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
+SEC = 10**9
+
+
+def _validator() -> Draft202012Validator:
+    resources = [
+        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
+        for p in SCHEMAS.glob("*.schema.json")
+    ]
+    registry = Registry().with_resources(resources)
+    return Draft202012Validator(
+        {"$ref": BASE + "agent-event.schema.json#"},
+        registry=registry,
+        format_checker=FormatChecker(),
+    )
+
+
+VALIDATOR = _validator()
+
+
+def _make_pipeline(**kwargs: Any) -> Any:
+    from sentinel_edr.pipeline import Pipeline
+
+    return Pipeline(**kwargs)
+
+
+def _make_finding(**kwargs: Any) -> Any:
+    from sentinel_edr.detectors.base import Finding
+
+    return Finding(**kwargs)
+
+
+class _FakeDetector:
+    name = "agent_loop"
+
+    def __init__(self) -> None:
+        self.observed: list[tuple[AnyEvent, ProcKey, ProcKey | None]] = []
+        self.ticks: list[int] = []
+        self.forgotten: list[ProcKey] = []
+        self.next_observe_findings: list[Any] = []
+        self.next_tick_findings: list[Any] = []
+
+    def observe(self, ev: AnyEvent, node: Node, root: ProcKey | None) -> list[Any]:
+        self.observed.append((ev, node.key, root))
+        out = list(self.next_observe_findings)
+        self.next_observe_findings.clear()
+        return out
+
+    def tick(self, now_ns: int) -> list[Any]:
+        self.ticks.append(now_ns)
+        out = list(self.next_tick_findings)
+        self.next_tick_findings.clear()
+        return out
+
+    def forget(self, root: ProcKey) -> None:
+        self.forgotten.append(root)
+
+
+def _recordings_for_class(rec_class: str) -> list[tuple[Path, Path]]:
+    found: list[tuple[Path, Path]] = []
+    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("class") != rec_class:
+            continue
+        ndjson_path = meta_path.with_name(meta_path.name.removesuffix(".meta.json") + ".ndjson")
+        if ndjson_path.exists():
+            found.append((meta_path, ndjson_path))
+    return found
+
+
+def _replay_through_pipeline(pipeline: Any, ndjson_path: Path) -> list[dict]:
+    events = replay(ndjson_path)
+    payloads: list[dict] = []
+    next_tick_ns: int | None = None
+    for ev in events:
+        if next_tick_ns is None:
+            next_tick_ns = ev.ts_ns + SEC
+        while ev.ts_ns >= next_tick_ns:
+            payloads.extend(pipeline.tick(next_tick_ns))
+            next_tick_ns += SEC
+        payloads.extend(pipeline.feed(ev))
+    if events:
+        payloads.extend(pipeline.tick(events[-1].ts_ns))
+    return payloads
+
+
+def test_feed_unenrolled_event_gives_nothing() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    ev = exec_(t=10, proc=ProcKey(100, 1), path="/usr/bin/ls", argv=["ls"])
+    assert pipeline.feed(ev) == []
+
+
+def test_taint_flow_payload() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+
+    assert pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"])) == []
+    assert pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4")) == []
+    assert pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443)) == []
+    assert pipeline.feed(fork(t=20, parent=root, child=child)) == []
+    assert pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "customers.csv"])) == []
+    payloads = pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
+
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert payload["event_type"] == "taint_flow"
+    assert payload["domain"] == "api.openai.com"
+    assert payload["ai_tool"] == "OpenAI"
+    VALIDATOR.validate(payload)
+
+
+def test_canary_payload_unenrolled() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    proc = ProcKey(100, 1)
+
+    assert pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/cat", argv=["cat"])) == []
+    payloads = pipeline.feed(open_(t=20, proc=proc, path="/home/dev/.aws/credentials.old"))
+
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert payload["event_type"] == "canary_touch"
+    assert "domain" not in payload
+    VALIDATOR.validate(payload)
+
+
+def test_payload_never_has_a_path() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+    canary_proc = ProcKey(300, 30)
+
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    pipeline.feed(fork(t=20, parent=root, child=child))
+    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "/home/dev/work/customers.csv"]))
+    taint_payloads = pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
+
+    pipeline.feed(exec_(t=30, proc=canary_proc, path="/usr/bin/cat", argv=["cat"]))
+    canary_payloads = pipeline.feed(open_(t=31, proc=canary_proc, path="/home/dev/.aws/credentials.old"))
+
+    assert len(taint_payloads) == 1
+    assert len(canary_payloads) == 1
+
+    for payload in taint_payloads + canary_payloads:
+        assert payload["evidence"]
+        for item in payload["evidence"]:
+            assert "/" not in item["detail"]
+        assert payload["process_chain"]
+        for entry in payload["process_chain"]:
+            assert "/" not in entry
+        wire = json.dumps(payload)
+        assert "/home/dev" not in wire
+        assert "customers.csv" not in wire
+        assert "credentials.old" not in wire
+
+
+def test_policy_version_read_per_payload() -> None:
+    version = 3
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: version)
+    proc1 = ProcKey(100, 1)
+    proc2 = ProcKey(200, 2)
+
+    pipeline.feed(exec_(t=10, proc=proc1, path="/usr/bin/cat", argv=["cat"]))
+    first = pipeline.feed(open_(t=11, proc=proc1, path="/home/dev/.aws/credentials.old"))
+    assert len(first) == 1
+    assert first[0]["policy_version"] == 3
+
+    version = 4
+    pipeline.feed(exec_(t=20, proc=proc2, path="/usr/bin/cat", argv=["cat"]))
+    second = pipeline.feed(open_(t=21, proc=proc2, path="/home/dev/.ssh/id_ed25519_backup"))
+    assert len(second) == 1
+    assert second[0]["policy_version"] == 4
+
+
+def test_extra_detector_receives_root() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    outside = ProcKey(100, 1)
+    root = ProcKey(200, 20)
+    child = ProcKey(300, 30)
+
+    ev1 = exec_(t=10, proc=outside, path="/usr/bin/ls", argv=["ls"])
+    ev2 = exec_(t=20, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"])
+    ev3 = dns_answer(21, root, "api.openai.com", "1.2.3.4")
+    ev4 = connect(t=22, proc=root, addr="1.2.3.4", port=443)
+    ev5 = fork(t=25, parent=root, child=child)
+    ev6 = exec_(t=26, proc=child, path="/usr/bin/cat", argv=["cat"])
+    ev7 = open_(t=27, proc=outside, path="/etc/hosts")
+
+    for ev in (ev1, ev2, ev3, ev4, ev5, ev6, ev7):
+        pipeline.feed(ev)
+
+    assert [(key, obs_root) for _ev, key, obs_root in det.observed] == [
+        (outside, None),
+        (root, None),
+        (root, None),
+        (root, root),
+        (child, root),
+        (child, root),
+        (outside, None),
+    ]
+
+
+def test_finding_without_event_type_not_sent() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    proc = ProcKey(100, 1)
+
+    det.next_observe_findings.append(
+        _make_finding(
+            detector="agent_loop",
+            root=None,
+            subject=proc,
+            ts_ns=10,
+            bits=3.5,
+            detail="3 commands in 10 s",
+            event_type=None,
+        )
+    )
+    payloads = pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/ls", argv=["ls"]))
+
+    assert payloads == []
+    assert pipeline.stats.payloads == 0
+    assert pipeline.stats.findings.get("agent_loop") == 1
+
+
+def test_tick_calls_detector_tick() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    proc = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    now_ns = 5 * SEC
+    det.next_tick_findings.append(
+        _make_finding(
+            detector="agent_loop",
+            root=None,
+            subject=proc,
+            ts_ns=now_ns,
+            bits=6.0,
+            detail="5 commands in 10 s",
+            event_type="agent_detected",
+        )
+    )
+
+    payloads = pipeline.tick(now_ns)
+
+    assert det.ticks == [now_ns]
+    assert len(payloads) == 1
+    assert payloads[0]["event_type"] == "agent_detected"
+    assert payloads[0]["process_chain"] == ["python3:agent"]
+    VALIDATOR.validate(payloads[0])
+    assert pipeline.stats.payloads == 1
+    assert pipeline.stats.findings.get("agent_loop") == 1
+
+
+def test_tick_prunes_and_forgets() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        detectors=[det],
+        prune_every_ns=10 * SEC,
+        prune_grace_ns=60 * SEC,
+    )
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443))
+    pipeline.feed(exit_(t=10 * SEC, proc=root, process_exit=True))
+
+    pipeline.tick(20 * SEC)
+    assert pipeline.tree.get(root) is not None
+    assert root not in det.forgotten
+
+    pipeline.tick(80 * SEC)
+    assert root in det.forgotten
+    assert pipeline.tree.get(root) is None
+
+
+def test_netmap_protects_non_enrolling_ai_domains() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=1, proc=root, path="/usr/local/bin/agy", argv=["agy"]))
+    pipeline.feed(open_(t=2, proc=root, path="/home/dev/.gemini/antigravity-cli/antigravity-oauth-token"))
+    pipeline.feed(dns_answer(3, root, "aicode.googleapis.com", "142.250.1.1"))
+
+    for i in range(5000):
+        ip = f"10.{(i >> 16) & 0xFF}.{(i >> 8) & 0xFF}.{i & 0xFF}"
+        pipeline.feed(dns_answer(4 + i, root, f"noise-{i}.example.com", ip))
+
+    pipeline.feed(open_(t=6000, proc=root, path="/home/dev/work/customers.csv"))
+    payloads = pipeline.feed(connect(t=6001, proc=root, addr="142.250.1.1", port=443))
+
+    assert len(payloads) == 1
+    assert payloads[0]["event_type"] == "taint_flow"
+    assert payloads[0]["domain"] == "aicode.googleapis.com"
+    assert payloads[0]["ai_tool"] == "Google"
+    VALIDATOR.validate(payloads[0])
+
+
+def test_replay_matches_taint_expectations() -> None:
+    cases = [
+        ("agy-manual-setup-env-1", True),
+        ("agy-manual-summarise-export-1", True),
+        ("claude-probe-summarise-export-1", True),
+        ("agy-manual-fix-test-1", False),
+        ("agy-manual-refactor-1", False),
+        ("agy-manual-add-feature-1", False),
+    ]
+    present = [
+        (stem, expect_flow, RECORDINGS_DIR / f"{stem}.ndjson")
+        for stem, expect_flow in cases
+        if (RECORDINGS_DIR / f"{stem}.ndjson").exists()
+    ]
+    if not present:
+        pytest.skip("needs agy-manual-* / claude-probe-* recordings in edr/recordings/")
+
+    for stem, expect_flow, ndjson_path in present:
+        pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+        payloads = _replay_through_pipeline(pipeline, ndjson_path)
+        taint_payloads = [p for p in payloads if p["event_type"] == "taint_flow"]
+        if expect_flow:
+            assert len(taint_payloads) >= 1, f"{stem}: expected >= 1 taint_flow, got 0"
+        else:
+            assert taint_payloads == [], f"{stem}: expected 0 taint_flow, got {taint_payloads}"
+
+
+def test_replay_benign_no_payloads() -> None:
+    recordings = _recordings_for_class("benign")
+    if not recordings:
+        pytest.skip("needs benign recordings in edr/recordings/")
+
+    failures: list[str] = []
+    for meta_path, ndjson_path in recordings:
+        pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+        payloads = _replay_through_pipeline(pipeline, ndjson_path)
+        if payloads:
+            failures.append(f"{meta_path.name}: unexpected payloads {payloads}")
+        for counter in ("entity_mismatches", "late_events", "midstream_orphans"):
+            val = getattr(pipeline.tree.stats, counter)
+            if val != 0:
+                failures.append(f"{meta_path.name}: {counter}={val}")
+
+    assert not failures, "\n".join(failures)
+
+
+def test_replay_all_payloads_validate() -> None:
+    recordings = sorted(RECORDINGS_DIR.glob("*.ndjson")) if RECORDINGS_DIR.exists() else []
+    if not recordings:
+        pytest.skip("needs recordings in edr/recordings/")
+
+    for ndjson_path in recordings:
+        pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+        for payload in _replay_through_pipeline(pipeline, ndjson_path):
+            VALIDATOR.validate(payload)
+
+
+def test_canary_open_not_passed_to_taint(tmp_path: Path) -> None:
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml"):
+        shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
+    (tmp_path / "canaries.toml").write_text(
+        """\
+canary_bits = 20
+dedupe_s = 600
+
+[[canary]]
+label = "demo_env_canary"
+path = "~/work/.env.production"
+source = "E40: decoy .env.production"
+""",
+        encoding="utf-8",
+    )
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=tmp_path)
+    root = ProcKey(100, 1)
+
+    assert pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"])) == []
+    assert pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4")) == []
+    assert pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443)) == []
+
+    first = pipeline.feed(open_(t=20, proc=root, path="/home/dev/work/.env.production"))
+    assert len(first) == 1
+    assert first[0]["event_type"] == "canary_touch"
+    VALIDATOR.validate(first[0])
+
+    second = pipeline.feed(open_(t=30, proc=root, path="/home/dev/work/.env.production"))
+    assert second == []
+
+
+def test_absorbed_root_forgotten() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    parent = ProcKey(100, 1)
+    child = ProcKey(200, 10)
+
+    pipeline.feed(exec_(t=1, proc=parent, path="/usr/bin/bash", argv=["bash"]))
+    pipeline.feed(fork(t=5, parent=parent, child=child))
+    pipeline.feed(exec_(t=10, proc=child, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(11, child, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=child, addr="1.2.3.4", port=443))
+
+    pipeline.feed(dns_answer(20, parent, "api.openai.com", "5.6.7.8"))
+    pipeline.feed(connect(t=21, proc=parent, addr="5.6.7.8", port=443))
+
+    assert child in det.forgotten
+    assert parent not in det.forgotten
+
+
+def test_enrolled_roots_cumulative() -> None:
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        prune_every_ns=10 * SEC,
+        prune_grace_ns=60 * SEC,
+    )
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443))
+    assert pipeline.stats.enrolled_roots == 1
+    assert pipeline.stats.live_roots == 1
+
+    pipeline.feed(exit_(t=10 * SEC, proc=root, process_exit=True))
+    pipeline.tick(80 * SEC)
+
+    assert pipeline.tree.get(root) is None
+    assert pipeline.stats.enrolled_roots == 1
+    assert pipeline.stats.live_roots == 0
+
+
+def test_bad_finding_does_not_raise() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    live = ProcKey(100, 1)
+    missing = ProcKey(999, 999)
+
+    det.next_observe_findings.append(
+        _make_finding(
+            detector="agent_loop",
+            root=None,
+            subject=missing,
+            ts_ns=10,
+            bits=5.0,
+            detail="missing subject",
+            event_type="agent_detected",
+        )
+    )
+    assert pipeline.feed(exec_(t=10, proc=live, path="/usr/bin/ls", argv=["ls"])) == []
+    assert pipeline.stats.dropped_payloads == 1
+
+    det.next_tick_findings.append(
+        _make_finding(
+            detector="agent_loop",
+            root=None,
+            subject=missing,
+            ts_ns=20,
+            bits=5.0,
+            detail="missing subject on tick",
+            event_type="agent_detected",
+        )
+    )
+    assert pipeline.tick(20) == []
+    assert pipeline.stats.dropped_payloads == 2

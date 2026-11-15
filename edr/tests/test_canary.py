@@ -534,3 +534,30 @@ source = "duplicate normalized path"
     )
     with pytest.raises(ValueError):
         load_canary_rules(toml_path)
+
+
+def test_is_canary_matches_path_and_inode(tmp_path: Path) -> None:
+    from sentinel_edr.canary import kernel_dev
+
+    canary_file = tmp_path / "real_canary"
+    canary_file.write_text("fake", encoding="utf-8")
+    st = canary_file.stat()
+    dev = kernel_dev(st.st_dev)
+
+    rules = load_canary_rules(_write_canaries(tmp_path)).with_inode(
+        "aws_credentials", dev, st.st_ino
+    )
+    watch = CanaryWatch(rules, ProcessTree(), root_of=lambda key: None)
+    proc_key = ProcKey(100, 1)
+
+    assert watch.is_canary(open_(t=10, proc=proc_key, path="/srv/demo/.env.production")) is True
+    assert watch.is_canary(
+        open_(t=11, proc=proc_key, path="/home/dev/.config/sentinel-canary/aws_credentials")
+    ) is True
+    renamed = replace(
+        open_(t=12, proc=proc_key, path="/tmp/renamed_canary"),
+        dev=dev,
+        inode=st.st_ino,
+    )
+    assert watch.is_canary(renamed) is True
+    assert watch.is_canary(open_(t=13, proc=proc_key, path="/etc/hosts")) is False
