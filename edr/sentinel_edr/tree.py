@@ -403,6 +403,74 @@ class ProcessTree:
         """Return the node for ``key``, or None if the tree has never seen it."""
         return self._nodes.get(key)
 
+    def ancestors(self, key: ProcKey) -> list[Node]:
+        """Return the parents of ``key``, nearest first, ending at the root.
+
+        Follows ``Node.parent`` (E4) in a plain loop, so a very deep tree
+        cannot hit the recursion limit. It stops at a node whose parent is
+        None (an orphan, E13) or whose parent is no longer in the tree. A key
+        that is not in the tree: Q-48 is open; this reads ``self._nodes[key]``
+        directly and nothing here decides that case.
+        """
+        result: list[Node] = []
+        node = self._nodes[key]
+        seen = {key}  # a contradictory fork could make a cycle; stop at the first repeat
+        while node.parent is not None and node.parent not in seen:
+            parent = self._nodes.get(node.parent)
+            if parent is None:
+                break
+            seen.add(node.parent)
+            result.append(parent)
+            node = parent
+        return result
+
+    def descendants(self, key: ProcKey) -> list[Node]:
+        """Return every child, grandchild and so on of ``key``, in no set order.
+
+        A plain loop with a to-do list instead of recursion. ``key`` itself is
+        not included. Children missing from the tree are skipped. Unknown
+        ``key``: see Q-48 in ``ancestors``.
+        """
+        result: list[Node] = []
+        todo = [self._nodes[key]]
+        seen = {key}  # each node once, and a cycle cannot loop
+        while todo:
+            node = todo.pop()
+            for child_key in node.children:
+                if child_key in seen:
+                    continue
+                child = self._nodes.get(child_key)
+                if child is not None:
+                    seen.add(child_key)
+                    result.append(child)
+                    todo.append(child)
+        return result
+
+    def chain(self, key: ProcKey, max_len: int = 16) -> list[str]:
+        """Return identities from the root to ``key``, at most ``max_len``.
+
+        Each ancestor is named by the identity it had when it spawned the
+        child below it (``parent_identity_at_spawn``, E12), so a parent that
+        exec'd later does not rewrite history. The last entry is the current
+        identity of ``key``. A longer chain keeps the ``max_len`` entries
+        nearest the process (E19). Unknown ``key``: see Q-48 in ``ancestors``.
+        """
+        node = self._nodes[key]
+        names = [node.identity]  # built nearest first, reversed at the end
+        seen = {key}  # stop at the first repeat (cycle from a contradictory fork)
+        while node.parent is not None and node.parent not in seen and len(names) < max_len:
+            parent = self._nodes.get(node.parent)
+            if parent is None:
+                break
+            seen.add(node.parent)
+            if node.parent_identity_at_spawn is not None:
+                names.append(node.parent_identity_at_spawn)
+            else:
+                names.append(parent.identity)  # not expected: set with parent (T2)
+            node = parent
+        names.reverse()
+        return names
+
     def node_for(self, ev: AnyEvent) -> Node:
         """Return the process node ``ev`` belongs to, creating an orphan if unknown.
 
