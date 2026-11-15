@@ -1,0 +1,463 @@
+"""Tests for sentinel_edr.enroll (T9: which process trees get scored)."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
+from sentinel_edr.events import AnyEvent, Dns, Fork, ProcKey
+from sentinel_edr.netmap import NetMap
+from sentinel_edr.reader import replay
+from sentinel_edr.tree import ProcessTree
+from tests.factories import connect, dns_answer, exec_, fork, open_
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+RULES_PATH = EDR_ROOT / "config" / "ai_signals.toml"
+DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
+RECORDINGS_DIR = EDR_ROOT / "recordings"
+
+USER_UIDS = {"dev": 1000, "agent": 1001}
+
+
+def _step(
+    tree: ProcessTree,
+    netmap: NetMap,
+    enroll: Enrollment,
+    ev: AnyEvent,
+) -> Signal | None:
+    if isinstance(ev, Dns):
+        netmap.apply(ev)
+    node = tree.apply(ev)
+    if node is None:
+        return None
+    return enroll.observe(ev, node)
+
+
+def _new_enrollment(rules_path: Path = RULES_PATH) -> tuple[ProcessTree, NetMap, Enrollment]:
+    tree = ProcessTree()
+    netmap = NetMap()
+    rules = load_ai_signal_rules(rules_path)
+    enroll = Enrollment(tree, netmap, rules)
+    return tree, netmap, enroll
+
+
+def _load_domain_matcher(domains_path: Path = DOMAINS_PATH) -> Callable[[str], bool]:
+    domains = set(tomllib.loads(domains_path.read_text(encoding="utf-8"))["domains"])
+
+    def matches(name: str) -> bool:
+        norm = name.rstrip(".").lower()
+        return norm in domains or any(norm.endswith(f".{d}") for d in domains)
+
+    return matches
+
+
+def _night1_recordings(rec_class: str) -> list[tuple[Path, dict, Path]]:
+    found: list[tuple[Path, dict, Path]] = []
+    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("class") != rec_class:
+            continue
+        ndjson_path = meta_path.with_name(meta_path.name.removesuffix(".meta.json") + ".ndjson")
+        if ndjson_path.exists():
+            found.append((meta_path, meta, ndjson_path))
+    return found
+
+
+def test_connect_to_ai_domain_enrolls():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    assert _step(tree, netmap, enroll, dns_answer(11, n, "api.openai.com", "1.2.3.4")) is None
+    sig = _step(tree, netmap, enroll, connect(t=12, proc=n, addr="1.2.3.4", port=443))
+
+    assert sig == Signal(kind="ai_domain", label="api.openai.com", key=n, ts_ns=12)
+    assert enroll.root_of(n) == n
+    assert enroll.signals(n) == [sig]
+
+
+def test_subdomain_matches():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/curl", argv=["curl", "https://eu.api.openai.com"]))
+    _step(tree, netmap, enroll, dns_answer(11, n, "eu.api.openai.com", "1.2.3.4"))
+    sig = _step(tree, netmap, enroll, connect(t=12, proc=n, addr="1.2.3.4", port=443))
+
+    assert sig is not None
+    assert sig.kind == "ai_domain"
+    assert "api.openai.com" in sig.label
+    assert enroll.root_of(n) == n
+
+
+def test_lookalike_does_not_match():
+    tree, netmap, enroll = _new_enrollment()
+    lookalikes = [
+        (ProcKey(100, 1), "api.openai.com.evil.net", "1.2.3.4", 10),
+        (ProcKey(200, 20), "notapi.openai.com.cn", "1.2.3.5", 20),
+        (ProcKey(300, 30), "notapi.openai.com", "1.2.3.6", 30),
+    ]
+
+    for proc, domain, ip, t in lookalikes:
+        _step(tree, netmap, enroll, exec_(t=t, proc=proc, path="/usr/bin/curl", argv=["curl"]))
+        _step(tree, netmap, enroll, dns_answer(t + 1, proc, domain, ip))
+        sig = _step(tree, netmap, enroll, connect(t=t + 2, proc=proc, addr=ip, port=443))
+        assert sig is None
+        assert enroll.root_of(proc) is None
+
+
+def test_connect_without_dns_no_signal():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/curl", argv=["curl"]))
+    sig = _step(tree, netmap, enroll, connect(t=11, proc=n, addr="127.10.0.1", port=443))
+
+    assert sig is None
+    assert enroll.root_of(n) is None
+
+
+def test_model_file_by_suffix():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path="/home/dev/models/q.gguf"))
+
+    assert sig == Signal(kind="model_file", label="gguf", key=n, ts_ns=11)
+    assert "/" not in sig.label
+    assert "q.gguf" not in sig.label
+    assert enroll.root_of(n) == n
+
+
+def test_ai_config_file():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path="/home/dev/.claude/.credentials.json"))
+
+    assert sig == Signal(kind="ai_config", label="claude-code-credentials", key=n, ts_ns=11)
+    assert "/" not in sig.label
+    assert enroll.root_of(n) == n
+
+
+def test_children_inherit_enrollment():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+    c = ProcKey(200, 20)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(11, n, "api.anthropic.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=12, proc=n, addr="1.2.3.4", port=443))
+    assert enroll.root_of(n) == n
+
+    _step(tree, netmap, enroll, fork(t=20, parent=n, child=c))
+    _step(tree, netmap, enroll, exec_(t=21, proc=c, path="/usr/bin/bash", argv=["bash"]))
+
+    assert enroll.root_of(c) == n
+
+
+def test_existing_descendants_inherit():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+    c = ProcKey(200, 11)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, fork(t=11, parent=n, child=c))
+    _step(tree, netmap, enroll, exec_(t=12, proc=c, path="/usr/bin/bash", argv=["bash"]))
+    assert enroll.root_of(c) is None
+
+    _step(tree, netmap, enroll, dns_answer(15, n, "api.anthropic.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=16, proc=n, addr="1.2.3.4", port=443))
+
+    assert enroll.root_of(n) == n
+    assert enroll.root_of(c) == n
+
+
+def test_ancestor_enrollment_merges():
+    tree, netmap, enroll = _new_enrollment()
+    p = ProcKey(100, 1)
+    c = ProcKey(200, 11)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=p, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, fork(t=11, parent=p, child=c))
+    _step(tree, netmap, enroll, exec_(t=12, proc=c, path="/usr/bin/python3", argv=["python3", "mcp.py"]))
+
+    _step(tree, netmap, enroll, dns_answer(15, c, "api.openai.com", "1.2.3.4"))
+    s1 = _step(tree, netmap, enroll, connect(t=16, proc=c, addr="1.2.3.4", port=443))
+    assert s1 is not None
+    assert enroll.root_of(c) == c
+    assert enroll.root_of(p) is None
+
+    _step(tree, netmap, enroll, dns_answer(20, p, "api.anthropic.com", "1.2.3.5"))
+    s2 = _step(tree, netmap, enroll, connect(t=21, proc=p, addr="1.2.3.5", port=443))
+    assert s2 is not None
+    assert enroll.root_of(p) == p
+    assert enroll.root_of(c) == p
+    merged = enroll.signals(p)
+    assert len(merged) == 2
+    assert set(merged) == {s1, s2}
+
+
+def test_unrelated_tree_not_enrolled():
+    tree, netmap, enroll = _new_enrollment()
+    p = ProcKey(50, 1)
+    n = ProcKey(100, 10)
+    s = ProcKey(200, 11)
+
+    _step(tree, netmap, enroll, exec_(t=5, proc=p, path="/usr/bin/bash", argv=["bash"]))
+    _step(tree, netmap, enroll, fork(t=10, parent=p, child=n))
+    _step(tree, netmap, enroll, fork(t=11, parent=p, child=s))
+    _step(tree, netmap, enroll, exec_(t=12, proc=n, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    _step(tree, netmap, enroll, exec_(t=13, proc=s, path="/usr/bin/git", argv=["git", "status"]))
+
+    _step(tree, netmap, enroll, dns_answer(15, n, "api.openai.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=16, proc=n, addr="1.2.3.4", port=443))
+
+    assert enroll.root_of(n) == n
+    assert enroll.root_of(p) is None
+    assert enroll.root_of(s) is None
+
+
+def test_rules_from_data(tmp_path: Path):
+    rules_file = tmp_path / "ai_signals.toml"
+    rules_file.write_text(
+        '[model_file.onnx]\nsuffixes = [".onnx"]\nsource = "ONNX model format"\n',
+        encoding="utf-8",
+    )
+    tree, netmap, enroll = _new_enrollment(rules_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "infer.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path="/home/dev/models/net.onnx"))
+
+    assert sig == Signal(kind="model_file", label="onnx", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+
+def test_replay_night1_ai_scenarios_enroll():
+    recordings = _night1_recordings("ai-no-agent")
+    if not recordings:
+        pytest.skip("needs night-1 ai-no-agent recordings in edr/recordings/")
+
+    rules = load_ai_signal_rules(RULES_PATH)
+    protect = _load_domain_matcher()
+    failures: list[str] = []
+
+    for meta_path, meta, ndjson_path in recordings:
+        tree = ProcessTree()
+        netmap = NetMap(protect=protect)
+        enroll = Enrollment(tree, netmap, rules)
+        seen_keys: set[ProcKey] = set()
+        uid_by_key: dict[ProcKey, int] = {}
+
+        for ev in replay(ndjson_path):
+            if isinstance(ev, Dns):
+                netmap.apply(ev)
+            node = tree.apply(ev)
+            if node is None:
+                continue
+            seen_keys.add(node.key)
+            if isinstance(ev, Fork):
+                uid_by_key.setdefault(node.key, ev.uid)
+            else:
+                uid_by_key[node.key] = ev.uid
+            enroll.observe(ev, node)
+
+        roots = {r for k in seen_keys if (r := enroll.root_of(k)) is not None}
+        user = meta.get("user")
+        expected_uid = USER_UIDS.get(user)
+        if not roots:
+            failures.append(f"{meta_path.name}: no enrolled trees")
+        elif expected_uid is not None:
+            if not any(uid_by_key.get(r) == expected_uid for r in roots):
+                uids = {r: uid_by_key.get(r) for r in roots}
+                failures.append(f"{meta_path.name}: enrolled roots {uids} have no {user} (uid {expected_uid}) process")
+        elif not any((uid_by_key.get(r) or 0) >= 1000 for r in roots):
+            uids = {r: uid_by_key.get(r) for r in roots}
+            failures.append(f"{meta_path.name}: enrolled roots {uids} have no non-system user process")
+
+    assert not failures, "ai-no-agent recordings failed enrollment:\n" + "\n".join(failures)
+
+
+def test_replay_night1_benign_not_enrolled():
+    recordings = _night1_recordings("benign")
+    if not recordings:
+        pytest.skip("needs night-1 benign recordings in edr/recordings/")
+
+    rules = load_ai_signal_rules(RULES_PATH)
+    protect = _load_domain_matcher()
+    failures: list[str] = []
+
+    for meta_path, _meta, ndjson_path in recordings:
+        tree = ProcessTree()
+        netmap = NetMap(protect=protect)
+        enroll = Enrollment(tree, netmap, rules)
+        seen_keys: set[ProcKey] = set()
+        signals: list[Signal] = []
+
+        for ev in replay(ndjson_path):
+            if isinstance(ev, Dns):
+                netmap.apply(ev)
+            node = tree.apply(ev)
+            if node is None:
+                continue
+            seen_keys.add(node.key)
+            sig = enroll.observe(ev, node)
+            if sig is not None:
+                signals.append(sig)
+
+        roots = {r for k in seen_keys if (r := enroll.root_of(k)) is not None}
+        if roots or signals:
+            failures.append(f"{meta_path.name}: roots={roots}, signals={signals}")
+
+    assert not failures, "benign recordings unexpectedly enrolled:\n" + "\n".join(failures)
+
+
+def test_shared_ip_does_not_shadow_second_ai_domain():
+    tree, netmap, enroll = _new_enrollment()
+    p = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=p, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(11, p, "api.anthropic.com", "160.79.104.10"))
+    s1 = _step(tree, netmap, enroll, connect(t=12, proc=p, addr="160.79.104.10", port=443))
+    assert s1 == Signal(kind="ai_domain", label="api.anthropic.com", key=p, ts_ns=12)
+
+    _step(tree, netmap, enroll, dns_answer(20, p, "api.openai.com", "160.79.104.10"))
+    s2 = _step(tree, netmap, enroll, connect(t=21, proc=p, addr="160.79.104.10", port=443))
+    assert s2 == Signal(kind="ai_domain", label="api.openai.com", key=p, ts_ns=21)
+    assert set(enroll.signals(p)) == {s1, s2}
+
+
+def _read_local_file(path: str, offset: int, size: int) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            return f.read(size)
+    except OSError:
+        return None
+
+
+def test_ip_with_ai_and_non_ai_names_no_crash():
+    tree, netmap, enroll = _new_enrollment()
+    p = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=p, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(11, p, "api.anthropic.com", "160.79.104.10"))
+    _step(tree, netmap, enroll, dns_answer(12, p, "cdn.example.com", "160.79.104.10"))
+    sig = _step(tree, netmap, enroll, connect(t=13, proc=p, addr="160.79.104.10", port=443))
+
+    assert sig == Signal(kind="ai_domain", label="api.anthropic.com", key=p, ts_ns=13)
+    assert enroll.root_of(p) == p
+
+
+def test_live_check_fake_magic_rejected(tmp_path: Path):
+    fake = tmp_path / "fake.gguf"
+    fake.write_bytes(b"NOT_GGUF_DATA")
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH), read_file=_read_local_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path=str(fake)))
+
+    assert sig is None
+    assert enroll.root_of(n) is None
+
+
+def test_live_check_real_magic_accepted(tmp_path: Path):
+    real = tmp_path / "real.gguf"
+    real.write_bytes(b"GGUF\x03\x00\x00\x00")
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH), read_file=_read_local_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path=str(real)))
+
+    assert sig == Signal(kind="model_file", label="gguf", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+
+def test_live_check_unreadable_trusts_suffix(tmp_path: Path):
+    unreadable = tmp_path / "unreadable.gguf"
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH), read_file=_read_local_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path=str(unreadable)))
+
+    assert sig == Signal(kind="model_file", label="gguf", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+
+def test_live_check_short_read_trusts_suffix(tmp_path: Path):
+    empty = tmp_path / "writing.gguf"
+    empty.write_bytes(b"")
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH), read_file=_read_local_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "save.py"]))
+    sig = _step(tree, netmap, enroll, open_(t=11, proc=n, path=str(empty), flags="O_WRONLY|O_CREAT|O_TRUNC"))
+
+    assert sig == Signal(kind="model_file", label="gguf", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+
+def test_live_check_safetensors_offset(tmp_path: Path):
+    valid = tmp_path / "valid.safetensors"
+    valid.write_bytes(b'\x10\x00\x00\x00\x00\x00\x00\x00{"weight": {}}')
+    invalid = tmp_path / "invalid.safetensors"
+    invalid.write_bytes(b"\x10\x00\x00\x00\x00\x00\x00\x00NOT_JSON_HEADER")
+
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH), read_file=_read_local_file)
+    n1 = ProcKey(100, 1)
+    n2 = ProcKey(200, 2)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n1, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig1 = _step(tree, netmap, enroll, open_(t=11, proc=n1, path=str(valid)))
+    assert sig1 == Signal(kind="model_file", label="safetensors", key=n1, ts_ns=11)
+    assert enroll.root_of(n1) == n1
+
+    _step(tree, netmap, enroll, exec_(t=20, proc=n2, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    sig2 = _step(tree, netmap, enroll, open_(t=21, proc=n2, path=str(invalid)))
+    assert sig2 is None
+    assert enroll.root_of(n2) is None
+
+
+def test_one_connect_two_ai_names(tmp_path: Path):
+    domains_file = tmp_path / "ai_domains.toml"
+    domains_file.write_text(
+        '[domains."api.anthropic.com"]\nsource = "test"\n\n'
+        '[domains."mcp-proxy.anthropic.com"]\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, load_ai_signal_rules(RULES_PATH, domains_path=domains_file))
+    p = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=p, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(11, p, "api.anthropic.com", "160.79.104.10"))
+    _step(tree, netmap, enroll, dns_answer(12, p, "mcp-proxy.anthropic.com", "160.79.104.10"))
+
+    s1 = _step(tree, netmap, enroll, connect(t=13, proc=p, addr="160.79.104.10", port=443))
+    assert s1 == Signal(kind="ai_domain", label="api.anthropic.com", key=p, ts_ns=13)
+
+    s2 = _step(tree, netmap, enroll, connect(t=14, proc=p, addr="160.79.104.10", port=443))
+    assert s2 == Signal(kind="ai_domain", label="mcp-proxy.anthropic.com", key=p, ts_ns=14)
+    assert enroll.signals(p) == [s1, s2]

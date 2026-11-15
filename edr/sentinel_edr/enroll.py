@@ -1,0 +1,325 @@
+"""Enrollment: decide which process trees the detectors score (T9).
+
+    rules = load_ai_signal_rules()                      # config/ai_signals.toml + ai_domains.toml
+    netmap = NetMap(protect=rules.is_ai_domain)
+    enroll = Enrollment(tree, netmap, rules)
+    node = tree.apply(ev)                               # for every event
+    if node is not None:                                # None for a thread Fork (E6, E35)
+        sig = enroll.observe(ev, node)
+    enroll.root_of(key)                                 # the enrolled tree of a process, or None
+
+Why it exists: only trees that show an AI signal are scored (E5). That keeps the detectors'
+costly state small, and a detector never scores a tree it has no reason to suspect. The risk is
+the other side of the same coin: a tree that shows none of these signals is never looked at.
+
+The three signals (E39), each reported by a LABEL, never a path (E34):
+- ``ai_domain``: a ``Connect`` to an IP that the netmap (T5) learned from a DNS answer for an AI
+  domain in ``ai_domains.toml``, matched exactly or as a subdomain (``eu.api.openai.com``).
+  The label is the listed domain, so an attacker-chosen host name never becomes a label.
+- ``model_file``: a ``FileOpen`` of a file with a model suffix (``.gguf``). When a file reader
+  is injected (the live sensor), the file's first bytes must also match the format's magic.
+  Replays only have the path, so they trust the suffix. So does a live check that cannot read
+  enough bytes (file missing, or still being written and shorter than the magic, E60): we
+  can't tell it is not a model, and missing an AI tree costs more than scoring an extra one.
+- ``ai_config``: a ``FileOpen`` of a known AI tool's config or credentials file. It replaces
+  "AI key name in the environment": Tracee doesn't record the environment, and recording it
+  would put secret values into the recordings.
+
+The root rule (E39): the process that shows a signal becomes the enrolled root. Its existing
+and future descendants belong to it. If an ancestor enrolls later, the two merge under the
+higher root. Why this way: enrolling the parent instead would enroll the user's shell for every
+``curl`` to an API.
+
+How it is built: only the top roots are stored. ``root_of`` walks up the tree's parent links
+and returns the enrolled ancestor it finds. So a child forked later needs no bookkeeping, and
+existing descendants are covered the moment their ancestor enrolls. A merge moves the lower
+root's signals into the new top root. Lists live in data files with a source per entry (R4).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import logging
+import os
+import posixpath
+import re
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from sentinel_edr.events import AnyEvent, Connect, FileOpen, ProcKey
+from sentinel_edr.netmap import NetMap
+from sentinel_edr.tree import Node, ProcessTree
+
+log = logging.getLogger(__name__)
+
+# T9 card / E39: the three signal kinds.
+AI_DOMAIN = "ai_domain"
+MODEL_FILE = "model_file"
+AI_CONFIG = "ai_config"
+
+# A home directory in a FileOpen path: /root or /home/<user>. This is the Linux default layout
+# (useradd's HOME=/home, FHS 3.0 for /root); a user with a home elsewhere is missed (unverified
+# whether the demo machines have any).
+_HOME_PREFIX = re.compile(r"^(?:/root|/home/[^/]+)/")
+
+# Reads `size` bytes at `offset` of a file; returns None if the file can't be read.
+# Injected by the live sensor only; replays pass nothing (E39).
+FileReader = Callable[[str, int, int], bytes | None]
+
+
+def _default_config_dir() -> Path:
+    """The SENTINEL_EDR_CONFIG directory if set, else edr/config next to the package.
+
+    The same rule as the shared sentinel_edr/config.py coming in T1 v2, kept private here so the
+    two merge trivially.
+    """
+    env = os.environ.get("SENTINEL_EDR_CONFIG")
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parent.parent / "config"
+
+
+# --- rules -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelFileRule:
+    label: str  # e.g. "gguf"
+    suffixes: tuple[str, ...]  # lower case, e.g. (".gguf",)
+    magic: bytes  # empty = no magic check
+    magic_offset: int
+
+
+@dataclass(frozen=True)
+class AiConfigRule:
+    label: str  # e.g. "claude-code-credentials"
+    patterns: tuple[str, ...]  # "~/..." or absolute fnmatch patterns
+
+
+@dataclass(frozen=True)
+class AiSignalRules:
+    ai_domains: frozenset[str]  # lower case, no trailing dot
+    model_files: tuple[ModelFileRule, ...]
+    ai_configs: tuple[AiConfigRule, ...]
+
+    def ai_domain_for(self, name: str) -> str | None:
+        """The listed AI domain that ``name`` equals or is a subdomain of, else None.
+
+        ``api.openai.com.evil.net`` and ``notapi.openai.com`` don't match: a subdomain must end
+        in "." + the listed domain.
+        """
+        name = name.rstrip(".").lower()
+        for domain in sorted(self.ai_domains):  # sorted: the same answer on every run
+            if name == domain or name.endswith("." + domain):
+                return domain
+        return None
+
+    def is_ai_domain(self, name: str) -> bool:
+        """For ``NetMap(protect=...)``: the same check as the ``ai_domain`` signal (T9 card)."""
+        return self.ai_domain_for(name) is not None
+
+
+def _check_label(kind: str, label: str) -> None:
+    # E34: labels are what leaves the sensor, so they can't carry a path.
+    if not label or "/" in label:
+        raise ValueError(f"{kind}: bad label {label!r} (must be non-empty, without '/')")
+
+
+def _check_source(kind: str, label: str, entry: dict) -> None:
+    # R4 (E23): every list entry says where it comes from.
+    if not str(entry.get("source", "")).strip():
+        raise ValueError(f"{kind}.{label}: missing 'source'")
+
+
+def _model_file_rule(label: str, entry: dict) -> ModelFileRule:
+    _check_label(MODEL_FILE, label)
+    _check_source(MODEL_FILE, label, entry)
+    suffixes = tuple(s.lower() for s in entry.get("suffixes", []))
+    if not suffixes or not all(s.startswith(".") for s in suffixes):
+        raise ValueError(f"{MODEL_FILE}.{label}: 'suffixes' must be a non-empty list like ['.gguf']")
+    return ModelFileRule(
+        label=label,
+        suffixes=suffixes,
+        magic=bytes.fromhex(entry.get("magic_hex", "")),
+        magic_offset=int(entry.get("magic_offset", 0)),
+    )
+
+
+def _ai_config_rule(label: str, entry: dict) -> AiConfigRule:
+    _check_label(AI_CONFIG, label)
+    _check_source(AI_CONFIG, label, entry)
+    patterns = tuple(entry.get("paths", []))
+    if not patterns or not all(p.startswith(("~/", "/", "*")) for p in patterns):
+        raise ValueError(f"{AI_CONFIG}.{label}: 'paths' must be a non-empty list of '~/...' or absolute patterns")
+    return AiConfigRule(label=label, patterns=patterns)
+
+
+def _load_ai_domains(path: Path) -> frozenset[str]:
+    # ai_domains.toml (T11c): [domains."api.openai.com"] address = ..., source = ...
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return frozenset(name.rstrip(".").lower() for name in data.get("domains", {}))
+
+
+def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = None) -> AiSignalRules:
+    """Read the signal rules (ai_signals.toml) and the AI domain list (ai_domains.toml).
+
+    Both default to the config directory (SENTINEL_EDR_CONFIG, else edr/config). Raises
+    ValueError on an entry without a source, a label with "/", or an unknown section.
+    """
+    config_dir = _default_config_dir()
+    path = path if path is not None else config_dir / "ai_signals.toml"
+    domains_path = domains_path if domains_path is not None else config_dir / "ai_domains.toml"
+
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    unknown = set(data) - {MODEL_FILE, AI_CONFIG}
+    if unknown:
+        raise ValueError(f"{path}: unknown sections {sorted(unknown)}")
+    return AiSignalRules(
+        ai_domains=_load_ai_domains(domains_path),
+        model_files=tuple(_model_file_rule(k, v) for k, v in data.get(MODEL_FILE, {}).items()),
+        ai_configs=tuple(_ai_config_rule(k, v) for k, v in data.get(AI_CONFIG, {}).items()),
+    )
+
+
+# --- matching (pure functions) ---------------------------------------------------------------
+
+
+def _config_pattern_matches(pattern: str, path: str) -> bool:
+    """Does a FileOpen path match one ai_config pattern? See ai_signals.toml for the rules."""
+    if pattern.startswith("~/"):
+        home = _HOME_PREFIX.match(path)
+        if home is None:
+            return False
+        return fnmatch.fnmatchcase(path[home.end():], pattern[2:])
+    return fnmatch.fnmatchcase(path, pattern)
+
+
+def _ai_config_label(rules: AiSignalRules, path: str) -> str | None:
+    path = posixpath.normpath(path)  # "/home/dev/./.claude//x" -> "/home/dev/.claude/x"
+    for rule in rules.ai_configs:
+        if any(_config_pattern_matches(p, path) for p in rule.patterns):
+            return rule.label
+    return None
+
+
+def _model_file_label(rules: AiSignalRules, path: str, read: FileReader | None) -> str | None:
+    lower = path.lower()
+    for rule in rules.model_files:
+        if not lower.endswith(rule.suffixes):
+            continue
+        if read is None or not rule.magic:
+            return rule.label  # replay, or a format with no magic: trust the suffix (E39)
+        head = read(path, rule.magic_offset, len(rule.magic))
+        if head is None or len(head) < len(rule.magic):
+            # Live, but the file is gone, unreadable, or too short to judge (a model still being
+            # written has fewer bytes than the magic needs; E60). Trust the suffix: a missed AI
+            # tree is worse than scoring one extra tree (enrollment is a gate, E5).
+            return rule.label
+        if head == rule.magic:
+            return rule.label
+        log.debug("enroll: %s has a model suffix but not the %s magic", rule.label, rule.label)
+    return None
+
+
+# --- enrollment ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Signal:
+    kind: str  # "ai_domain" | "model_file" | "ai_config"
+    label: str  # a domain, a model format, or a config label: never a path (E34)
+    key: ProcKey  # the process that showed the signal
+    ts_ns: int
+
+
+class Enrollment:
+    """Which processes belong to an enrolled tree, and the signals of each tree."""
+
+    def __init__(
+        self,
+        tree: ProcessTree,
+        netmap: NetMap,
+        rules: AiSignalRules,
+        read_file: FileReader | None = None,  # live sensor only (E39)
+    ) -> None:
+        self._tree = tree
+        self._netmap = netmap
+        self._rules = rules
+        self._read_file = read_file
+        self._roots: dict[ProcKey, list[Signal]] = {}  # top enrolled roots -> their signals
+        self._seen: set[tuple[ProcKey, str, str]] = set()  # (process, kind, label) already signalled
+
+    def observe(self, ev: AnyEvent, node: Node) -> Signal | None:
+        """Check one event for an AI signal; call it after ``tree.apply(ev)`` with its node.
+
+        Returns the new Signal, or None. A process repeating a signal it already showed (the
+        same kind and label) returns None and is not stored again, so the lists stay small.
+        One event can match several labels (a shared CDN IP answered for two AI domains): the
+        first label this process has not shown yet is used, so an old label never hides a new
+        one (review of T9). Any further new labels are taken on the process's next connect.
+        """
+        for kind, label in self._match(ev):
+            if (node.key, kind, label) in self._seen:
+                continue
+            self._seen.add((node.key, kind, label))
+            sig = Signal(kind=kind, label=label, key=node.key, ts_ns=ev.ts_ns)
+            self._enroll(sig)
+            log.info("enroll: %s %s from %s (%s)", kind, label, node.identity, node.key)
+            return sig
+        return None
+
+    def root_of(self, key: ProcKey) -> ProcKey | None:
+        """The enrolled tree this process belongs to, or None if it is in none."""
+        for ancestor in self._ancestors(key):
+            if ancestor in self._roots:
+                return ancestor  # only top roots are stored, so the first one found is it
+        return None
+
+    def signals(self, root: ProcKey) -> list[Signal]:
+        """The signals of the tree enrolled at ``root``, oldest first. Empty if not a root."""
+        return list(self._roots.get(root, []))
+
+    # --- internals ---------------------------------------------------------------------
+
+    def _match(self, ev: AnyEvent) -> list[tuple[str, str]]:
+        """Every (kind, label) this event shows, in a fixed order; empty if none."""
+        if isinstance(ev, Connect):
+            # One IP can carry several names (shared CDN IPs, T5), so collect every AI domain.
+            domains = {self._rules.ai_domain_for(n) for n in self._netmap.names_for(ev.addr, ev.ts_ns)}
+            domains.discard(None)  # names that are not AI domains
+            return [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
+        if isinstance(ev, FileOpen):
+            label = _ai_config_label(self._rules, ev.pathname)
+            if label is not None:
+                return [(AI_CONFIG, label)]
+            label = _model_file_label(self._rules, ev.pathname, self._read_file)
+            if label is not None:
+                return [(MODEL_FILE, label)]
+        return []
+
+    def _ancestors(self, key: ProcKey) -> list[ProcKey]:
+        """``key`` and its ancestors, nearest first, through the tree's parent links."""
+        chain: list[ProcKey] = []
+        current: ProcKey | None = key
+        while current is not None and current not in chain:  # "not in chain": guard against a loop
+            chain.append(current)
+            node = self._tree.get(current)
+            current = node.parent if node is not None else None
+        return chain
+
+    def _enroll(self, sig: Signal) -> None:
+        """Add a signal to its tree, making its process a new root if it is in no tree yet."""
+        root = self.root_of(sig.key)
+        if root is not None:
+            self._roots[root].append(sig)
+            return
+        # E39: a new root. Any existing root below it merges into it.
+        merged = [sig]
+        for lower in list(self._roots):
+            if sig.key in self._ancestors(lower):
+                merged.extend(self._roots.pop(lower))
+                log.info("enroll: tree %s merged into %s", lower, sig.key)
+        merged.sort(key=lambda s: s.ts_ns)
+        self._roots[sig.key] = merged
