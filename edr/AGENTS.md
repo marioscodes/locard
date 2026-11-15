@@ -37,7 +37,7 @@ The test writer and the implementer must be different agents, so the tests check
 
 ## Branches and files
 
-- Planning files live in `edr/docs/`: `TASKS.md` (board and cards), `DECISIONS.md` (decided `E-n`, open `Q-n`), `HANDOFF.md` (advisor's state), `BACKLOG.md` (later improvements; not work to do now).
+- Planning files live in `edr/docs/`: `TASKS.md` (board and cards), `DECISIONS.md` (decided `E-n`, open `Q-n`), `HANDOFF.md` (advisor's state), `BACKLOG.md` (later improvements; not work to do now), `RATIONALE.md` (the reasoning behind decisions; link to it from code with `# E<n>: see docs/RATIONALE.md`).
 - One task = one branch, named `edr/T<n>-<short-name>`, e.g. `edr/T2-tree-apply`. Agents running at the same time each use their own git worktree.
 - You may commit to your task branch. **Never commit to `main`, never push, never merge.**
 - Only edit the files your card lists. The test writer edits only the test files on the card.
