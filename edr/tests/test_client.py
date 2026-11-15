@@ -1,0 +1,840 @@
+"""Tests for sentinel_edr.client (T8).
+
+Uses a local ThreadingHTTPServer on 127.0.0.1:0 with per-test scripted responses
+and validates every outgoing request body against ../contract/schemas/.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import stat
+import threading
+import time
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
+from sentinel_edr.client import (
+    BatchResult,
+    ClientError,
+    EventQueue,
+    Registration,
+    ServerClient,
+    registration_info,
+)
+
+CONTRACT_DIR = Path(__file__).resolve().parents[2] / "contract"
+SCHEMA_BASE = "https://sentinel.example/schemas/"
+AGENT_ID = "8d116ece-1738-47d9-bd9c-172411e20b8f"
+TOKEN_1 = "stk_test_token_one_0123456789abcdef0123456789abcdef"
+TOKEN_2 = "stk_test_token_two_fedcba9876543210fedcba9876543210"
+HASH_KEY = "9c" * 32
+
+
+def _build_registry() -> Registry:
+    resources = [
+        (SCHEMA_BASE + path.name, Resource.from_contents(json.loads(path.read_text())))
+        for path in (CONTRACT_DIR / "schemas").glob("*.schema.json")
+    ]
+    return Registry().with_resources(resources)
+
+
+_REGISTRY = _build_registry()
+
+
+def validator_for(schema_file: str, pointer: str = "") -> Draft202012Validator:
+    return Draft202012Validator(
+        {"$ref": f"{SCHEMA_BASE}{schema_file}#{pointer}"},
+        registry=_REGISTRY,
+        format_checker=FormatChecker(),
+    )
+
+
+@dataclass
+class RecordedRequest:
+    method: str
+    path: str
+    headers: dict[str, str]
+    body: Any
+
+
+class FakeServer:
+    """In-process HTTP server on 127.0.0.1:0 recording requests and playing scripted responses."""
+
+    def __init__(self) -> None:
+        self.requests: list[RecordedRequest] = []
+        self.responses: list[tuple[int, Any]] = []
+        self._lock = threading.Lock()
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def _handle(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b""
+                body = json.loads(raw.decode("utf-8")) if raw else None
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                with parent._lock:
+                    parent.requests.append(RecordedRequest(self.command, self.path, headers, body))
+                    if parent.responses:
+                        status, resp_body = parent.responses.pop(0)
+                    else:
+                        status, resp_body = 500, {"error": "no scripted response left"}
+                payload = json.dumps(resp_body).encode("utf-8") if resp_body is not None else b""
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                if payload:
+                    self.wfile.write(payload)
+
+            def do_GET(self) -> None:
+                self._handle()
+
+            def do_POST(self) -> None:
+                self._handle()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        host, port = self._httpd.server_address
+        return f"http://{host}:{port}"
+
+    def script(self, *responses: tuple[int, Any]) -> None:
+        with self._lock:
+            self.responses.extend(responses)
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+@pytest.fixture
+def fake_server():
+    srv = FakeServer()
+    try:
+        yield srv
+    finally:
+        srv.close()
+
+
+def _reg_info() -> dict[str, Any]:
+    return {
+        "kind": "edr",
+        "hostname": "dev-laptop-03",
+        "os": "linux",
+        "os_version": "Ubuntu 24.04 (6.8.0)",
+        "agent_version": "0.1.0",
+        "os_user": "alice",
+    }
+
+
+def _reg_response(
+    *,
+    agent_id: str = AGENT_ID,
+    token: str = TOKEN_1,
+    policy_version: int = 1,
+) -> dict[str, Any]:
+    return {
+        "agent_id": agent_id,
+        "token": token,
+        "hash_key": HASH_KEY,
+        "employee_id": "6513270e-269e-4d37-b2a7-4de452e6b438",
+        "policy_version": policy_version,
+    }
+
+
+def _hb_response(policy_version: int = 1) -> dict[str, Any]:
+    return {"policy_version": policy_version, "server_time": "2026-11-16T10:00:00Z"}
+
+
+def _policy_response(policy_version: int = 1) -> dict[str, Any]:
+    return {
+        "policy_version": policy_version,
+        "mode": "monitor",
+        "fail_mode": "open",
+        "allowed_ai_tools": ["Microsoft Copilot"],
+        "blocked_ai_tools": [],
+        "dlp_categories": ["api_key"],
+        "ai_tool_domains": {"ChatGPT": ["chatgpt.com"]},
+        "heartbeat_seconds": 30,
+        "coach_message": "Use sanctioned tools.",
+        "approved_alternative": "Microsoft Copilot",
+    }
+
+
+def _batch_ok(accepted: int, duplicates: int = 0, rejected: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "accepted": accepted,
+        "duplicates": duplicates,
+        "rejected": rejected or [],
+    }
+
+
+def _make_event(n: int = 0, *, agent_id: str = AGENT_ID) -> dict[str, Any]:
+    return {
+        "event_id": str(uuid.UUID(int=0x10000000_0000_4000_8000_000000000000 + n)),
+        "agent_id": agent_id,
+        "occurred_at": "2026-11-16T09:41:07.123Z",
+        "event_type": "agent_detected",
+        "process": "python3",
+        "action_taken": "logged",
+        "policy_version": 1,
+        "process_chain": ["bash", "node:claude", "python3"],
+        "evidence": [{"detector": "agent_loop", "bits": 4.5, "detail": "burst of tool calls"}],
+    }
+
+
+class FakeClock:
+    def __init__(self, start: float = 1794823200.0) -> None:  # 2026-11-16T10:00:00Z
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _make_client(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    clock: FakeClock | None = None,
+) -> ServerClient:
+    return ServerClient(
+        fake_server.url,
+        tmp_path / "state.json",
+        clock=clock if clock is not None else FakeClock(),
+    )
+
+
+def test_register_sends_contract_payload(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script((201, _reg_response(policy_version=4)))
+    client = _make_client(fake_server, tmp_path)
+
+    reg = client.ensure_registered(_reg_info())
+
+    assert len(fake_server.requests) == 1
+    req = fake_server.requests[0]
+    assert req.method == "POST"
+    assert req.path == "/api/agents/register"
+    validator_for("register-request.schema.json").validate(req.body)
+    assert req.body["kind"] == "edr"
+    assert reg == Registration(agent_id=AGENT_ID, token=TOKEN_1, hash_key=HASH_KEY, policy_version=4)
+
+
+def test_registration_saved_and_reused(fake_server: FakeServer, tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    fake_server.script((201, _reg_response(policy_version=2)))
+
+    c1 = ServerClient(fake_server.url, state_path, clock=FakeClock())
+    reg1 = c1.ensure_registered(_reg_info())
+
+    assert len(fake_server.requests) == 1
+    assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+
+    c2 = ServerClient(fake_server.url, state_path, clock=FakeClock())
+    reg2 = c2.ensure_registered(_reg_info())
+
+    assert len(fake_server.requests) == 1
+    assert reg2 == reg1
+
+
+def test_bearer_token_on_sensor_calls(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _hb_response(1)),
+        (200, _policy_response(1)),
+        (200, _batch_ok(1)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    client.heartbeat(0)
+    pol = client.policy()
+    res = client.send([_make_event(1)])
+
+    assert isinstance(pol, dict)
+    assert isinstance(res, BatchResult)
+    assert [r.path for r in fake_server.requests] == [
+        "/api/agents/register",
+        f"/api/agents/{AGENT_ID}/heartbeat",
+        f"/api/agents/{AGENT_ID}/policy",
+        "/api/events",
+    ]
+    for req in fake_server.requests[1:]:
+        assert req.headers.get("authorization") == f"Bearer {TOKEN_1}"
+
+
+def test_token_never_logged(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fake_server.script(
+        (201, _reg_response(token=TOKEN_1)),
+        (500, {"error": "internal server error"}),
+        (200, _hb_response(1)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    try:
+        client.heartbeat(0)
+    except Exception as exc:
+        assert TOKEN_1 not in str(exc)
+
+    fake_server.responses.clear()
+    fake_server.script(
+        (500, {"error": "internal server error"}),
+        (200, _batch_ok(1)),
+    )
+    try:
+        client.send([_make_event(1)])
+    except Exception as exc:
+        assert TOKEN_1 not in str(exc)
+
+    assert TOKEN_1 not in caplog.text
+    for rec in caplog.records:
+        assert TOKEN_1 not in rec.getMessage()
+        assert TOKEN_1 not in str(rec.args)
+
+
+def test_heartbeat_returns_policy_version(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response(policy_version=1)),
+        (200, _hb_response(policy_version=7)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    version = client.heartbeat(queue_depth=4)
+
+    assert version == 7
+    hb_req = fake_server.requests[1]
+    assert hb_req.method == "POST"
+    assert hb_req.path == f"/api/agents/{AGENT_ID}/heartbeat"
+    validator_for("heartbeat.schema.json", "/$defs/request").validate(hb_req.body)
+
+
+def test_batches_of_at_most_50(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _batch_ok(50)),
+        (200, _batch_ok(50)),
+        (200, _batch_ok(20)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(i) for i in range(120)]
+    for ev in events:
+        queue.put(ev)
+
+    delivered = queue.flush(client)
+
+    assert delivered == 120
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert [len(r.body) for r in event_reqs] == [50, 50, 20]
+    batch_validator = validator_for("events-batch.schema.json", "/$defs/request")
+    for r in event_reqs:
+        batch_validator.validate(r.body)
+    sent_ids = [e["event_id"] for r in event_reqs for e in r.body]
+    assert sent_ids == [e["event_id"] for e in events]
+    assert queue.flush(client) == 0
+
+
+def test_send_one_attempt_no_sleep(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(TypeError):
+        ServerClient(fake_server.url, tmp_path / "unused.json", sleep=lambda _: None)  # type: ignore[call-arg]
+
+    def _forbid_sleep(_: float) -> None:
+        raise AssertionError("send() must not sleep")
+
+    monkeypatch.setattr(time, "sleep", _forbid_sleep)
+    fake_server.script(
+        (201, _reg_response()),
+        (500, {"error": "temporary failure"}),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    res = client.send([_make_event(1)])
+
+    assert isinstance(res, BatchResult)
+    assert not res.ok
+    assert res.delivered == 0
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert len(event_reqs) == 1
+
+
+def test_failed_batch_stays_queued(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        (500, {"error": "down"}),
+        (200, _batch_ok(50)),
+        (200, _batch_ok(10)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(i) for i in range(60)]
+    for ev in events:
+        queue.put(ev)
+
+    assert queue.flush(client) == 0
+    assert len(queue) == 60
+    assert len([r for r in fake_server.requests if r.path == "/api/events"]) == 1
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 60
+    assert len(queue) == 0
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert [e["event_id"] for r in event_reqs[1:] for e in r.body] == [e["event_id"] for e in events]
+
+
+def test_flush_waits_for_next_try(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        (500, {"error": "down"}),
+        (200, _batch_ok(2)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(1), _make_event(2)]
+    for ev in events:
+        queue.put(ev)
+
+    assert queue.flush(client) == 0
+    clock.advance(0.5)
+    assert queue.flush(client) == 0
+    assert len([r for r in fake_server.requests if r.path == "/api/events"]) == 1
+
+    clock.advance(0.5)
+    assert queue.flush(client) == 2
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert len(event_reqs) == 2
+    expected_ids = [e["event_id"] for e in events]
+    assert [e["event_id"] for e in event_reqs[0].body] == expected_ids
+    assert [e["event_id"] for e in event_reqs[1].body] == expected_ids
+
+
+def test_backoff_doubles_to_cap(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        *[(500, {"error": "still down"}) for _ in range(8)],
+        (200, _batch_ok(1)),
+        (500, {"error": "down again"}),
+        (200, _batch_ok(1)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    queue.put(_make_event(1))
+
+    def _event_posts() -> int:
+        return len([r for r in fake_server.requests if r.path == "/api/events"])
+
+    assert queue.flush(client) == 0
+    assert _event_posts() == 1
+
+    expected_gaps = [1, 2, 4, 8, 16, 32, 60, 60]
+    for idx, gap in enumerate(expected_gaps):
+        clock.advance(gap - 0.25)
+        assert queue.flush(client) == 0
+        assert _event_posts() == idx + 1
+
+        clock.advance(0.25)
+        delivered = queue.flush(client)
+        assert _event_posts() == idx + 2
+        if idx < len(expected_gaps) - 1:
+            assert delivered == 0
+        else:
+            assert delivered == 1
+
+    # Success resets the backoff back to 1 s.
+    queue.put(_make_event(2))
+    assert queue.flush(client) == 0
+    posts_before = _event_posts()
+    clock.advance(0.5)
+    assert queue.flush(client) == 0
+    assert _event_posts() == posts_before
+    clock.advance(0.5)
+    assert queue.flush(client) == 1
+    assert _event_posts() == posts_before + 1
+
+
+def test_partial_flush_keeps_rest(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _batch_ok(50)),
+        (500, {"error": "down"}),
+        (200, _batch_ok(50)),
+        (200, _batch_ok(20)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(i) for i in range(120)]
+    for ev in events:
+        queue.put(ev)
+
+    assert queue.flush(client) == 50
+    assert len(queue) == 70
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 70
+    assert len(queue) == 0
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert [len(r.body) for r in event_reqs] == [50, 50, 50, 20]
+    assert event_reqs[2].body[0]["event_id"] == events[50]["event_id"]
+    assert [e["event_id"] for r in event_reqs[2:] for e in r.body] == [
+        e["event_id"] for e in events[50:]
+    ]
+
+
+def test_exception_during_send_keeps_batch(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _batch_ok(3)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(1), _make_event(2), _make_event(3)]
+    for ev in events:
+        queue.put(ev)
+
+    def _interrupt(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt("interrupted")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        queue.flush(client)
+
+    assert len(queue) == 3
+    monkeypatch.undo()
+    assert queue.flush(client) == 3
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert len(event_reqs) == 1
+    assert [e["event_id"] for e in event_reqs[0].body] == [e["event_id"] for e in events]
+
+
+def test_reregister_failure_retried_next_flush(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response(token=TOKEN_1)),
+        (401, {"error": "unknown token"}),
+        (503, {"error": "register unavailable"}),
+        (401, {"error": "unknown token"}),
+        (201, _reg_response(token=TOKEN_2)),
+        (200, _batch_ok(2)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(1), _make_event(2)]
+    for ev in events:
+        queue.put(ev)
+
+    assert queue.flush(client) == 0
+    assert len(queue) == 2
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 2
+    assert len(queue) == 0
+    assert [(r.method, r.path) for r in fake_server.requests] == [
+        ("POST", "/api/agents/register"),
+        ("POST", "/api/events"),
+        ("POST", "/api/agents/register"),
+        ("POST", "/api/events"),
+        ("POST", "/api/agents/register"),
+        ("POST", "/api/events"),
+    ]
+    assert fake_server.requests[5].headers.get("authorization") == f"Bearer {TOKEN_2}"
+
+
+def test_malformed_200_keeps_batch(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        (200, {}),
+        (200, {"accepted": None}),
+        (200, _batch_ok(1)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    ev = _make_event(1)
+    queue.put(ev)
+
+    assert queue.flush(client) == 0
+    assert len(queue) == 1
+
+    clock.advance(0.5)
+    assert queue.flush(client) == 0
+    assert len([r for r in fake_server.requests if r.path == "/api/events"]) == 1
+
+    clock.advance(0.5)
+    assert queue.flush(client) == 0
+    assert len(queue) == 1
+    assert len([r for r in fake_server.requests if r.path == "/api/events"]) == 2
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 0
+    assert len([r for r in fake_server.requests if r.path == "/api/events"]) == 2
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 1
+    assert len(queue) == 0
+
+
+def test_queue_bound_only_loss_while_down(fake_server: FakeServer, tmp_path: Path) -> None:
+    clock = FakeClock()
+    fake_server.script(
+        (201, _reg_response()),
+        (500, {"error": "down"}),
+        (200, _batch_ok(50)),
+        (200, _batch_ok(50)),
+    )
+    client = _make_client(fake_server, tmp_path, clock)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue(max_events=100)
+    events = [_make_event(i) for i in range(105)]
+    for ev in events[:60]:
+        queue.put(ev)
+
+    assert queue.flush(client) == 0
+    assert len(queue) == 60
+
+    for ev in events[60:]:
+        queue.put(ev)
+
+    assert queue.dropped == 5
+    assert len(queue) == 100
+
+    clock.advance(1.0)
+    assert queue.flush(client) == 100
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    delivered_ids = [e["event_id"] for r in event_reqs[1:] for e in r.body]
+    assert delivered_ids == [e["event_id"] for e in events[5:]]
+
+
+def test_policy_version_must_be_int(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response()),
+        (200, {"policy_version": True, "server_time": "2026-11-16T10:00:00Z"}),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    with pytest.raises(ClientError):
+        client.heartbeat(0)
+
+
+def test_queue_size_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        EventQueue(max_events=0)
+    with pytest.raises(ValueError):
+        EventQueue(max_events=-1)
+
+
+def test_os_user_from_env(tmp_path: Path) -> None:
+    passwd = tmp_path / "passwd"
+    passwd.write_text("bob:x:1000:1000::/home/bob:/bin/bash\n", encoding="utf-8")
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+
+    info = registration_info(
+        env={"SENTINEL_OS_USER": "alice"},
+        passwd_path=passwd,
+        os_release_path=os_rel,
+    )
+
+    assert info["os_user"] == "alice"
+    validator_for("register-request.schema.json").validate(info)
+
+
+def test_os_user_lowest_human_uid(tmp_path: Path) -> None:
+    passwd = tmp_path / "passwd"
+    passwd.write_text(
+        "\n".join([
+            "root:x:0:0:root:/root:/bin/bash",
+            "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+            "carol:x:1001:1001::/home/carol:/bin/bash",
+            "dave:x:1000:1000::/home/dave:/bin/bash",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+
+    info = registration_info(env={}, passwd_path=passwd, os_release_path=os_rel)
+
+    assert info["os_user"] == "dave"
+
+
+def test_os_user_none_found(tmp_path: Path) -> None:
+    passwd = tmp_path / "passwd"
+    passwd.write_text(
+        "\n".join([
+            "root:x:0:0:root:/root:/bin/bash",
+            "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+
+    with pytest.raises(ClientError):
+        registration_info(env={}, passwd_path=passwd, os_release_path=os_rel)
+
+    with pytest.raises(ClientError):
+        registration_info(env={}, passwd_path=tmp_path / "missing-passwd", os_release_path=os_rel)
+
+
+def test_rejected_events_dropped_not_retried(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    events = [_make_event(1), _make_event(2), _make_event(3)]
+    bad_id = events[1]["event_id"]
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _batch_ok(accepted=2, rejected=[{"event_id": bad_id, "error": "schema error"}])),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    for ev in events:
+        queue.put(ev)
+
+    delivered = queue.flush(client)
+
+    assert delivered == 2
+    assert queue.flush(client) == 0
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert len(event_reqs) == 1
+    assert caplog.records
+    assert bad_id in caplog.text or "reject" in caplog.text.lower()
+
+
+def test_400_drops_batch(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    fake_server.script(
+        (201, _reg_response()),
+        (400, {"error": "bad request"}),
+        (200, _batch_ok(10)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(i) for i in range(60)]
+    for ev in events:
+        queue.put(ev)
+
+    delivered = queue.flush(client)
+
+    assert delivered == 10
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert [len(r.body) for r in event_reqs] == [50, 10]
+    assert [e["event_id"] for e in event_reqs[1].body] == [e["event_id"] for e in events[50:]]
+    assert caplog.records
+    assert queue.flush(client) == 0
+
+
+def test_401_reregisters_once(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response(token=TOKEN_1)),
+        (401, {"error": "unknown token"}),
+        (201, _reg_response(token=TOKEN_2)),
+        (200, _batch_ok(2)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue()
+    events = [_make_event(1), _make_event(2)]
+    for ev in events:
+        queue.put(ev)
+
+    delivered = queue.flush(client)
+
+    assert delivered == 2
+    assert [(r.method, r.path) for r in fake_server.requests] == [
+        ("POST", "/api/agents/register"),
+        ("POST", "/api/events"),
+        ("POST", "/api/agents/register"),
+        ("POST", "/api/events"),
+    ]
+    assert fake_server.requests[1].headers.get("authorization") == f"Bearer {TOKEN_1}"
+    assert fake_server.requests[3].headers.get("authorization") == f"Bearer {TOKEN_2}"
+    assert [e["event_id"] for e in fake_server.requests[3].body] == [e["event_id"] for e in events]
+
+
+def test_queue_full_drops_oldest(fake_server: FakeServer, tmp_path: Path) -> None:
+    fake_server.script(
+        (201, _reg_response()),
+        (200, _batch_ok(3)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+
+    queue = EventQueue(max_events=3)
+    events = [_make_event(i) for i in range(5)]
+    for ev in events:
+        queue.put(ev)
+
+    assert queue.dropped == 2
+    delivered = queue.flush(client)
+    assert delivered == 3
+    event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
+    assert len(event_reqs) == 1
+    assert [e["event_id"] for e in event_reqs[0].body] == [e["event_id"] for e in events[2:]]
