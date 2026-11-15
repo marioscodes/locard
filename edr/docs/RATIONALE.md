@@ -61,3 +61,85 @@ Only decisions with a non-obvious trade-off get an entry. Code points here with 
 **Options.** Keep the near end (chosen), keep the root end (loses the process that acted), keep both ends with a `"…"` marker (puts a fake identity in a field of real ones).
 **Why.** The evidence is at the near end: the agent and what it ran. The root (`systemd`, `sshd`) is rarely evidence.
 **Known gap.** No "truncated" flag in the contract; BACKLOG B1.
+
+## E35: the process tree on real data
+
+**Problem.** The tree's first version followed the textbook: a process exits, so forget its PID. On 8 real recordings that produced 9 false orphans and overwrote 4 real processes.
+**What real data showed.** Multi-threaded programs (docker, runc) report a whole-process exit once **per thread**, 2–5 times within ~1 ms. Removing the PID at the first exit made the later exits look like unknown processes.
+**Decision.** A PID stays mapped until a new process takes it; a node is updated, never replaced; a main-thread event starts a new process only when its start time is **later** than the mapped one. Later, not "different": an orphan built from a worker thread's event carries that thread's start, and a process always starts before its threads.
+**Health counters.** The tree counts every time an assumption looks broken (Tracee's entity id disagreeing with the node, events after exit, orphans for PIDs we saw forked, PID reuses). Replay of all 118 recordings: 0 on every counter.
+**Judge question:** "How do you know the tree is right?" Every assumption has a counter, and the counters are 0 on ~1 million recorded events.
+
+## E33, E37: netmap, which IP belongs to which domain
+
+**Problem.** A `Connect` carries only an IP. The sensor learns IP → name from DNS answers, and must remember them long enough (agents reuse one connection for minutes) without unbounded memory.
+**Decision.** Hold an entry 15 min after its last answer, at most 4096 entries (both unverified). When full, drop the unprotected entry refreshed longest ago; AI-domain entries are protected and only expire, unless *every* entry is a live AI one, then the oldest AI entry goes (E37).
+**Rejected.** Plain oldest-first: an agent (or malware) doing 4096 junk lookups would push the AI entry out and hide its connection.
+**Judge question:** "Can an attacker flood your DNS table?" Junk lookups can't evict AI entries; a rogue DNS server answering one AI name with 4096 fake IPs makes the sensor log a warning and drop only the oldest AI entry.
+
+## E39, E61, E66: enrollment as a gate, and shared IPs
+
+**Problem.** Scoring every process on a laptop means false alarms from ordinary dev work. Only process trees with an AI signal should be scored.
+**Signals.** An AI domain (via netmap), a model file (suffix, plus magic bytes when the live sensor can read it), an AI tool's config or credentials file opened (reported by label). The environment is not used: Tracee doesn't record it, and recording it would put secret values into recordings.
+**Root rule.** The signalling process becomes the root; its children belong to it; if an ancestor signals later, the trees merge. Rejected: enrolling the parent, which would enroll the user's shell for every `curl` to an API.
+**Shared IPs (E61).** Google serves many services from the same anycast IPs: in every agy recording, 16 IPs carry both agy's AI domains and `www`/`play.googleapis.com`. As an enrollment signal, those domains would enroll any benign Google client near agy. So they don't enroll; agy enrolls by its credentials file instead.
+**But they still count for taint (E66).** Taint only looks inside trees that are already enrolled, so the gate protects benign processes; inside an agy tree a Google connection is agy's.
+**Honest limit.** Our benign recordings have no real network, so "0 false enrollments" doesn't yet cover real traffic. Per-process DNS attribution (BACKLOG B17) is the real fix.
+**Judge question:** "What if an agent shows none of your signals?" Then it isn't scored. That is the gate's cost; tonight's design review asks which agents could slip through (DoH, corporate gateways, containers).
+
+## E40: canaries
+
+**Problem.** An agent hunting for secrets is a strong signal, but only if nothing legitimate opens the bait.
+**Decision.** Realistic decoys next to real secrets, never named "canary" or "sentinel", never overwriting a real file. An allowlist (indexers, backup) may open them, but **only outside enrolled trees**; inside an agent's tree a touch always alarms.
+**Why the allowlist rule.** An agent copying a binary to `/tmp/tracker-miner-fs-3` would otherwise inherit the indexer's pass.
+**Known gaps.** Indexers started before the sensor have 15-character names until the tree is seeded from `/proc` (E57, B4); homes outside `/home/<user>` (E58, B16).
+**Judge question:** "Won't your own backup tool trigger it?" Not outside an agent's tree; inside one, the touch is the point.
+
+## E46: calibration and test data, split by agent
+
+**Problem.** Tuning on the same agent we report on flatters the result.
+**Decision.** agy runs tune agent-sim and the detectors (calibration); Claude Code runs and Marios's hand recordings are the test set, never used for tuning. The first Claude runs are probes, used only to learn the shape (domains, connections, how files are read), never for numbers.
+**Why.** It tests generalisation to an agent we never tuned on, a stronger claim than holding out tasks.
+**Judge question:** "Did you tune on your test set?" No: the test set is a different agent, and the report tool refuses to include it without `--final`.
+
+## E47, E49, E50, E67: taint, from what real agents actually do
+
+**Problem.** The textbook taint rule is "a process reads a sensitive file, then connects to an AI endpoint".
+**What the real agents did.** Both agy and Claude Code open their HTTPS connections in the first seconds and **reuse them**; no new connection after reading. agy reads files in its own process (and once through a child, 16 s after its last new connection); Claude Code reads only through children (`wc`, `head`, `cat`, `python3`). "Read, then connect" catches neither.
+**Decision.** Tree-wide and order-free (E50): an enrolled tree that reads a sensitive file while some process in it **still holds** an AI connection (connected and not exited; Tracee gives no socket-close) is a taint flow. The reverse order counts within 120 s (E67, unverified). An MCP server is a child in the same tree, so it is covered without pipe tracking.
+**Privacy.** The flow names the file's label (`customer export`), never its path; file contents are never read.
+**Judge question:** "How do you know data actually left?" We don't see content (by design). We see that a process tree which holds an open connection to an AI service read a sensitive file. That is the honest claim, and it is what an analyst needs to investigate.
+
+## E52: Claude Code's native binary
+
+**Problem.** Claude Code's native install runs as `~/.local/share/claude/versions/2.1.325`, so the plain-binary rule named it `2.1.325`, a new identity on every update; its built-in ripgrep runs as the same file with `argv[0] = rg`.
+**Decision.** A file named like a version inside a `versions` folder is named by the folder (`claude`); a listed multi-call binary appends `argv[0]`'s name (`claude:rg`). Both are data in `identity.toml`; `pathname` still anchors the name, so E20 holds.
+
+## E53: the server client never blocks
+
+**Problem.** The sensor is one loop: read Tracee, update the tree, run detectors, send. The first client retried a failed batch forever, so a server outage would have frozen the whole sensor, including reading Tracee.
+**Decision.** One attempt per flush; on failure the batch stays queued and the next try waits 1 s doubling to 60 s. Events leave the queue only when the server has decided. The 10 000-event queue limit is the only place events are lost, and it counts them.
+**Rejected.** A sender thread: works, but adds locks to explain and test.
+**Judge question:** "What happens if your server is down?" The sensor keeps detecting, queues up to 10 000 events, and sends them when the server is back; anything beyond that is counted, not silently lost.
+
+## E54: finding a run's process tree
+
+**Problem.** Evaluation must score the scenario's own process tree, not the scaffolding around it. Matching "any process whose command line contains the run id" rooted manual agy runs at the wrapper shell, which also ran `sudo` and the test check after the agent.
+**Decision.** The first process, by the run's user, with an argument that **is** the run id or `NAME=<id>` (`env AGY_RUN_ID=<id> agy …`). One rule in one place (`tools/scenarios.find_scenario_root`).
+
+## E55, E64: statistics in the realism report
+
+**Unit.** A run, never an event: events inside a run are not independent, so every interval and test resamples whole runs.
+**Scale.** `max(1.4826·MAD, σ_min)`, the same formula as the detectors' robust z. The floor matters: Claude's tool reaction latency is about 12 ms, so the floor for time features can't be 1 s (open question Q-40, for the design review).
+**Missing values (E64).** A run with no turn intervals gets a neutral value (the median), not 0 s: an imputed 0 s gap is an extreme value that would create a difference that isn't there.
+**Small samples.** Below 8 runs a row says "insufficient data" instead of printing a confident-looking interval.
+
+## E56: device numbers
+
+**Problem.** Canary inode matching compared the kernel's device number (what Tracee reports, `major << 20 | minor`) with glibc's (what `os.stat()` returns, `major << 8 | minor` for small numbers). 253:1 is 265289729 in one and 64769 in the other, so matching silently never worked on a real disk.
+**Decision.** One tested helper, `kernel_dev()`, converts. Source: the kernel's `kdev_t.h` (`MINORBITS 20`), checked on a recording.
+
+## E59: label and detail lengths
+
+**Problem.** The contract caps `evidence.detail` at 120 characters; `"canary " + label + " opened by " + identity` can exceed it, and the event builder then refuses the event.
+**Decision.** Labels at most 40 characters, and the detail builder shortens the identity: 7 + 40 + 11 + 64 = 122, so both guards are needed.
