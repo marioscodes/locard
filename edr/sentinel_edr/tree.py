@@ -3,7 +3,8 @@
 This module holds the sensor's process tree: one node per process, linked
 to its parent, built from the reader's events (tasks T2-T4). It has
 ``identity()``, the name a node gets when it execs (T1 v2), and ``Node`` /
-``ProcessTree`` with ``apply``, ``get`` and ``node_for`` (T2).
+``ProcessTree`` with ``apply``, ``get`` and ``node_for`` (T2), and ``prune``,
+which forgets old exited processes (T4).
 
 The rule, in one paragraph (T1 v2 card; E9, E17, E18, E20, E22, E23, E27, E32).
 The interpreter comes from ``pathname``, never ``argv[0]`` (E20); anything that
@@ -550,6 +551,58 @@ class ProcessTree:
         self._by_pid[ev.child_pid] = child.key
         self._forked_pids.add(ev.child_pid)
         return child
+
+    def prune(self, now_ns: int, grace_ns: int = 60_000_000_000) -> list[ProcKey]:
+        """Forget exited processes nobody needs any more; return their keys (T4).
+
+        A node is removed when (E16, draft; E80):
+
+        * it has exited (E6), at least ``grace_ns`` ago: ``now_ns - exited_ns
+          >= grace_ns``. The default 60 s is E16's guess (unverified), to be
+          tuned on recordings;
+        * and no live process remains below it. An exited parent of a live
+          child is kept, because ``chain()`` needs it for taint (E16).
+
+        Removal goes bottom-up, so one call removes a whole exited subtree
+        (E80): we start from the old exited leaves; removing a leaf takes it
+        out of its parent's ``children``, and if that parent is old and exited
+        and now has no children left, it is removed next. A live node is
+        never removed, so nothing above a live process is either.
+
+        The keys come back, children before parents, so the caller can tell
+        the detectors to forget them (E80). A cycle from a contradictory fork
+        never becomes a leaf, so it is kept and the loop still ends.
+        """
+
+        def old_enough(node: Node) -> bool:
+            # E80: inclusive boundary; a live node (exited_ns None) never is.
+            return node.exited_ns is not None and now_ns - node.exited_ns >= grace_ns
+
+        # Start with the old exited leaves; parents join the to-do list as
+        # their last child goes.
+        todo = [node for node in self._nodes.values() if not node.children and old_enough(node)]
+        removed: list[ProcKey] = []
+        while todo:
+            node = todo.pop()
+            self._remove(node)
+            removed.append(node.key)
+            parent = self._nodes.get(node.parent) if node.parent is not None else None
+            if parent is not None and not parent.children and old_enough(parent):
+                todo.append(parent)
+        return removed
+
+    def _remove(self, node: Node) -> None:
+        """Delete one node and every reference to its key (T4, no dangling keys)."""
+        del self._nodes[node.key]
+        if node.parent is not None and node.parent in self._nodes:
+            self._nodes[node.parent].children.discard(node.key)
+        # E15, E80: clear the PID only if it still points to this node. If a
+        # newer process took the PID (E3), its mapping must stay.
+        if self._by_pid.get(node.key.pid) == node.key:
+            del self._by_pid[node.key.pid]
+        self._execed.discard(node.key)
+        # _forked_pids holds PIDs, not keys, and means "forked at some point
+        # in this run" (midstream_orphans); prune leaves it as it is.
 
     def _orphan(self, ev: Event) -> Node:
         """Return the node for an event whose process we have no fork for (E13, E14)."""
