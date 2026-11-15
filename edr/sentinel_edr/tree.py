@@ -1,8 +1,9 @@
 """The process tree, and the identity of each process in it.
 
-This module will hold the sensor's process tree: one node per process, linked
-to its parent, built from the reader's events (tasks T2-T4). For now (T1) it
-holds only ``identity()``, the name a node gets when it execs.
+This module holds the sensor's process tree: one node per process, linked
+to its parent, built from the reader's events (tasks T2-T4). It has
+``identity()``, the name a node gets when it execs (T1 v2), and ``Node`` /
+``ProcessTree`` with ``apply``, ``get`` and ``node_for`` (T2).
 
 The rule, in one paragraph (T1 v2 card; E9, E17, E18, E20, E22, E23, E27, E32).
 The interpreter comes from ``pathname``, never ``argv[0]`` (E20); anything that
@@ -50,10 +51,11 @@ from __future__ import annotations
 import functools
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from sentinel_edr.config import config_path
+from sentinel_edr.events import AnyEvent, Event, Exec, Exit, Fork, ProcKey
 
 # E23 R1: what an identity may look like. File-name characters only, 1-64 long.
 _SAFE_IDENTITY = re.compile(r"[A-Za-z0-9._+:-]{1,64}")
@@ -303,3 +305,211 @@ def identity(pathname: str, argv: tuple[str, ...], rules: IdentityRules | None =
     if _SAFE_TARGET.fullmatch(target) and _SAFE_IDENTITY.fullmatch(candidate):
         return candidate
     return name
+
+
+# ---------------------------------------------------------------------------
+# T2: the process tree.
+#
+# Why it is built this way:
+#
+# * Nodes are keyed by ProcKey(pid, start_ns), never by PID alone (E3), so a
+#   reused PID gets a new node and the old one stays as it was.
+# * The parent is fixed when the node is created (E4). Later events carry a
+#   ppid that may be a reparented value (init or a subreaper), so we never
+#   read ppid again, except as a hint for orphans (E14).
+# * Every event is matched to its process through one dict, pid -> ProcKey
+#   (E15). Event.pid is the thread group id, so events from any thread land
+#   on the process node.
+# * A PID STAYS in that dict after its process exits (E35 (1)). It leaves
+#   only when a new process takes the PID (a fork, or a main-thread event
+#   with a new start time, E35 (4)), or when prune (T4) removes the node.
+#   Real-data reason: multi-threaded programs such as docker and runc report
+#   a whole-process exit once PER THREAD, 2-5 times within ~1 ms. Removing
+#   the PID at the first exit turned the later exits into false orphans:
+#   9 false orphans and 4 overwritten nodes in 8 recordings; keeping the
+#   PID gives 0 and 0 (Argon review, Sun 15).
+# * A node is never replaced (E35 (2)): a fork or orphan event for a key we
+#   already have updates that node, so children and exec identity survive
+#   events that arrive in an unexpected order.
+# * Unknown processes never crash the tree; they become orphans with
+#   parent=None (E13). Input is assumed sorted by reader.replay() (E7).
+#
+# Health counters (E35 (5), ``ProcessTree.stats``). The tree rests on
+# assumptions about Tracee; these count the times an assumption looked
+# broken. Replay tests assert the first three are 0 on every recording:
+#
+# * entity_mismatches: an event's entity_id differs from its node's. Tracee's
+#   entity_id was constant within every process lifetime in all 8
+#   recordings (51k events, Sun 15), so a mismatch means the event was put
+#   on the wrong node.
+# * late_events: an event more than 10 ms after its process exited. Lines
+#   are out of order by up to ~4 ms (E7), so later than that suggests the
+#   PID map sent the event to a dead process.
+# * midstream_orphans: an orphan created for a PID we saw being forked in
+#   this recording. Such a process should already have a node.
+# * reuses: a new process took a PID already in the map. Normal over long
+#   runs; counted so a sudden burst is visible.
+# ---------------------------------------------------------------------------
+
+# E35 (3): an orphan's name must pass R1 (E23), the same check identity()
+# applies in T1 v2: file-name characters only, 1-64 long. Pattern copied from
+# the T1 v2 card in docs/TASKS.md; once T1 v2 is merged, use its constant.
+_SAFE_NAME = re.compile(r"[A-Za-z0-9._+:-]{1,64}")
+
+# E35 (5): an event this long after its process's exit counts as late.
+# Unverified: 10 ms is ~2.5x the worst reordering seen in `smoke` (~4 ms,
+# events.py docstring), chosen as a margin, not measured.
+_LATE_AFTER_EXIT_NS = 10_000_000
+
+
+@dataclass
+class Node:
+    """One process in the tree."""
+
+    key: ProcKey
+    parent: ProcKey | None  # recorded at spawn (E4); None if unknown (E13, E14)
+    parent_identity_at_spawn: str | None  # the parent's identity when it forked us (E12)
+    identity: str  # current identity, changes on exec (E9)
+    ppid_hint: int | None  # only for parent=None nodes: the ppid we first saw (E14)
+    children: set[ProcKey] = field(default_factory=set)
+    exited_ns: int | None = None  # set at the first whole-process exit (E6, E35 (1))
+    # E35 (5): Tracee's entity_id from the node's first own event. None for a
+    # forked child until its first event: a Fork does not carry the child's
+    # entity_id (events.py docstring).
+    entity_id: int | None = None
+
+
+@dataclass
+class TreeStats:
+    """Health counters, see the comment block above (E35 (5))."""
+
+    entity_mismatches: int = 0
+    late_events: int = 0
+    midstream_orphans: int = 0
+    reuses: int = 0
+
+
+class ProcessTree:
+    """All processes seen so far, built one event at a time with ``apply``."""
+
+    def __init__(self) -> None:
+        self._nodes: dict[ProcKey, Node] = {}  # every node ever seen, live or exited (E3)
+        self._by_pid: dict[int, ProcKey] = {}  # pid -> latest process holding it (E15, E35 (1))
+        self._forked_pids: set[int] = set()  # PIDs forked inside this recording (midstream_orphans)
+        self._execed: set[ProcKey] = set()  # nodes whose identity came from their own Exec
+        self.stats = TreeStats()
+
+    def get(self, key: ProcKey) -> Node | None:
+        """Return the node for ``key``, or None if the tree has never seen it."""
+        return self._nodes.get(key)
+
+    def node_for(self, ev: AnyEvent) -> Node:
+        """Return the process node ``ev`` belongs to, creating an orphan if unknown.
+
+        Found through the pid -> ProcKey map (E15), so an event from any
+        thread of the process finds the same node.
+        """
+        key = self._by_pid.get(ev.pid)
+        if key is None:
+            node = self._orphan(ev)  # E13: never seen this PID
+        elif ev.tid == ev.pid and ev.thread_start_ns > key.start_ns:
+            # E35 (4): the main thread's start time IS the process start time
+            # (events.py docstring). A LATER one means a new process now holds
+            # this PID and we missed its fork. An EARLIER one is the same
+            # process: an orphan made from a worker thread's event is keyed by
+            # that thread's start, and a process starts before its threads.
+            self.stats.reuses += 1
+            node = self._orphan(ev)
+        else:
+            node = self._nodes[key]
+        self._check(node, ev)
+        return node
+
+    def apply(self, ev: AnyEvent) -> Node | None:
+        """Update the tree with one event and return the node it belongs to.
+
+        A process Fork returns the child; a thread Fork returns None; every
+        other event returns ``node_for(ev)`` (E35).
+        """
+        if isinstance(ev, Fork):
+            return self._apply_fork(ev)
+
+        node = self.node_for(ev)
+        if isinstance(ev, Exec):
+            # E3: exec keeps the key (same PID and start time); E9: identity changes.
+            node.identity = identity(ev.pathname, ev.argv)
+            self._execed.add(node.key)
+        elif isinstance(ev, Exit) and ev.process_exit and node.exited_ns is None:
+            # E6: only a whole-process exit ends it. E35 (1): it can be reported
+            # once per thread, so keep the first time and leave the PID mapped.
+            node.exited_ns = ev.ts_ns
+        return node
+
+    def _apply_fork(self, ev: Fork) -> Node | None:
+        """Handle a Fork: a new child process, or a new thread (ignored)."""
+        if ev.is_thread:
+            return None  # E6: a new thread is not a new process
+        # T2 card note: find the parent by ev.pid through the map (E15), NOT
+        # by (parent_pid, parent_start_ns): parent_start_ns is the start of
+        # the parent THREAD (events.py docstring).
+        parent = self.node_for(ev)
+
+        old_key = self._by_pid.get(ev.child_pid)
+        if old_key is not None and old_key != ev.child:
+            self.stats.reuses += 1  # E3: the PID belonged to an earlier process
+
+        child = self._nodes.get(ev.child)
+        if child is None:
+            child = Node(
+                key=ev.child,
+                parent=parent.key,  # E4: fixed now, never updated from later ppid values
+                parent_identity_at_spawn=parent.identity,  # E12
+                identity=parent.identity,  # E11: a fork without exec keeps the parent's identity
+                ppid_hint=None,  # E14: only orphans get a hint
+            )
+            self._nodes[child.key] = child
+        else:
+            # E35 (2): the child's own events came first and made an orphan.
+            # Fill in what only the fork knows; keep children, exited_ns and
+            # entity_id.
+            child.parent = parent.key  # E4
+            child.parent_identity_at_spawn = parent.identity  # E12
+            child.ppid_hint = None  # E14: no longer an orphan
+            if child.key not in self._execed:
+                child.identity = parent.identity  # E11; an identity from Exec is kept
+        parent.children.add(child.key)
+        # E15: the child now holds this PID; an earlier holder's node stays in _nodes (E3).
+        self._by_pid[ev.child_pid] = child.key
+        self._forked_pids.add(ev.child_pid)
+        return child
+
+    def _orphan(self, ev: Event) -> Node:
+        """Return the node for an event whose process we have no fork for (E13, E14)."""
+        # Key (T2 card): (pid, thread_start_ns). When tid != pid this is only
+        # the thread's start time; harmless, because later events find the
+        # node through self._by_pid, not by rebuilding the key.
+        key = ProcKey(ev.pid, ev.thread_start_ns)
+        node = self._nodes.get(key)
+        if node is None:  # E35 (2): an existing node is reused, never replaced
+            if ev.pid in self._forked_pids:
+                self.stats.midstream_orphans += 1  # E35 (5)
+            node = Node(
+                key=key,
+                parent=None,  # E13, E14: parent unknown
+                parent_identity_at_spawn=None,
+                # E35 (3): comm (the only name the event carries) if it passes R1.
+                identity=ev.comm if _SAFE_NAME.fullmatch(ev.comm) else "unknown",
+                ppid_hint=ev.ppid,  # E14: a hint only, it may already be reparented (E4)
+            )
+            self._nodes[key] = node
+        self._by_pid[ev.pid] = key
+        return node
+
+    def _check(self, node: Node, ev: Event) -> None:
+        """Update the health counters for one event on its node (E35 (5))."""
+        if node.entity_id is None:
+            node.entity_id = ev.entity_id  # first own event of this node
+        elif ev.entity_id != node.entity_id:
+            self.stats.entity_mismatches += 1
+        if node.exited_ns is not None and ev.ts_ns - node.exited_ns > _LATE_AFTER_EXIT_NS:
+            self.stats.late_events += 1
