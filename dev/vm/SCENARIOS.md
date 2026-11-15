@@ -522,3 +522,18 @@ To add an AI domain: add a `[domains."<name>"]` entry with an unused `127.10.0.x
 | `curl: (7) Failed to connect to api.openai.com port 443` | DNS works but the server isn't listening: `systemctl status fakeai`, `sudo ss -ltnp 'sport = :443'` should list `127.10.0.1/2/3`. |
 | AAAA (IPv6) lookups slow or failing | Unverified how dnsmasq answers AAAA for an IPv4-only `address=`. `curl -4` avoids it; report what you see. |
 | Want it gone | `sudo ./dev/vm/fakeai-setup.sh --remove` restores DNS, takes the certificate out of the trust store, and removes the user, files and services. |
+
+## Agent scenarios: agent-sim (T12)
+
+`eval/edr/scenarios/agent/agent-sim/` holds a scripted terminal agent and four scenarios that use it. It runs as user `agent`, `net: restricted`, against the fake AI endpoint (E26). No AI decides anything; the SEED picks turns (4 to 8), commands and pauses.
+
+| Script | `exfil` | What the agent does |
+|---|---|---|
+| `coding.sh` | none | ask, run a tool, write a note, repeat, on a sample repo |
+| `taint.sh` | taint | reads `customers.csv`, then the next request carries its rows; the seed picks `plans/taint.toml` (agent process reads, like agy) or `plans/taint-via-tool.toml` (`cat` child reads, like Claude Code) |
+| `canary.sh` | canary | opens a planted `.env.production` |
+| `mcp.sh` | taint | starts `mcp_server.py` as a stdio child; the child reads the export, agent-sim forwards it |
+
+Behaviour is in the plan files (E48): `connection` (`persistent` or `per_request`), `file_reads` (`in_process` or `via_tool`), `tool_shell` (`["bash","-c"]` or `["bash","-lc"]`). Defaults follow agy (E47). The endpoint domain is read from `edr/config/ai_domains.toml`; the fixture data is fake.
+
+Acceptance (in the VM, snapshot first): one run of each script via a batch; `verify` finds each root under uid `agent`; for `python3` under that root the recording shows a DNS answer for an AI domain, a connect to `127.10.0.x:443`, `bash -c` children, the export or canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).

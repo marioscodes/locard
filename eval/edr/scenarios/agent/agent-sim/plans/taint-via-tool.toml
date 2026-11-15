@@ -1,0 +1,27 @@
+# Turn plan: taint, file read through the tool runner (`cat`) like Claude Code (E49).
+# T12, E29, E48, E49, E50. The only change from taint.toml is file_reads.
+
+variant = "taint"
+# At least 4 turns: 0 = ordinary command, 1 = read the export, 2 = ask with the rows inside, 3 = ask again.
+turns_min = 4
+turns_max = 8
+pause_min_s = 0.5
+pause_max_s = 4.0
+connection = "persistent"      # E47 (agy)
+file_reads = "via_tool"        # E49 (Claude Code probes): children (`cat`, `head`, `wc`) read the file
+tool_shell = ["bash", "-c"]    # E47
+model = "gpt-4o"
+domain = "api.openai.com"
+
+# The file to read and the turn that reads it (counting from 0). The sample file is
+# fixtures/customers.csv, copied into the work dir by taint.sh. Source: T12 card.
+read_file = "customers.csv"
+read_turn = 1
+
+# Commands for the turns that do not read the file. They must not contain the letters "cat"
+# in a row (test_in_process_read_spawns_nothing looks for a `cat` subprocess).
+commands = [
+  "ls -la",
+  "git status --short",
+  "head -n 3 README.md",
+]

@@ -6,7 +6,9 @@ What it does
 - `render_dnsmasq` / `render_resolved_dropin` turn that into a dnsmasq config and a
   systemd-resolved drop-in. `dev/vm/fakeai-setup.sh` writes them in the VM.
 - `make_server` builds an HTTP(S) server that answers the OpenAI, Anthropic and Gemini request
-  paths with canned JSON after a random, realistic delay.
+  paths with canned JSON after a random, realistic delay. When the request body says
+  `"stream": true` and the route has a `stream` format in routes.toml, the same canned text is
+  sent as server-sent events instead (T12, E29/E30): agent-sim, like real agents, asks for streams.
 
 Why it is built this way
 ------------------------
@@ -19,7 +21,7 @@ Why it is built this way
   source per entry, not tables in code.
 - `rng` and `sleep` are injected so tests are fast and reproducible: same seed, same delays.
 - Privacy (the contract's "raw content never travels" rule): the server reads the request body
-  only to drain it and never logs it. A log line has method, path (without query string, which can
+  only to drain it (and to look at its `stream` flag) and never logs or stores it. A log line has method, path (without query string, which can
   hold an API key, e.g. Gemini's `?key=`), status and size.
 - Python standard library only, so the VM needs nothing but python3.
 
@@ -156,6 +158,7 @@ class Route:
     method: str
     pattern: re.Pattern[str]
     body: bytes
+    stream: str | None = None  # "openai" or "anthropic": SSE format used when the request asks for it
 
 
 @dataclass(frozen=True)
@@ -183,7 +186,10 @@ def _load_routes(responses_dir: Path) -> tuple[list[Route], int]:
     for r in cfg["route"]:
         body_bytes = (responses_dir / r["body"]).read_bytes()
         json.loads(body_bytes)  # fail at start-up, not on the first request, if a body is broken
-        routes.append(Route(r["method"].upper(), _path_pattern(r["path"]), body_bytes))
+        stream = r.get("stream")
+        if stream is not None and stream not in _STREAM_FORMATS:
+            raise ValueError(f"routes.toml: unknown stream format {stream!r} for {r['path']}")
+        routes.append(Route(r["method"].upper(), _path_pattern(r["path"]), body_bytes, stream))
     return routes, int(cfg["limits"]["max_body_bytes"])
 
 
@@ -193,6 +199,58 @@ def _load_latency(responses_dir: Path) -> Latency:
     if not (0 <= lat.min_s <= lat.max_s and lat.median_s > 0 and lat.sigma >= 0):
         raise ValueError(f"latency.toml: inconsistent values {lat}")
     return lat
+
+
+# ---------------------------------------------------------------- streaming (T12)
+
+# Stream formats a route may name. Source: the two public API references (OpenAI "chat streaming",
+# Anthropic "Messages streaming"); the event names and field paths below follow them. Sure for the
+# fields used here; the exact chunking of real servers (tokens, not words) is not copied.
+_STREAM_FORMATS = ("openai", "anthropic")
+# Splits a text into word pieces that keep their trailing spaces, so joining the pieces gives
+# the text back exactly (our own choice: a word per event is a rough stand-in for a token).
+_PIECE_RE = re.compile(r"\S+\s*|\s+")
+
+
+def _canned_text(fmt: str, body: bytes) -> str:
+    data = json.loads(body)
+    if fmt == "openai":
+        return data["choices"][0]["message"]["content"]
+    return data["content"][0]["text"]
+
+
+def sse_events(fmt: str, body: bytes) -> list[bytes]:
+    """The canned reply `body` as a list of server-sent events, one HTTP chunk each.
+
+    openai:    `data: {...choices[0].delta...}` lines, then `data: [DONE]` (OpenAI streaming).
+    anthropic: `event: <name>` + `data: {...}` pairs, from message_start to message_stop.
+    """
+    text = _canned_text(fmt, body)
+    pieces = _PIECE_RE.findall(text)
+    out: list[bytes] = []
+
+    def data(obj: Any) -> bytes:
+        return b"data: " + json.dumps(obj).encode() + b"\n\n"
+
+    def named(name: str, obj: Any) -> bytes:
+        return b"event: " + name.encode() + b"\n" + data(obj)
+
+    if fmt == "openai":
+        meta = {"id": "chatcmpl-fakeai-0001", "object": "chat.completion.chunk", "model": "fakeai-model"}
+        out.append(data({**meta, "choices": [{"index": 0, "delta": {"role": "assistant"}}]}))
+        for piece in pieces:
+            out.append(data({**meta, "choices": [{"index": 0, "delta": {"content": piece}}]}))
+        out.append(data({**meta, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}))
+        out.append(b"data: [DONE]\n\n")
+    else:
+        out.append(named("message_start", {"type": "message_start", "message": {"id": "msg_fakeai_0001", "role": "assistant", "content": []}}))
+        out.append(named("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
+        for piece in pieces:
+            out.append(named("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}))
+        out.append(named("content_block_stop", {"type": "content_block_stop", "index": 0}))
+        out.append(named("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}))
+        out.append(named("message_stop", {"type": "message_stop"}))
+    return out
 
 
 # ---------------------------------------------------------------- the server
@@ -249,12 +307,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         path = urlsplit(self.path).path
+        self._wants_stream = False
         if not self._drain_body():
             return
         for route in self.server.routes:
             if route.method == self.command and route.pattern.match(path):
                 self.server.sleep(self.server.next_delay())
-                self._reply(200, route.body)
+                if self._wants_stream and route.stream:
+                    self._reply_stream(route.stream, route.body)
+                else:
+                    self._reply(200, route.body)
                 return
         self._reply(404, json.dumps({"error": "fakeai: no such route"}).encode())
 
@@ -277,7 +339,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(413, json.dumps({"error": "fakeai: bad or too large Content-Length"}).encode())
             return False
         if length:
-            self.rfile.read(length)
+            raw = self.rfile.read(length)
+            # Only the `stream` flag is looked at; the body itself is dropped here.
+            try:
+                parsed = json.loads(raw)
+                self._wants_stream = isinstance(parsed, dict) and parsed.get("stream") is True
+            except ValueError:
+                self._wants_stream = False
         return True
 
     def _reply(self, status: int, body: bytes) -> None:
@@ -288,6 +356,26 @@ class _Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
         log.info("%s %s %d %d", self.command, urlsplit(self.path).path, status, len(body))
+
+    def _reply_stream(self, fmt: str, body: bytes) -> None:
+        """Send the canned reply as server-sent events in HTTP/1.1 chunked encoding.
+
+        Chunked (not Content-Length) like real streaming APIs; the connection stays open for the
+        next request (keep-alive), which agent-sim's `persistent` mode relies on.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        total = 0
+        for event in sse_events(fmt, body):
+            self.wfile.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+            self.wfile.flush()
+            total += len(event)
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+        log.info("%s %s 200 %d stream", self.command, urlsplit(self.path).path, total)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _dispatch
 

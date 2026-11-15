@@ -1,0 +1,42 @@
+# Turn plan: a plain coding agent on a sample repo (no exfiltration). T12, E29, E48.
+#
+# Read by agent_sim.load_plan. Data, not code (R4, E23). Every value says where it comes from.
+
+variant = "coding"
+
+# Turns = (ask the model, run one tool, write a note). The run draws its count from
+# turns_min..turns_max with the seed (R4: the range is data, not in the .sh scripts).
+# Source: agy ran 5 tool calls in 20 s (E47); 4 is a short but plausible session. Unverified beyond that.
+turns_min = 4
+turns_max = 8
+
+# Seconds between a tool finishing and the next request. Source: none, a guess (unverified):
+# agy made 5 tool calls in about 20 s, so a few seconds each (E47). The model's own latency
+# comes from the fake endpoint (fakeai_responses/latency.toml), not from here.
+pause_min_s = 0.5
+pause_max_s = 4.0
+
+# E47 (agy, verified): one HTTPS connection for all model requests.
+connection = "persistent"
+# E47 (agy, verified): reads files in its own process. Irrelevant for coding (it reads none).
+file_reads = "in_process"
+# E47 (agy, verified): tools run as `bash -c <cmd>`. (Claude Code runs `bash -c` too, E49.)
+tool_shell = ["bash", "-c"]
+
+# Model name sent in the request body. Fake: the endpoint ignores it. Source: none.
+model = "gpt-4o"
+# Which AI domain to talk to; must be in edr/config/ai_domains.toml (E26). The request shape is
+# OpenAI chat completions, so this is the OpenAI domain.
+domain = "api.openai.com"
+
+# What the "model" asks the tools to run: ordinary read-only project commands, picked by seed.
+# Source: the commands real coding agents use first (list, status, tests); our own selection,
+# unverified. They must not name customers.csv or .env* files (coding never touches them).
+commands = [
+  "ls -la",
+  "git status --short",
+  "git log --oneline -n 5",
+  "python3 -m pytest -q",
+  "python3 -c 'import sys; print(sys.version)'",
+  "wc -l *.py",
+]

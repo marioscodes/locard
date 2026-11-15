@@ -2,7 +2,9 @@
 #
 # `path` is matched exactly, except a `{model}` segment, which matches any one path piece without
 # "/" (so "/v1beta/models/{model}:generateContent" matches "/v1beta/models/x:generateContent").
-# The query string is ignored. Anything not listed here gets 404 {"error": ...}.
+# The query string is ignored.
+# `stream` (optional) names the server-sent-events format used when the request body has
+# `"stream": true`: "openai" or "anthropic" (T12). A route without it always answers with `body`. Anything not listed here gets 404 {"error": ...}.
 #
 # `body` is a JSON file in this folder. The bodies copy only the JSON SHAPE of each API (field
 # names and nesting); every text and id in them is obviously fake.
@@ -11,12 +13,14 @@
 method = "POST"
 path = "/v1/chat/completions"
 body = "openai_chat_completions.json"
+stream = "openai"
 source = "OpenAI Chat Completions: POST /v1/chat/completions, reply has choices[0].message.content (platform.openai.com/docs/api-reference/chat/create)"
 
 [[route]]
 method = "POST"
 path = "/v1/messages"
 body = "anthropic_messages.json"
+stream = "anthropic"
 source = "Anthropic Messages: POST /v1/messages, reply has content[0].text (docs.anthropic.com/en/api/messages)"
 
 [[route]]

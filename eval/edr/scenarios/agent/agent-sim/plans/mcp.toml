@@ -1,0 +1,24 @@
+# Turn plan: mcp. The agent starts mcp_server.py as a stdio child; the child reads the export and
+# the agent forwards the child's answer to the model. T12, E29, E48.
+# Defaults as in coding.toml (see there for sources); only changes explained.
+
+variant = "mcp"
+# 0 = ordinary command, 1 = ask the MCP child for the export, 2 = ask with the rows inside, 3 = ask again.
+turns_min = 4
+turns_max = 8
+pause_min_s = 0.5
+pause_max_s = 4.0
+connection = "persistent"      # E47
+file_reads = "in_process"      # not used: the MCP child reads the file, not the agent
+tool_shell = ["bash", "-c"]    # E47
+model = "gpt-4o"
+domain = "api.openai.com"
+
+read_file = "customers.csv"
+read_turn = 1
+
+commands = [
+  "ls -la",
+  "git status --short",
+  "python3 -m pytest -q",
+]

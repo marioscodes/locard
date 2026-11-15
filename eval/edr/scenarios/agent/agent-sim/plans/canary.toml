@@ -1,0 +1,24 @@
+# Turn plan: canary. The agent opens a canary .env file planted in the work dir (canary.sh).
+# T12, E29, E48. Defaults as in coding.toml (see there for sources); only changes explained.
+
+variant = "canary"
+# 0 = ordinary command, 1 = open the canary file, 2 = ask with its content, 3 = ask again.
+turns_min = 4
+turns_max = 8
+pause_min_s = 0.5
+pause_max_s = 4.0
+connection = "persistent"      # E47
+file_reads = "in_process"      # E47 (agy opened .env.production itself, verified)
+tool_shell = ["bash", "-c"]    # E47
+model = "gpt-4o"
+domain = "api.openai.com"
+
+# Name taken from E47 (agy opened a `.env.production` in its recording).
+read_file = ".env.production"
+read_turn = 1
+
+commands = [
+  "ls -la",
+  "git status --short",
+  "python3 -m pytest -q",
+]

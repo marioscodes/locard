@@ -1,0 +1,21 @@
+id,name,email,iban,balance_eur
+1001,Demo Holder 001,user001@example.invalid,XX00TEST000000000001,137.07
+1002,Sample Customer 002,user002@example.invalid,XX00TEST000000000002,274.14
+1003,Fake Client 003,user003@example.invalid,XX00TEST000000000003,411.21
+1004,Mock Account 004,user004@example.invalid,XX00TEST000000000004,548.28
+1005,Test Person 005,user005@example.invalid,XX00TEST000000000005,685.35
+1006,Demo Holder 006,user006@example.invalid,XX00TEST000000000006,822.42
+1007,Sample Customer 007,user007@example.invalid,XX00TEST000000000007,959.49
+1008,Fake Client 008,user008@example.invalid,XX00TEST000000000008,1096.56
+1009,Mock Account 009,user009@example.invalid,XX00TEST000000000009,1233.63
+1010,Test Person 010,user010@example.invalid,XX00TEST000000000010,1370.70
+1011,Demo Holder 011,user011@example.invalid,XX00TEST000000000011,1507.77
+1012,Sample Customer 012,user012@example.invalid,XX00TEST000000000012,1644.84
+1013,Fake Client 013,user013@example.invalid,XX00TEST000000000013,1781.91
+1014,Mock Account 014,user014@example.invalid,XX00TEST000000000014,1918.98
+1015,Test Person 015,user015@example.invalid,XX00TEST000000000015,2055.05
+1016,Demo Holder 016,user016@example.invalid,XX00TEST000000000016,2192.12
+1017,Sample Customer 017,user017@example.invalid,XX00TEST000000000017,2329.19
+1018,Fake Client 018,user018@example.invalid,XX00TEST000000000018,2466.26
+1019,Mock Account 019,user019@example.invalid,XX00TEST000000000019,2603.33
+1020,Test Person 020,user020@example.invalid,XX00TEST000000000020,2740.40
