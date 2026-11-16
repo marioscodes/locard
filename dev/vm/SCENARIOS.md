@@ -606,3 +606,40 @@ the agent's work folder. Only each event's timestamp, its type (`init`, `message
 used up, logged out) exits non-zero, so it is not labelled ok. Prompts, file contents and
 replies never leave the VM. Fetching the turns file next to the recording is not automated yet (it
 needs a runner change; see the T14 report).
+
+## Parallel VMs
+
+Split a large batch across 4 thin clones of the stopped dev VM (`MEM=3G`, `CPUS=2`, distinct `SSH_PORT` `2231`–`2234`, `FORWARDS=""` so host ports `3000`/`3100` don't collide). All clones share one read-only `clone-base.qcow2` in the source VM's folder and the shared SSH key in `$VM_HOME`:
+
+```bash
+./dev/vm/vm.sh stop
+for i in 1 2 3 4; do
+  VM_NAME=panopticon ./dev/vm/vm.sh clone "vm$i"   # optional: --from SNAPSHOT; --rebase-base to rebuild base
+done
+
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+
+for p in 1:2231 2:2232 3:2233 4:2234; do
+  VM_NAME="vm${p%%:*}" SSH_PORT="${p#*:}" ./dev/vm/vm.sh wait
+done
+```
+
+Run one batch per clone (e.g. in separate terminals), keeping the same variables set because `scenarios.sh batch` restarts the VM when setting or switching `NET_RESTRICT`:
+
+```bash
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm1.toml
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm2.toml
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm3.toml
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm4.toml
+```
+
+Each clone keeps its own fake-DNS state and `~/recordings`; `vm.sh fetch` from each writes into `edr/recordings/` (run names are unique per seed). When done, remove the clones (leaves the source VM, `clone-base.qcow2` and SSH key untouched):
+
+```bash
+for i in 1 2 3 4; do
+  VM_NAME="vm$i" ./dev/vm/vm.sh destroy-clone
+done
+```

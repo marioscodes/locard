@@ -1,0 +1,12 @@
+# night-open-1-rest.toml: T32 parallel split of night-open-1/2 (Mon 16 00:20). Hard negatives not yet recorded; fake AI DNS ON.
+# Every run net = "open" (T31).
+
+[[run]]
+scenario = "ai-no-agent/python/pytest-api.sh"
+seeds = [2101, 2102, 2103, 2104, 2105]
+net = "open"
+
+[[run]]
+scenario = "ai-no-agent/python/ide-helper.sh"
+seeds = [2201, 2202, 2203, 2204, 2205]
+net = "open"

@@ -1,0 +1,67 @@
+# night-open-2-vm4.toml: T32 parallel split of night-open-1/2 (Mon 16 00:20). Fake AI DNS OFF.
+# Every run net = "open" (T31).
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [1903, 3601]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4501, 4504, 4507]
+net = "open"
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [1501, 1502, 1503, 1504, 3203]
+net = "open"
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [1301, 1302]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [1401, 1405, 3102]
+net = "open"
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3701, 3703]
+net = "open"
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4102]
+net = "open"
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4301]
+net = "open"
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3803]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [1605, 3301, 3302]
+net = "open"
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [1704]
+net = "open"
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [1803]
+net = "open"
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4401]
+net = "open"

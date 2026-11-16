@@ -242,6 +242,89 @@ cmd_destroy() {
   rm -rf "$DIR" && info "Deleted '$VM_NAME' (the cached image and the VM key are kept)"
 }
 
+cmd_clone() {
+  local new_name="" snap="" rebase=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --from)
+        [[ -n "${2:-}" ]] || die "usage: VM_NAME=<source> ./vm.sh clone NEW [--from SNAPSHOT] [--rebase-base]"
+        snap="$2"; shift 2 ;;
+      --from=*)
+        snap="${1#--from=}"
+        [[ -n "$snap" ]] || die "usage: VM_NAME=<source> ./vm.sh clone NEW [--from SNAPSHOT] [--rebase-base]"
+        shift ;;
+      --rebase-base)
+        rebase=1; shift ;;
+      -*)
+        die "unknown option '$1' (usage: VM_NAME=<source> ./vm.sh clone NEW [--from SNAPSHOT] [--rebase-base])" ;;
+      *)
+        [[ -z "$new_name" ]] || die "usage: VM_NAME=<source> ./vm.sh clone NEW [--from SNAPSHOT] [--rebase-base]"
+        new_name="$1"; shift ;;
+    esac
+  done
+  [[ -n "$new_name" ]] || die "usage: VM_NAME=<source> ./vm.sh clone NEW [--from SNAPSHOT] [--rebase-base]"
+  [[ "$VM_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid source VM name '$VM_NAME' (must match [a-z0-9-]+)"
+  [[ "$new_name" =~ ^[a-z0-9-]+$ ]] || die "invalid clone name '$new_name' (must match [a-z0-9-]+)"
+  [[ "$new_name" != "$VM_NAME" ]] || die "clone name '$new_name' must differ from source '$VM_NAME'"
+
+  exists
+  running && die "stop '$VM_NAME' first (./vm.sh stop): cannot clone a running VM"
+  [[ -f "$SEED" ]] || die "source '$VM_NAME' is missing $SEED"
+  need qemu-img "Fedora: sudo dnf install @virtualization. Ubuntu: sudo apt install qemu-system-x86 qemu-utils"
+
+  local new_dir="$VM_HOME/$new_name"
+  [[ -e "$new_dir" ]] && die "VM '$new_name' already exists in $new_dir"
+
+  local clone_base="$DIR/clone-base.qcow2"
+  if [[ "$rebase" == 1 || ! -f "$clone_base" ]]; then
+    local convert_args=(-O qcow2)
+    if [[ -n "$snap" ]]; then
+      info "Building frozen clone base from '$VM_NAME' snapshot '$snap' (this takes a moment)"
+      convert_args+=(-l "snapshot.name=$snap")
+    else
+      info "Building frozen clone base from '$VM_NAME' (this takes a moment)"
+    fi
+    rm -f "$clone_base.part"
+    if ! qemu-img convert "${convert_args[@]}" "$DISK_IMG" "$clone_base.part"; then
+      rm -f "$clone_base.part"
+      die "failed to convert '$DISK_IMG' into $clone_base"
+    fi
+    rm -f "$clone_base"
+    mv "$clone_base.part" "$clone_base"
+    chmod a-w "$clone_base"
+  else
+    info "Reusing frozen clone base $clone_base (use --rebase-base to rebuild)"
+  fi
+
+  mkdir -p "$new_dir"
+  if ! qemu-img create -q -f qcow2 -b "$clone_base" -F qcow2 "$new_dir/disk.qcow2"; then
+    rm -rf "$new_dir"
+    die "failed to create overlay disk for '$new_name'"
+  fi
+  cp "$SEED" "$new_dir/seed.iso"
+  if [[ -f "$SETUP_DONE" ]]; then
+    cp "$SETUP_DONE" "$new_dir/.setup-done"
+  fi
+
+  info "Cloned '$VM_NAME' -> '$new_name'"
+  info "Start it with: VM_NAME=$new_name SSH_PORT=<port> FORWARDS=\"\" MEM=3G CPUS=2 ./vm.sh start"
+}
+
+cmd_destroy_clone() {
+  [[ "$VM_NAME" =~ ^[a-z0-9-]+$ ]] || die "invalid VM name '$VM_NAME' (must match [a-z0-9-]+)"
+  [[ -d "$DIR" ]] || die "no VM '$VM_NAME'"
+  [[ -f "$DISK_IMG" ]] || die "no disk in '$DIR' (refusing to delete)"
+  need qemu-img "Fedora: sudo dnf install @virtualization. Ubuntu: sudo apt install qemu-system-x86 qemu-utils"
+  local backing
+  backing="$(qemu-img info "$DISK_IMG" | sed -n 's/^backing file: //p' | head -n1)"
+  [[ -n "$backing" && "$backing" == */clone-base.qcow2 ]] \
+    || die "'$VM_NAME' is not a clone (backing file: ${backing:-none}); use ./vm.sh destroy for a real VM"
+  [[ ! -e "$DIR/clone-base.qcow2" ]] \
+    || die "'$VM_NAME' has a clone-base.qcow2; refusing to delete"
+  running && cmd_stop
+  rm -rf "$DIR" && info "Deleted clone '$VM_NAME' (source base and VM key are kept)"
+}
+
 cmd_help() {
   cat <<EOF
 Usage: ./vm.sh COMMAND        (settings via environment variables, see the top of this file)
@@ -259,6 +342,8 @@ Usage: ./vm.sh COMMAND        (settings via environment variables, see the top o
   snapshots           list snapshots
   status              running or not, disk use
   ssh-config          print a ~/.ssh/config entry (for VS Code Remote-SSH)
+  clone NEW [OPTS]    make a thin copy of VM_NAME (--from SNAPSHOT, --rebase-base)
+  destroy-clone       delete a clone (refuses real VMs)
   destroy             delete the VM
 
 Several VMs: give each its own name and SSH port, e.g. VM_NAME=redteam SSH_PORT=2223 ./vm.sh create
@@ -266,9 +351,10 @@ EOF
 }
 
 case "${1:-help}" in
-  create|start|wait|ssh|sync|fetch|tracee|stop|snapshot|restore|snapshots|status|destroy|help)
+  create|start|wait|ssh|sync|fetch|tracee|stop|snapshot|restore|snapshots|status|clone|destroy|help)
     c="$1"; shift || true; "cmd_$c" "$@" ;;
   ssh-config) cmd_ssh_config ;;
+  destroy-clone) cmd_destroy_clone ;;
   -h|--help) cmd_help ;;
   *) die "unknown command '$1' (./vm.sh help)" ;;
 esac
