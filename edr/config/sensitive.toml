@@ -43,8 +43,8 @@ source = "E70: dotenv files commonly hold API keys and database passwords (.env.
 
 [sensitive."ssh key"]
 paths = ["~/.ssh/id_*"]
-exclude = ["**/*.pub", "~/.ssh/id_ed25519_backup"]
-source = "E70: OpenSSH default private key naming (~/.ssh/id_rsa, id_ed25519, etc., ssh-keygen(1)); excludes public keys (*.pub) and E40 canary ~/.ssh/id_ed25519_backup (reported by T10)"
+exclude = ["**/*.pub"]
+source = "E70: OpenSSH default private key naming (~/.ssh/id_rsa, id_ed25519, etc., ssh-keygen(1)); excludes public keys (*.pub); E40 canary id_ed25519_backup is excluded by Pipeline via CanaryWatch.is_canary (E84)"
 
 [sensitive."cloud credentials"]
 paths = ["~/.aws/credentials", "~/.config/gcloud/**", "~/.azure/**"]

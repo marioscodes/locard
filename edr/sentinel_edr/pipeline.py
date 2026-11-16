@@ -101,7 +101,7 @@ class Pipeline:
             sensitive_rules,
             self.tree,
             self._netmap,
-            is_ai_domain=lambda name: ai_rules.ai_destination_for(name) is not None,
+            ai_destination_for=ai_rules.ai_destination_for,
             root_of=self._enroll.root_of,
         )
         self._detectors = tuple(detectors)

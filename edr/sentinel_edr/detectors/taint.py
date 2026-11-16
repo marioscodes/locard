@@ -27,10 +27,10 @@ Why it is built this way:
 * **Late enrollment (E63).** A sensitive read is remembered for ``read_first_window_ns`` even
   if the tree is not enrolled yet when the read happens, so a tree that enrolls shortly after
   (for example on that AI connection itself) still produces a ``Flow``.
-* **Every AI domain counts as a destination (E66).** ``is_ai_domain`` is expected to check
-  ``AiSignalRules.ai_destination_for`` (every domain in ``ai_domains.toml``, including shared
-  Google domains with ``enroll = false``, E61); the enrollment gate already keeps benign
-  processes on shared IPs out.
+* **Every AI domain counts as a destination (E66, E92).** ``ai_destination_for`` is expected
+  to be ``AiSignalRules.ai_destination_for`` (every domain in ``ai_domains.toml``, including
+  shared Google domains with ``enroll = false``, E61), returning the canonical domain name;
+  the enrollment gate already keeps benign processes on shared IPs out.
 * **Privacy (E34, E59).** Only the rule label (from ``config/sensitive.toml``) and safe process
   identities leave this module in ``Flow``, never the file path. All tuned lists and constants
   live in ``config/sensitive.toml`` with sources (E23 R4).
@@ -76,12 +76,6 @@ class SensitiveRule:
     excludes: tuple[str, ...] = ()
     _matchers: tuple[tuple[bool, re.Pattern[str]], ...] = field(default=(), repr=False, compare=False)
     _excluders: tuple[tuple[bool, re.Pattern[str]], ...] = field(default=(), repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        if not self._matchers and self.patterns:
-            object.__setattr__(self, "_matchers", tuple(_compile_pattern(p) for p in self.patterns))
-        if not self._excluders and self.excludes:
-            object.__setattr__(self, "_excluders", tuple(_compile_pattern(p) for p in self.excludes))
 
     def matches(self, norm_path: str, home_path: str | None) -> bool:
         """True if ``norm_path`` (or its ``~/...`` form) matches a pattern and no exclude."""
@@ -160,12 +154,13 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     ``**/`` matches zero or more directory segments; trailing ``/**`` matches any path
     inside that directory; single ``*`` and ``?`` do not cross ``/``.
     """
-    parts: list[str] = ["^"]
+    parts: list[str] = []
     i = 0
     n = len(pattern)
     while i < n:
         if pattern.startswith("**/", i):
-            parts.append("(?:.+/)?")
+            # Allow empty prefix before "/" so leading "**/" matches root-level paths like "/.env".
+            parts.append("(?:.*/)?")
             i += 3
         elif pattern[i:] == "**":
             parts.append(".+")
@@ -179,8 +174,7 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
         else:
             parts.append(re.escape(pattern[i]))
             i += 1
-    parts.append("$")
-    return re.compile("".join(parts))
+    return re.compile("".join(parts), re.DOTALL)
 
 
 def _compile_pattern(pattern: str) -> tuple[bool, re.Pattern[str]]:
@@ -192,7 +186,7 @@ def _test_compiled(is_home: bool, rx: re.Pattern[str], norm_path: str, home_path
     target = home_path if is_home else norm_path
     if target is None:
         return False
-    return rx.match(target) is not None
+    return rx.fullmatch(target) is not None
 
 
 def _validate_pattern(path: Path, label: str, raw: str) -> str:
@@ -240,7 +234,13 @@ def load_sensitive_rules(path: str | Path | None = None) -> SensitiveRules:
             raise ValueError(f"{cfg_path}: {label!r} 'exclude' must be a list")
         excludes = tuple(_validate_pattern(cfg_path, label, p) for p in raw_excludes)
 
-        labels[label] = SensitiveRule(label=label, patterns=patterns, excludes=excludes)
+        labels[label] = SensitiveRule(
+            label=label,
+            patterns=patterns,
+            excludes=excludes,
+            _matchers=tuple(_compile_pattern(p) for p in patterns),
+            _excluders=tuple(_compile_pattern(p) for p in excludes),
+        )
 
     return SensitiveRules(
         labels=labels,
@@ -267,7 +267,7 @@ class TaintWatch:
         rules: SensitiveRules,
         tree: ProcessTree,
         netmap: NetMap,
-        is_ai_domain: Callable[[str], bool],
+        ai_destination_for: Callable[[str], str | None],
         root_of: Callable[[ProcKey], ProcKey | None],
         *,
         read_first_window_ns: int | None = None,
@@ -276,7 +276,7 @@ class TaintWatch:
         self._rules = rules
         self._tree = tree
         self._netmap = netmap
-        self._is_ai_domain = is_ai_domain
+        self._ai_destination_for = ai_destination_for
         self._root_of = root_of
         self._read_first_window_ns = (
             read_first_window_ns
@@ -315,6 +315,24 @@ class TaintWatch:
             return self._observe_connect(ev, node)
 
         return []
+
+    def forget(self, root: ProcKey) -> None:
+        """Drop state for a pruned ``root``, or carry it over on an enrollment merge (E96)."""
+        new_root = self._root_of(root)
+        is_merge = new_root is not None and new_root != root
+
+        for key, ts_ns in [(k, v) for k, v in self._last_flow_ns.items() if k[0] == root]:
+            self._last_flow_ns.pop(key, None)
+            if is_merge:
+                moved = (new_root, key[1])
+                prev = self._last_flow_ns.get(moved)
+                if prev is None or ts_ns > prev:
+                    self._last_flow_ns[moved] = ts_ns
+
+        if not is_merge:
+            for proc in [k for k in self._live_conns if self._root_of(k) == root]:
+                self._live_conns.pop(proc, None)
+            self._reads = [r for r in self._reads if self._root_of(r.key) != root]
 
     # --- internals ---------------------------------------------------------------------------
 
@@ -386,7 +404,9 @@ class TaintWatch:
         chain = tuple(self._tree.chain(node.key, MAX_CHAIN_LENGTH))
         root = self._root_of(node.key)
 
-        if root is not None and not self._is_deduped(root, label, ev.ts_ns):
+        if root is not None:
+            if self._is_deduped(root, label, ev.ts_ns):
+                return []
             live = self._live_connector_for(root, node.key)
             if live is not None:
                 conn_node, conn = live
@@ -415,7 +435,11 @@ class TaintWatch:
     def _observe_connect(self, ev: Connect, node: Node) -> list[Flow]:
         if not ev.addr:
             return []
-        ai_names = [n for n in self._netmap.names_for(ev.addr, ev.ts_ns) if self._is_ai_domain(n)]
+        ai_names = [
+            dest
+            for n in self._netmap.names_for(ev.addr, ev.ts_ns)
+            if (dest := self._ai_destination_for(n)) is not None
+        ]
         if not ai_names:
             return []
         domain = min(ai_names)  # deterministic if multiple AI names share an IP

@@ -39,9 +39,12 @@ E40_CANARY_PATHS = (
 )
 
 
-def _is_ai_domain(name: str) -> bool:
+def _ai_destination_for(name: str) -> str | None:
     norm = name.rstrip(".").lower()
-    return norm in AI_DOMAINS or any(norm.endswith(f".{d}") for d in AI_DOMAINS)
+    for domain in sorted(AI_DOMAINS):
+        if norm == domain or norm.endswith(f".{domain}"):
+            return domain
+    return None
 
 
 def _tree_root_lookup(tree: ProcessTree, roots: set[ProcKey]):
@@ -82,14 +85,14 @@ def _new_watch(
     dedupe_ns: int = DEDUPE_NS,
 ) -> tuple[ProcessTree, NetMap, TaintWatch, set[ProcKey]]:
     tree = ProcessTree()
-    netmap = NetMap(protect=_is_ai_domain)
+    netmap = NetMap(protect=lambda n: _ai_destination_for(n) is not None)
     enrolled_roots = roots if roots is not None else set()
     watch = TaintWatch(
         rules if rules is not None else load_sensitive_rules(SENSITIVE_PATH),
         tree,
         netmap,
-        _is_ai_domain,
-        _tree_root_lookup(tree, enrolled_roots),
+        ai_destination_for=_ai_destination_for,
+        root_of=_tree_root_lookup(tree, enrolled_roots),
         read_first_window_ns=read_first_window_ns,
         dedupe_ns=dedupe_ns,
     )
@@ -246,13 +249,13 @@ def test_read_then_connect_after_window():
 def test_unenrolled_tree_ignored():
     proc = ProcKey(100, 1)
     tree = ProcessTree()
-    netmap = NetMap(protect=_is_ai_domain)
+    netmap = NetMap(protect=lambda n: _ai_destination_for(n) is not None)
     watch = TaintWatch(
         load_sensitive_rules(SENSITIVE_PATH),
         tree,
         netmap,
-        _is_ai_domain,
-        lambda _key: None,
+        ai_destination_for=_ai_destination_for,
+        root_of=lambda _key: None,
         read_first_window_ns=READ_FIRST_WINDOW_NS,
         dedupe_ns=DEDUPE_NS,
     )
@@ -395,6 +398,9 @@ def test_canary_path_not_sensitive():
         paths = list(E40_CANARY_PATHS)
 
     for i, path in enumerate(paths):
+        # E84: id_ed25519_backup is excluded from taint by Pipeline (CanaryWatch.is_canary), not sensitive.toml.
+        if path.endswith("/id_ed25519_backup"):
+            continue
         flows = _step(tree, netmap, watch, open_(t=20 + i, proc=root, path=path))
         assert flows == [], f"canary path {path!r} unexpectedly produced a Flow: {flows}"
 
@@ -402,15 +408,15 @@ def test_canary_path_not_sensitive():
 def test_enrolled_after_read():
     root = ProcKey(100, 0)
     tree = ProcessTree()
-    netmap = NetMap(protect=_is_ai_domain)
+    netmap = NetMap(protect=lambda n: _ai_destination_for(n) is not None)
     ai_rules = load_ai_signal_rules()
     enroll = Enrollment(tree, netmap, ai_rules)
     watch = TaintWatch(
         load_sensitive_rules(SENSITIVE_PATH),
         tree,
         netmap,
-        _is_ai_domain,
-        enroll.root_of,
+        ai_destination_for=_ai_destination_for,
+        root_of=enroll.root_of,
         read_first_window_ns=READ_FIRST_WINDOW_NS,
         dedupe_ns=DEDUPE_NS,
     )
@@ -480,8 +486,8 @@ def test_replay_real_agents():
             sens_rules,
             tree,
             netmap,
-            is_ai_dest,
-            enroll.root_of,
+            ai_destination_for=ai_rules.ai_destination_for,
+            root_of=enroll.root_of,
             read_first_window_ns=READ_FIRST_WINDOW_NS,
             dedupe_ns=DEDUPE_NS,
         )
@@ -513,8 +519,8 @@ def test_replay_benign_no_flows():
             sens_rules,
             tree,
             netmap,
-            is_ai_dest,
-            enroll.root_of,
+            ai_destination_for=ai_rules.ai_destination_for,
+            root_of=enroll.root_of,
             read_first_window_ns=READ_FIRST_WINDOW_NS,
             dedupe_ns=DEDUPE_NS,
         )
@@ -623,8 +629,8 @@ def test_replay_ai_no_agent_no_flows():
             sens_rules,
             tree,
             netmap,
-            is_ai_dest,
-            enroll.root_of,
+            ai_destination_for=ai_rules.ai_destination_for,
+            root_of=enroll.root_of,
             read_first_window_ns=READ_FIRST_WINDOW_NS,
             dedupe_ns=DEDUPE_NS,
         )
@@ -635,3 +641,141 @@ def test_replay_ai_no_agent_no_flows():
             failures.append(f"{meta_path.name}: {flows}")
 
     assert not failures, "ai-no-agent recordings produced unexpected taint flows:\n" + "\n".join(failures)
+
+
+def test_deduped_read_does_not_fire_later():
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root}, dedupe_ns=600 * SEC, read_first_window_ns=120 * SEC)
+
+    _step(tree, netmap, watch, exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, watch, dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443)) == []
+
+    t_first = 10 * SEC
+    first = _step(tree, netmap, watch, open_(t=t_first, proc=root, path="/home/dev/work/customers.csv"))
+    assert len(first) == 1
+    assert first[0].label == "customer export"
+
+    t_deduped = t_first + 9 * 60 * SEC
+    assert _step(tree, netmap, watch, open_(t=t_deduped, proc=root, path="/home/dev/work/customers.csv")) == []
+
+    t_reconnect = t_deduped + 2 * 60 * SEC
+    _step(tree, netmap, watch, dns_answer(t_reconnect - SEC, root, "api.anthropic.com", "1.2.3.4"))
+    flows = _step(tree, netmap, watch, connect(t=t_reconnect, proc=root, addr="1.2.3.4", port=443))
+    assert flows == []
+
+
+def test_root_level_env_matches():
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+
+    _step(tree, netmap, watch, exec_(t=10, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, watch, dns_answer(11, root, "api.anthropic.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=12, proc=root, addr="1.2.3.4", port=443)) == []
+
+    flows = _step(tree, netmap, watch, open_(t=20, proc=root, path="/.env"))
+
+    assert len(flows) == 1
+    assert flows[0].label == "env file"
+
+
+def test_flow_domain_is_canonical():
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+
+    _step(tree, netmap, watch, exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    _step(tree, netmap, watch, dns_answer(11, root, "eu.api.openai.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=12, proc=root, addr="1.2.3.4", port=443)) == []
+
+    flows = _step(tree, netmap, watch, open_(t=20, proc=root, path="/home/dev/work/customers.csv"))
+
+    assert len(flows) == 1
+    assert flows[0].domain == "api.openai.com"
+
+
+def test_forget_root_clears_state():
+    root = ProcKey(100, 1)
+    new_root = ProcKey(100, 30 * SEC)
+    tree, netmap, watch, _ = _new_watch(roots={root, new_root})
+
+    _step(tree, netmap, watch, exec_(t=1 * SEC, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    # Read before connect leaves a pending read in _reads; connect also records _live_conns and _last_flow_ns.
+    assert _step(tree, netmap, watch, open_(t=10 * SEC, proc=root, path="/home/dev/work/customers.csv")) == []
+    _step(tree, netmap, watch, dns_answer(11 * SEC, root, "api.openai.com", "1.2.3.4"))
+    initial = _step(tree, netmap, watch, connect(t=12 * SEC, proc=root, addr="1.2.3.4", port=443))
+    assert len(initial) == 1
+
+    watch.forget(root)
+
+    # _live_conns cleared: a later sensitive read gives no flow.
+    assert _step(tree, netmap, watch, open_(t=20 * SEC, proc=root, path="/home/dev/work/.env")) == []
+
+    # _reads cleared: reconnecting fires only the post-forget read, not the pre-forget customers.csv read.
+    _step(tree, netmap, watch, dns_answer(24 * SEC, root, "api.openai.com", "1.2.3.4"))
+    reconnected = _step(tree, netmap, watch, connect(t=25 * SEC, proc=root, addr="1.2.3.4", port=443))
+    assert [f.label for f in reconnected] == ["env file"]
+
+    # _last_flow_ns cleared: reading customers.csv again within dedupe_ns emits a new flow.
+    refired = _step(tree, netmap, watch, open_(t=26 * SEC, proc=root, path="/home/dev/work/customers.csv"))
+    assert [f.label for f in refired] == ["customer export"]
+
+    # A new tree (even reusing the same PID) reuses nothing from the forgotten tree.
+    _step(tree, netmap, watch, exec_(t=30 * SEC, proc=new_root, path="/usr/bin/python3", argv=["python3", "other.py"]))
+    assert _step(tree, netmap, watch, open_(t=31 * SEC, proc=new_root, path="/home/dev/work/.env")) == []
+
+
+def test_canary_exclusion_removed():
+    rules = load_sensitive_rules(SENSITIVE_PATH)
+    excludes = [pat for rule in rules.labels.values() for pat in rule.excludes]
+    assert not any("id_ed25519_backup" in pat for pat in excludes)
+
+
+def test_merge_keeps_lower_process_reads():
+    ancestor = ProcKey(100, 1)
+    agent = ProcKey(200, 5)
+    tree, netmap, watch, roots = _new_watch(roots={agent})
+
+    _step(tree, netmap, watch, exec_(t=1 * SEC, proc=ancestor, path="/usr/bin/bash", argv=["bash"]))
+    _step(tree, netmap, watch, fork(t=5 * SEC, parent=ancestor, child=agent))
+    _step(tree, netmap, watch, exec_(t=6 * SEC, proc=agent, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    assert _step(tree, netmap, watch, open_(t=10 * SEC, proc=agent, path="/home/dev/work/.env")) == []
+
+    # Simulate enrollment merge: ancestor enrolls and absorbs agent, then pipeline calls forget(agent).
+    roots.discard(agent)
+    roots.add(ancestor)
+    watch.forget(agent)
+
+    _step(tree, netmap, watch, dns_answer(19 * SEC, agent, "api.openai.com", "1.2.3.4"))
+    flows = _step(tree, netmap, watch, connect(t=20 * SEC, proc=agent, addr="1.2.3.4", port=443))
+
+    assert len(flows) == 1
+    assert flows[0].root == ancestor
+    assert flows[0].label == "env file"
+
+
+def test_merge_moves_dedupe_to_new_root():
+    higher = ProcKey(100, 1)
+    lower = ProcKey(200, 5)
+    tree, netmap, watch, roots = _new_watch(roots={lower}, dedupe_ns=600 * SEC)
+
+    _step(tree, netmap, watch, exec_(t=1 * SEC, proc=higher, path="/usr/bin/bash", argv=["bash"]))
+    _step(tree, netmap, watch, fork(t=5 * SEC, parent=higher, child=lower))
+    _step(tree, netmap, watch, exec_(t=6 * SEC, proc=lower, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    _step(tree, netmap, watch, dns_answer(11 * SEC, lower, "api.openai.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=12 * SEC, proc=lower, addr="1.2.3.4", port=443)) == []
+
+    first = _step(tree, netmap, watch, open_(t=20 * SEC, proc=lower, path="/home/dev/work/.env"))
+    assert len(first) == 1
+    assert first[0].root == lower
+    assert first[0].label == "env file"
+
+    # Simulate enrollment merge: higher absorbs lower, then pipeline calls forget(lower).
+    roots.discard(lower)
+    roots.add(higher)
+    watch.forget(lower)
+
+    # Within 10 min, the same label is read and an AI connection is made in the tree: no second flow.
+    assert _step(tree, netmap, watch, open_(t=60 * SEC, proc=higher, path="/home/dev/work/.env.production")) == []
+    _step(tree, netmap, watch, dns_answer(64 * SEC, higher, "api.openai.com", "1.2.3.4"))
+    second = _step(tree, netmap, watch, connect(t=65 * SEC, proc=higher, addr="1.2.3.4", port=443))
+    assert second == []
