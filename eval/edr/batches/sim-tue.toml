@@ -1,0 +1,19 @@
+# sim-tue.toml: agent-sim re-run after T37 (calibrated bursts), Mon 16 night. Canaries planted first
+# (plant-canaries.sh, T35), so the canary scenario runs too. New seeds: the runner skips names already recorded.
+# Clone sim-2, fake DNS ON.
+
+[[run]]
+scenario = "agent/agent-sim/coding.sh"
+seeds = [7301, 7302, 7303, 7304, 7305, 7306]
+
+[[run]]
+scenario = "agent/agent-sim/taint.sh"
+seeds = [7401, 7402, 7403, 7404, 7405, 7406]
+
+[[run]]
+scenario = "agent/agent-sim/mcp.sh"
+seeds = [7501, 7502, 7503, 7504, 7505, 7506]
+
+[[run]]
+scenario = "agent/agent-sim/canary.sh"
+seeds = [7601, 7602, 7603, 7604, 7605, 7606]
