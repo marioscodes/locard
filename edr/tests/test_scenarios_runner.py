@@ -384,3 +384,170 @@ def test_night_open_batches_parse():
             f"{name}: expected all runs open, got {set(record_nets)}"
         )
         assert not [s for s in steps if s.kind == "net"], f"{name}: unexpected network restart step"
+
+
+import subprocess  # noqa: E402
+import tools.scenarios as scenarios  # noqa: E402
+
+
+def _patch_batch(monkeypatch, tmp_path: Path, fake_sh) -> Path:
+    scenarios_root = tmp_path / "scenarios"
+    scenarios_root.mkdir(exist_ok=True)
+    monkeypatch.setattr(scenarios, "SCENARIOS_ROOT", scenarios_root)
+    monkeypatch.setattr(scenarios, "RECORDINGS_DIR", tmp_path / "recordings")
+    monkeypatch.setattr(
+        scenarios,
+        "_vm_ssh",
+        lambda remote, **kw: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(scenarios, "runner_commit", lambda: "testcommit")
+    monkeypatch.setattr(scenarios, "_sh", fake_sh)
+    return scenarios_root
+
+
+def test_stops_after_two_consecutive_failures(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+    record_names: list[str] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        joined = " ".join(cmd)
+        if "tracee.sh" in joined and "record" in cmd:
+            record_names.append(cmd[-1])
+        if "run-one.sh" in joined:
+            run_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4, 5])])
+
+    rc = scenarios.main(["batch", str(batch)])
+
+    assert rc != 0
+    assert len(run_cmds) == 2
+    assert record_names == ["git-feature-branch-s1", "git-feature-branch-s2"]
+    out = capsys.readouterr().out
+    assert "Summary:" in out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run (stopped after 2 failures)" in summary
+    for name in ("git-feature-branch-s3", "git-feature-branch-s4", "git-feature-branch-s5"):
+        assert name in summary
+
+
+def test_failure_then_ok_resets_count(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+    outcomes = [1, 0, 1, 0]
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "run-one.sh" in " ".join(cmd):
+            idx = len(run_cmds)
+            run_cmds.append(cmd)
+            return outcomes[idx]
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4])])
+
+    rc = scenarios.main(["batch", str(batch), "--max-consecutive-failures", "2"])
+
+    assert rc != 0
+    assert len(run_cmds) == 4
+    out = capsys.readouterr().out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run" not in summary
+    for seed in (1, 2, 3, 4):
+        assert f"git-feature-branch-s{seed}" in summary
+
+
+def test_max_failures_zero_never_stops(tmp_path, monkeypatch, capsys):
+    run_cmds: list[list[str]] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "run-one.sh" in " ".join(cmd):
+            run_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(root, rel, family="git")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1, 2, 3, 4])])
+
+    rc = scenarios.main(["batch", str(batch), "--max-consecutive-failures", "0"])
+
+    assert rc != 0
+    assert len(run_cmds) == 4
+    out = capsys.readouterr().out
+    summary = out.split("Summary:", 1)[1]
+    assert "not run" not in summary
+
+
+def test_turns_step_only_for_agy_runs(tmp_path):
+    agy_rel = "agent/agy/add-feature.sh"
+    benign_rel = "benign/git/feature-branch.sh"
+    _write_scenario(
+        tmp_path,
+        agy_rel,
+        cls="agent",
+        family="agy",
+        user="agent",
+        net="open",
+        ai_agent="agy",
+    )
+    _write_scenario(tmp_path, benign_rel, family="git", net="open")
+    batch = _write_batch(tmp_path / "batch.toml", [(agy_rel, [1]), (benign_rel, [1])])
+
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    turns_steps = [s for s in steps if s.kind == "turns"]
+    assert len(turns_steps) == 1
+    turns = turns_steps[0]
+    assert turns.run_name == "agy-add-feature-s1"
+    agy_stop_idx = next(
+        i for i, s in enumerate(steps) if s.kind == "stop" and s.run_name == "agy-add-feature-s1"
+    )
+    assert steps.index(turns) == agy_stop_idx + 1
+    cmd_str = " ".join(turns.cmd)
+    assert "run-1" in cmd_str
+    assert "agy-add-feature-s1" in cmd_str
+
+
+def test_missing_turns_file_is_warning(tmp_path, monkeypatch, capsys):
+    turns_cmds: list[list[str]] = []
+
+    def fake_sh(cmd: list[str]) -> int:
+        if "turns.json" in " ".join(cmd):
+            turns_cmds.append(cmd)
+            return 1
+        return 0
+
+    root = _patch_batch(monkeypatch, tmp_path, fake_sh)
+    agy_rel = "agent/agy/add-feature.sh"
+    _write_scenario(
+        root,
+        agy_rel,
+        cls="agent",
+        family="agy",
+        user="agent",
+        net="open",
+        ai_agent="agy",
+    )
+    batch = _write_batch(tmp_path / "batch.toml", [(agy_rel, [1])])
+
+    rc = scenarios.main(["batch", str(batch)])
+
+    assert len(turns_cmds) == 1
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Summary:" in out
+    summary = out.split("Summary:", 1)[1]
+    assert any(
+        "agy-add-feature-s1" in line and "ok" in line and "failed" not in line
+        for line in summary.splitlines()
+    )
+    assert "warning" in summary.lower()
+

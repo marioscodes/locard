@@ -45,7 +45,7 @@ import sys
 import tomllib
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sentinel_edr.events import Exec, ProcKey
@@ -108,7 +108,7 @@ class RunSpec:
 class Step:
     """One command of a plan.
 
-    kind: "net" (restart the VM in a network mode), "record", "run", "stop", "fetch".
+    kind: "net" (restart the VM in a network mode), "record", "run", "stop", "turns", "fetch".
     cmd: the laptop command line. run_name: the run it belongs to ("" for net and fetch).
     """
 
@@ -119,9 +119,11 @@ class Step:
 
 @dataclass
 class Report:
-    """What happened: outcome per run name, "ok", "failed" or "timeout"."""
+    """What happened: outcome per run name, warnings, and why the batch stopped early (if it did)."""
 
     outcomes: dict[str, str]
+    warnings: list[str] = field(default_factory=list)
+    stopped_reason: str | None = None
 
 
 # --------------------------------------------------------------------------- headers and batches
@@ -329,6 +331,22 @@ def plan(
             )
             # Same labels again at stop; execute() adds the outcome, known only after the run.
             steps.append(Step("stop", _vm("env", _meta_extra(labels), TRACEE_SH, "stop"), name))
+            if run.scenario.startswith("agent/agy/"):
+                # agy writes turns under ~agent/agy-turns/<run_id>.turns.json (owned by agent).
+                # Run via `bash -c` so ~agent and ~ expand in the VM (cmd_vm quotes its argv).
+                steps.append(
+                    Step(
+                        "turns",
+                        _vm(
+                            "bash",
+                            "-c",
+                            f"sudo cp ~agent/agy-turns/{shlex.quote(run_id)}.turns.json"
+                            f" ~/recordings/{shlex.quote(name)}.turns.json"
+                            f" && sudo chmod 0644 ~/recordings/{shlex.quote(name)}.turns.json",
+                        ),
+                        name,
+                    )
+                )
     if steps:
         steps.append(Step("fetch", (VM_SH_REL, "fetch"), ""))
     return steps
@@ -365,23 +383,46 @@ def print_plan(steps: list[Step]) -> None:
         print(f"{i:3d}  {step.kind:6s}  {step.run_name or '-'}\n     {shlex.join(step.cmd)}{note}")
 
 
-def execute(steps: list[Step], sh: Callable[[list[str]], int], dry_run: bool) -> Report:
+def execute(
+    steps: list[Step],
+    sh: Callable[[list[str]], int],
+    dry_run: bool,
+    max_consecutive_failures: int = 2,
+) -> Report:
     """Carry out a plan with `sh` (runs one command line, returns its exit status).
 
-    - A failed scenario still gets its `stop`, with outcome "failed"; the batch goes on.
-    - A failed `record` skips that run's scenario and stop (outcome "failed"); the batch goes on.
+    - A failed scenario still gets its `stop` (and `turns` for agy), with its outcome; the batch
+      stops after `max_consecutive_failures` non-ok runs in a row (0 = never stop), still running
+      the final `fetch` (E86).
+    - A failed `record` skips that run's scenario, stop and turns (outcome "failed").
+    - A failed `turns` step records a warning without failing the run.
     - A failed `net` restart ends the batch: later runs would get the wrong network label.
     - Ctrl-C during a run stops the recording (outcome "failed"), then ends the batch.
     With dry_run, prints the plan and runs nothing.
     """
+    if max_consecutive_failures < 0:
+        raise ValueError("max_consecutive_failures must be >= 0")
     report = Report(outcomes={})
     if dry_run:
         print_plan(steps)
         return report
 
     skipped: set[str] = set()
+    consecutive_failures = 0
+    stopping_run: str | None = None
+
+    def _record_non_ok(run_name: str) -> None:
+        nonlocal consecutive_failures, stopping_run
+        consecutive_failures += 1
+        if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+            report.stopped_reason = f"stopped after {max_consecutive_failures} failures"
+            stopping_run = run_name
+            print(f"{report.stopped_reason}; running final fetch", flush=True)
+
     for i, step in enumerate(steps, start=1):
         if step.run_name in skipped:
+            continue
+        if stopping_run is not None and step.kind != "fetch" and step.run_name != stopping_run:
             continue
         print(f"\n[{i}/{len(steps)}] {step.kind} {step.run_name}".rstrip(), flush=True)
         if step.kind == "record":
@@ -389,6 +430,7 @@ def execute(steps: list[Step], sh: Callable[[list[str]], int], dry_run: bool) ->
                 print(f"record failed: skipping run {step.run_name}", flush=True)
                 report.outcomes[step.run_name] = "failed"
                 skipped.add(step.run_name)
+                _record_non_ok(step.run_name)
         elif step.kind == "run":
             try:
                 code = sh(list(step.cmd))
@@ -398,11 +440,21 @@ def execute(steps: list[Step], sh: Callable[[list[str]], int], dry_run: bool) ->
                 stop = next(s for s in steps[i:] if s.kind == "stop" and s.run_name == step.run_name)
                 sh(_with_outcome(stop.cmd, "failed"))
                 raise
-            report.outcomes[step.run_name] = outcome_of(code)
-            print(f"outcome: {report.outcomes[step.run_name]} (exit {code})", flush=True)
+            outcome = outcome_of(code)
+            report.outcomes[step.run_name] = outcome
+            print(f"outcome: {outcome} (exit {code})", flush=True)
+            if outcome == "ok":
+                consecutive_failures = 0
+            else:
+                _record_non_ok(step.run_name)
         elif step.kind == "stop":
             if sh(_with_outcome(step.cmd, report.outcomes[step.run_name])) != 0:
                 print(f"warning: stop failed for {step.run_name}; check tracee.sh status", flush=True)
+        elif step.kind == "turns":
+            if sh(list(step.cmd)) != 0:
+                msg = f"turns file missing for {step.run_name}"
+                print(f"warning: {msg}", flush=True)
+                report.warnings.append(msg)
         elif step.kind == "net":
             if sh(list(step.cmd)) != 0:
                 print("VM restart failed: ending the batch (rerun it to resume)", flush=True)
@@ -470,7 +522,9 @@ def _vm_ssh(remote: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run([str(VM_SH), "ssh", remote], cwd=REPO_ROOT, **kw)
 
 
-def cmd_batch(path: str, dry_run: bool) -> int:
+def cmd_batch(path: str, dry_run: bool, max_consecutive_failures: int = 2) -> int:
+    if max_consecutive_failures < 0:
+        raise ValueError("--max-consecutive-failures must be >= 0")
     runs = load_batch(path)
     if not dry_run:
         # Fetch first, so session files of runs finished in an earlier, interrupted batch are
@@ -494,16 +548,25 @@ def cmd_batch(path: str, dry_run: bool) -> int:
     n_runs = sum(1 for s in steps if s.kind == "record")
     print(f"{n_runs} run(s) to record; runs already recorded with outcome ok are skipped "
           f"({len(recorded)} such name(s) in edr/recordings/).")
-    report = execute(prelude + steps, _sh, dry_run)
+    report = execute(prelude + steps, _sh, dry_run, max_consecutive_failures=max_consecutive_failures)
     if dry_run:
         return 0
     print("\nSummary:")
     for name, outcome in report.outcomes.items():
         print(f"  {outcome:8s} {name}")
-    planned = {s.run_name for s in steps if s.kind == "record"}
-    missing = planned - report.outcomes.keys()
+    planned_order = [s.run_name for s in steps if s.kind == "record"]
+    missing = [name for name in planned_order if name not in report.outcomes]
     if missing:
-        print(f"  not run: {len(missing)} (rerun the same batch to resume)")
+        if report.stopped_reason:
+            for name in missing:
+                print(f"  not run ({report.stopped_reason}) {name}")
+            print(f"  batch stopped: {report.stopped_reason} ({len(missing)} not run; rerun the same batch to resume)")
+        else:
+            for name in missing:
+                print(f"  not run  {name}")
+            print(f"  not run: {len(missing)} (rerun the same batch to resume)")
+    for warning in report.warnings:
+        print(f"  warning: {warning}")
     return 0 if not missing and all(o == "ok" for o in report.outcomes.values()) else 1
 
 
@@ -604,6 +667,13 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("batch", help="record every run of a batch file")
     b.add_argument("file")
     b.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
+    b.add_argument(
+        "--max-consecutive-failures",
+        type=int,
+        default=2,
+        metavar="N",
+        help="stop after N non-ok runs in a row (default 2; 0 = never stop)",
+    )
     sub.add_parser("list", help="list scenarios and their headers")
     v = sub.add_parser("verify", help="find the scenario root in a fetched recording")
     v.add_argument("name")
@@ -614,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if a.cmd == "batch":
-            return cmd_batch(a.file, a.dry_run)
+            return cmd_batch(a.file, a.dry_run, a.max_consecutive_failures)
         if a.cmd == "list":
             return cmd_list()
         if a.cmd == "verify":

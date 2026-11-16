@@ -112,7 +112,7 @@ Scripted sessions have no `label` field (tracee.sh drops it when `META_EXTRA` is
 1. Fetches the VM's recordings (if any) and **skips every run whose `edr/recordings/NAME.meta.json` says `outcome: ok`**. Runs that failed, timed out or were interrupted are planned again under the same name (see [Resuming](#resuming-and-leftovers)).
 2. **Restarts the VM** in the network mode of the first group (`NET_RESTRICT=1` for `restricted`), because it can't tell the current mode. Expect one restart at the start and one more each time the mode changes; runs are grouped so there is at most one change per mode.
 3. Runs `vm.sh sync`, so the VM has the same scenarios and `run-one.sh` as the laptop.
-4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`.
+4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`. By default (`--max-consecutive-failures 2`; `0` disables), the batch stops after 2 non-`ok` runs in a row, still runs the final `fetch`, and exits non-zero with the remaining runs marked `not run`.
 
 What happens when something goes wrong:
 
@@ -604,8 +604,7 @@ the agent's work folder. Only each event's timestamp, its type (`init`, `message
 `tool_use`, `tool_result`, `result`, ...) and the tool's name are copied to
 `~agent/agy-turns/<run id>.turns.json`; then the stream is deleted (also on SIGTERM/SIGINT; leftover `agy-stream.*` and `work.*` from a SIGKILL or power-off are swept at the next run start). A run whose stream has no model event (quota
 used up, logged out) exits non-zero, so it is not labelled ok. Prompts, file contents and
-replies never leave the VM. Fetching the turns file next to the recording is not automated yet (it
-needs a runner change; see the T14 report).
+replies never leave the VM. For `agent/agy/` runs, the runner's `turns` step copies the turns file into `~/recordings/<run name>.turns.json` after `stop` so `fetch` brings it next to the recording (a missing file is a warning, not a failure).
 
 ## Parallel VMs
 
