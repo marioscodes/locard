@@ -35,6 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from sentinel_edr.config import config_path
 from sentinel_edr.events import FileOpen, ProcKey
 from sentinel_edr.tree import Node, ProcessTree
 
@@ -105,18 +106,6 @@ def kernel_dev(st_dev: int) -> int:
     return (os.major(st_dev) << 20) | os.minor(st_dev)
 
 
-def _default_config_dir() -> Path:
-    """The config directory: $SENTINEL_EDR_CONFIG if set, else <package>/../config.
-
-    Same rule as the shared sentinel_edr/config.py that T1 v2 adds; kept private here so the
-    merge only has to swap this helper for that one.
-    """
-    env = os.environ.get("SENTINEL_EDR_CONFIG")
-    if env:
-        return Path(env)
-    return Path(__file__).resolve().parent.parent / "config"
-
-
 def _normalize(path: str) -> str:
     """Clean a path without touching the disk: drop ``.``, ``..`` and doubled slashes.
 
@@ -146,9 +135,13 @@ def _as_home_path(path: str) -> str | None:
 
 
 def load_canary_rules(path: Path | None = None) -> CanaryRules:
-    """Read canaries.toml (default: ``canaries.toml`` in the config directory)."""
+    """Read canaries.toml (default: ``config_path("canaries.toml")``).
+
+    Uses ``config.config_path`` so one ``SENTINEL_EDR_CONFIG`` environment variable controls
+    every rule file (for example in the Docker image).
+    """
     if path is None:
-        path = _default_config_dir() / "canaries.toml"
+        path = config_path("canaries.toml")
     with open(path, "rb") as f:
         data = tomllib.load(f)
 

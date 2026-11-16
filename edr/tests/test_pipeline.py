@@ -490,3 +490,36 @@ def test_bad_finding_does_not_raise() -> None:
     )
     assert pipeline.tick(20) == []
     assert pipeline.stats.dropped_payloads == 2
+
+
+def test_pipeline_forgets_pruned_roots_in_enrollment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.enroll import Enrollment
+
+    forgotten: list[ProcKey] = []
+    orig_forget = Enrollment.forget
+
+    def _spy_forget(self: Enrollment, key: ProcKey) -> None:
+        forgotten.append(key)
+        orig_forget(self, key)
+
+    monkeypatch.setattr(Enrollment, "forget", _spy_forget)
+
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        prune_every_ns=10 * SEC,
+        prune_grace_ns=60 * SEC,
+    )
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443))
+    assert pipeline.stats.live_roots == 1
+
+    pipeline.feed(exit_(t=10 * SEC, proc=root, process_exit=True))
+    pipeline.tick(80 * SEC)
+
+    assert pipeline.tree.get(root) is None
+    assert pipeline.stats.live_roots == 0
+    assert root in forgotten

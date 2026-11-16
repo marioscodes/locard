@@ -151,7 +151,11 @@ class Pipeline:
         return payloads
 
     def tick(self, now_ns: int) -> list[dict]:
-        """Advance detector windows to ``now_ns`` and periodically prune exited trees (E80)."""
+        """Advance detector windows to ``now_ns`` and periodically prune exited trees (E80).
+
+        Every pruned key is forgotten in detectors (when it was an enrolled root) and in
+        enrollment (for all pruned keys) so state stays bounded over long runs.
+        """
         payloads: list[dict] = []
         for detector in self._detectors:
             for finding in detector.tick(now_ns):
@@ -171,7 +175,8 @@ class Pipeline:
                         for detector in self._detectors:
                             detector.forget(key)
                         self._enrolled_roots.discard(key)
-                        # TODO(T29): call self._enroll.forget(key) once Enrollment.forget() lands.
+                    # Forget every pruned process in enrollment so _roots and _seen stay bounded.
+                    self._enroll.forget(key)
                 self.stats.live_roots = len(self._enrolled_roots)
 
         return payloads

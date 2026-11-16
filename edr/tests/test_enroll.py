@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from sentinel_edr.canary import load_canary_rules
+from sentinel_edr.detectors.taint import load_sensitive_rules
 from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
 from sentinel_edr.events import AnyEvent, Dns, Fork, ProcKey
 from sentinel_edr.netmap import NetMap
@@ -461,3 +463,102 @@ def test_one_connect_two_ai_names(tmp_path: Path):
     s2 = _step(tree, netmap, enroll, connect(t=14, proc=p, addr="160.79.104.10", port=443))
     assert s2 == Signal(kind="ai_domain", label="mcp-proxy.anthropic.com", key=p, ts_ns=14)
     assert enroll.signals(p) == [s1, s2]
+
+
+def test_roots_lists_top_roots():
+    tree, netmap, enroll = _new_enrollment()
+    r1 = ProcKey(100, 1)
+    r2 = ProcKey(200, 2)
+    c1 = ProcKey(300, 3)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=r1, path="/usr/bin/python3", argv=["python3", "a.py"]))
+    _step(tree, netmap, enroll, dns_answer(11, r1, "api.openai.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=12, proc=r1, addr="1.2.3.4", port=443))
+
+    _step(tree, netmap, enroll, exec_(t=20, proc=r2, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(21, r2, "api.anthropic.com", "1.2.3.5"))
+    _step(tree, netmap, enroll, connect(t=22, proc=r2, addr="1.2.3.5", port=443))
+
+    _step(tree, netmap, enroll, fork(t=30, parent=r1, child=c1))
+    _step(tree, netmap, enroll, exec_(t=31, proc=c1, path="/usr/bin/python3", argv=["python3", "b.py"]))
+    _step(tree, netmap, enroll, open_(t=32, proc=c1, path="/home/dev/models/q.gguf"))
+
+    assert enroll.roots() == [r1, r2]
+
+
+def test_forget_root_removes_tree():
+    tree, netmap, enroll = _new_enrollment()
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, enroll, dns_answer(11, root, "api.anthropic.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    _step(tree, netmap, enroll, fork(t=20, parent=root, child=child))
+    _step(tree, netmap, enroll, exec_(t=21, proc=child, path="/usr/bin/bash", argv=["bash"]))
+    assert enroll.root_of(child) == root
+
+    enroll.forget(root)
+
+    assert enroll.roots() == []
+    assert enroll.root_of(child) is None
+    assert enroll.signals(root) == []
+
+
+def test_forget_unknown_key_noop():
+    tree, netmap, enroll = _new_enrollment()
+    root = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "a.py"]))
+    _step(tree, netmap, enroll, dns_answer(11, root, "api.openai.com", "1.2.3.4"))
+    _step(tree, netmap, enroll, connect(t=12, proc=root, addr="1.2.3.4", port=443))
+
+    enroll.forget(ProcKey(999, 999))
+
+    assert enroll.roots() == [root]
+
+
+def test_forget_clears_seen():
+    tree, netmap, enroll = _new_enrollment()
+    proc = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=proc, path="/usr/bin/python3", argv=["python3", "load.py"]))
+    first = _step(tree, netmap, enroll, open_(t=11, proc=proc, path="/home/dev/models/q.gguf"))
+    assert first == Signal(kind="model_file", label="gguf", key=proc, ts_ns=11)
+    assert _step(tree, netmap, enroll, open_(t=12, proc=proc, path="/home/dev/models/q.gguf")) is None
+
+    enroll.forget(proc)
+    again = _step(tree, netmap, enroll, open_(t=13, proc=proc, path="/home/dev/models/q.gguf"))
+
+    assert again == Signal(kind="model_file", label="gguf", key=proc, ts_ns=13)
+
+
+def test_all_loaders_honour_config_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "ai_signals.toml").write_text(
+        '[model_file.custom_weights]\nsuffixes = [".cweights"]\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "ai_domains.toml").write_text(
+        '[domains."custom-ai.example.test"]\nvendor = "CustomVendor"\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "canaries.toml").write_text(
+        'canary_bits = 12\ndedupe_s = 30\n\n[[canary]]\nlabel = "tmp_canary"\npath = "~/tmp_canary.txt"\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "sensitive.toml").write_text(
+        'taint_bits = 5\n\n[sensitive."tmp secret"]\npaths = ["~/tmp_secret.txt"]\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(tmp_path))
+
+    ai_rules = load_ai_signal_rules()
+    canary_rules = load_canary_rules()
+    sensitive_rules = load_sensitive_rules()
+
+    assert ai_rules.ai_domains == frozenset({"custom-ai.example.test"})
+    assert [r.label for r in ai_rules.model_files] == ["custom_weights"]
+    assert canary_rules.bits == 12.0
+    assert canary_rules.by_path == {"~/tmp_canary.txt": "tmp_canary"}
+    assert sensitive_rules.bits == 5.0
+    assert set(sensitive_rules.labels) == {"tmp secret"}

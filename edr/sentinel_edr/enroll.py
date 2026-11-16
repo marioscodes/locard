@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import fnmatch
 import logging
-import os
 import posixpath
 import re
 import tomllib
@@ -48,6 +47,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from sentinel_edr.config import config_path
 from sentinel_edr.events import AnyEvent, Connect, FileOpen, ProcKey
 from sentinel_edr.netmap import NetMap
 from sentinel_edr.tree import Node, ProcessTree
@@ -67,18 +67,6 @@ _HOME_PREFIX = re.compile(r"^(?:/root|/home/[^/]+)/")
 # Reads `size` bytes at `offset` of a file; returns None if the file can't be read.
 # Injected by the live sensor only; replays pass nothing (E39).
 FileReader = Callable[[str, int, int], bytes | None]
-
-
-def _default_config_dir() -> Path:
-    """The SENTINEL_EDR_CONFIG directory if set, else edr/config next to the package.
-
-    The same rule as the shared sentinel_edr/config.py coming in T1 v2, kept private here so the
-    two merge trivially.
-    """
-    env = os.environ.get("SENTINEL_EDR_CONFIG")
-    if env:
-        return Path(env)
-    return Path(__file__).resolve().parent.parent / "config"
 
 
 # --- rules -----------------------------------------------------------------------------------
@@ -206,12 +194,12 @@ def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str],
 def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = None) -> AiSignalRules:
     """Read the signal rules (ai_signals.toml) and the AI domain list (ai_domains.toml).
 
-    Both default to the config directory (SENTINEL_EDR_CONFIG, else edr/config). Raises
-    ValueError on an entry without a source, a label with "/", or an unknown section.
+    Defaults use ``config.config_path`` so one ``SENTINEL_EDR_CONFIG`` environment variable
+    controls every rule file (for example in the Docker image). Raises ValueError on an entry
+    without a source, a label with "/", or an unknown section.
     """
-    config_dir = _default_config_dir()
-    path = path if path is not None else config_dir / "ai_signals.toml"
-    domains_path = domains_path if domains_path is not None else config_dir / "ai_domains.toml"
+    path = path if path is not None else config_path("ai_signals.toml")
+    domains_path = domains_path if domains_path is not None else config_path("ai_domains.toml")
 
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     unknown = set(data) - {MODEL_FILE, AI_CONFIG}
@@ -323,6 +311,19 @@ class Enrollment:
     def signals(self, root: ProcKey) -> list[Signal]:
         """The signals of the tree enrolled at ``root``, oldest first. Empty if not a root."""
         return list(self._roots.get(root, []))
+
+    def roots(self) -> list[ProcKey]:
+        """Current top enrolled roots, oldest first."""
+        return list(self._roots)
+
+    def forget(self, key: ProcKey) -> None:
+        """Drop ``key`` as a root (with its signals) and clear its seen-signal entries.
+
+        Called when a process is pruned from the tree so ``_roots`` and ``_seen`` stay
+        bounded over long runs. No-op for an unknown key.
+        """
+        self._roots.pop(key, None)
+        self._seen.difference_update([entry for entry in self._seen if entry[0] == key])
 
     # --- internals ---------------------------------------------------------------------
 
