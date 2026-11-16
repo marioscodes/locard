@@ -1,0 +1,21 @@
+# night-open-rerun-a.toml: re-run of night-open-2 runs lost to the record race (fixed in tracee.sh, Mon 16). Fake AI DNS OFF.
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4102]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [1603]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [1403, 3101]
+net = "open"
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [1304, 3003]
+net = "open"

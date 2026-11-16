@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # class: agent
-# family: agent-sim
+# family: agent-sim-mcp
 # user: agent
 # net: restricted
 # ai_agent: agent-sim

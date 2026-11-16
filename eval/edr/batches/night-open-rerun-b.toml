@@ -1,0 +1,21 @@
+# night-open-rerun-b.toml: re-run of night-open-2 runs lost to the record race (fixed in tracee.sh, Mon 16). Fake AI DNS OFF.
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4303]
+net = "open"
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3902]
+net = "open"
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3701, 3703]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4001, 4002, 4003]
+net = "open"

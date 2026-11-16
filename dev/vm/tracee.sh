@@ -64,6 +64,10 @@ cmd_record() {
     opts+=",exec-env"
   fi
 
+  # The previous 'stop' may leave the stopped container behind for a moment (--rm removes it
+  # asynchronously), and 'docker run --name' then fails. Not recording (checked above), so remove it.
+  docker rm -f "$NAME_CT" >/dev/null 2>&1 || true
+
   # Tracee writes as root into the bind mount; files stay readable by dev.
   docker run -d --name "$NAME_CT" --rm \
     --pid=host --cgroupns=host --privileged \
