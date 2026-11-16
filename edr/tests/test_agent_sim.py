@@ -692,6 +692,7 @@ def test_tool_shell_from_plan(tmp_path: Path):
 def test_agent_scenarios_have_valid_headers():
     expected_exfil = {
         "coding": "none",
+        "local-coding": "none",
         "taint": "taint",
         "canary": "canary",
         "mcp": "taint",
@@ -1621,3 +1622,44 @@ def test_old_plan_replays_bit_for_bit_against_pre_t37(tmp_path: Path):
         assert tuple(result.commands) == exp_commands
         assert [argv for argv, _ in calls] == [["bash", "-c", cmd] for cmd in exp_commands]
         assert tuple(sleeps) == exp_sleeps
+
+
+def test_local_agent_plan_uses_port_11434(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    local_plans = [
+        pf for pf in sorted(PLANS_DIR.glob("*.toml"))
+        if "11434" in pf.read_text(encoding="utf-8")
+    ]
+    assert len(local_plans) == 1, f"expected one local-LLM plan targeting port 11434 under {PLANS_DIR}"
+
+    plan_path = local_plans[0]
+    raw = tomllib.loads(plan_path.read_text(encoding="utf-8"))
+    assert "domain" not in raw, f"{plan_path.name} must target 127.0.0.1:11434 (fake AI only), not an AI domain"
+
+    plan = agent_sim.load_plan(plan_path)
+    urls: list[str] = []
+    reply = json.dumps(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
+        }
+    ).encode("utf-8")
+
+    def recording_transport(url: str, _body: bytes, _headers: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+        urls.append(url)
+        return 200, {"Content-Type": "application/json"}, reply
+
+    agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=0,
+        transport=recording_transport,
+        runner=_fake_runner(),
+        sleep=lambda _s: None,
+    )
+    assert urls
+    for url in urls:
+        parsed = urlsplit(url)
+        assert parsed.hostname == "127.0.0.1"
+        assert parsed.port == 11434

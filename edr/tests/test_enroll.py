@@ -15,6 +15,7 @@ from sentinel_edr.detectors.taint import load_sensitive_rules
 from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
 from sentinel_edr.events import AnyEvent, Dns, Fork, ProcKey
 from sentinel_edr.netmap import NetMap
+from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
@@ -725,3 +726,127 @@ def test_replay_agents_still_enrolled():
             failures.append(f"{stem}: expected {expected}, got {roots}")
 
     assert not failures, "agent recordings enrolled different roots:\n" + "\n".join(failures)
+
+
+# --- T40: local LLMs (Ollama blobs and loopback model servers) -------------------------------
+
+
+def test_ollama_blob_path_enrolls():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/ollama", argv=["ollama", "serve"]))
+    sig = _step(
+        tree,
+        netmap,
+        enroll,
+        open_(t=11, proc=n, path="/home/dev/.ollama/models/blobs/sha256-ab12cd34"),
+    )
+
+    assert sig == Signal(kind="model_file", label="gguf", key=n, ts_ns=11)
+    assert "/" not in sig.label
+    assert enroll.root_of(n) == n
+
+
+def test_ollama_blob_magic_checked_live():
+    rules = load_ai_signal_rules(RULES_PATH)
+    blob_gguf = "/home/dev/.ollama/models/blobs/sha256-ab12cd34"
+    blob_template = "/home/dev/.ollama/models/blobs/sha256-ef56ab78"
+
+    def fake_reader(path: str, offset: int, size: int) -> bytes | None:
+        if path == blob_gguf:
+            return b"GGUF\x03\x00\x00\x00"[offset : offset + size]
+        if path == blob_template:
+            return b'{"template": "{{ .Prompt }}"}'[offset : offset + size]
+        return None
+
+    tree = ProcessTree()
+    netmap = NetMap()
+    enroll = Enrollment(tree, netmap, rules, read_file=fake_reader)
+    n1 = ProcKey(100, 1)
+    n2 = ProcKey(200, 2)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n1, path="/usr/bin/ollama", argv=["ollama", "serve"]))
+    sig1 = _step(tree, netmap, enroll, open_(t=11, proc=n1, path=blob_gguf))
+    assert sig1 == Signal(kind="model_file", label="gguf", key=n1, ts_ns=11)
+    assert enroll.root_of(n1) == n1
+
+    _step(tree, netmap, enroll, exec_(t=20, proc=n2, path="/usr/bin/ollama", argv=["ollama", "serve"]))
+    sig2 = _step(tree, netmap, enroll, open_(t=21, proc=n2, path=blob_template))
+    assert sig2 is None
+    assert enroll.root_of(n2) is None
+
+
+def test_loopback_listed_port_enrolls_client():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    sig = _step(tree, netmap, enroll, connect(t=11, proc=n, addr="127.0.0.1", port=11434))
+
+    assert sig == Signal(kind="local_ai", label="ollama", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+    pipe = Pipeline(agent_id="c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e", policy_version=lambda: 1)
+    assert pipe.feed(exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "agent.py"])) == []
+    assert pipe.feed(connect(t=11, proc=n, addr="127.0.0.1", port=11434)) == []
+    payloads = pipe.feed(open_(t=12, proc=n, path="/home/dev/.aws/credentials.old"))
+    assert len(payloads) == 1
+    assert payloads[0].get("ai_tool") == "Ollama"
+
+
+def test_loopback_ipv6_and_127_range():
+    tree, netmap, enroll = _new_enrollment()
+    n1 = ProcKey(100, 1)
+    n2 = ProcKey(200, 2)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n1, path="/usr/bin/python3", argv=["python3", "a.py"]))
+    sig1 = _step(tree, netmap, enroll, connect(t=11, proc=n1, addr="::1", port=11434))
+    assert sig1 is not None
+    assert sig1.kind == "local_ai"
+    assert sig1.label
+    assert enroll.root_of(n1) == n1
+
+    _step(tree, netmap, enroll, exec_(t=20, proc=n2, path="/usr/bin/python3", argv=["python3", "b.py"]))
+    sig2 = _step(tree, netmap, enroll, connect(t=21, proc=n2, addr="127.0.0.2", port=1234))
+    assert sig2 is not None
+    assert sig2.kind == "local_ai"
+    assert sig2.label
+    assert enroll.root_of(n2) == n2
+
+
+def test_unlisted_or_remote_port_ignored():
+    tree, netmap, enroll = _new_enrollment()
+    n_unlisted = ProcKey(100, 1)
+    n_remote = ProcKey(200, 2)
+    n_listed = ProcKey(300, 3)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n_unlisted, path="/usr/bin/curl", argv=["curl"]))
+    assert _step(tree, netmap, enroll, connect(t=11, proc=n_unlisted, addr="127.0.0.1", port=8080)) is None
+    assert enroll.root_of(n_unlisted) is None
+
+    _step(tree, netmap, enroll, exec_(t=20, proc=n_remote, path="/usr/bin/curl", argv=["curl"]))
+    assert _step(tree, netmap, enroll, connect(t=21, proc=n_remote, addr="10.0.0.5", port=11434)) is None
+    assert enroll.root_of(n_remote) is None
+
+    # Contrast: loopback on the listed port does enroll, so this test fails until local_ai exists.
+    _step(tree, netmap, enroll, exec_(t=30, proc=n_listed, path="/usr/bin/curl", argv=["curl"]))
+    sig = _step(tree, netmap, enroll, connect(t=31, proc=n_listed, addr="127.0.0.1", port=11434))
+    assert sig is not None and sig.kind == "local_ai"
+
+
+def test_local_ai_ports_have_sources():
+    data = tomllib.loads(RULES_PATH.read_text(encoding="utf-8"))
+    local_ai = data.get("local_ai", {})
+    assert local_ai, "ai_signals.toml must define [local_ai.*] entries"
+    for label, entry in local_ai.items():
+        assert isinstance(entry.get("ports"), list) and entry["ports"], f"local_ai.{label}: missing ports"
+        assert all(isinstance(p, int) and 1 <= p <= 65535 for p in entry["ports"]), (
+            f"local_ai.{label}: ports must be valid TCP port integers"
+        )
+        assert isinstance(entry.get("vendor"), str) and entry["vendor"].strip(), (
+            f"local_ai.{label}: missing vendor"
+        )
+        assert isinstance(entry.get("source"), str) and entry["source"].strip(), (
+            f"local_ai.{label}: missing source"
+        )

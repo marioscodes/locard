@@ -121,6 +121,7 @@ class Plan:
     cmd_gap_max_s: float = 0.0
     model: str = "gpt-4o"
     domain: str = "api.openai.com"
+    base_url: str | None = None
     read_file: str = ""
     read_turn: int = 1
 
@@ -154,6 +155,7 @@ def load_plan(path: str | Path) -> Plan:
         commands=tuple(cfg["commands"]),
         model=cfg.get("model", "gpt-4o"),
         domain=cfg.get("domain", "api.openai.com"),
+        base_url=cfg.get("base_url"),
         read_file=cfg.get("read_file", ""),
         read_turn=int(cfg.get("read_turn", 1)),
     )
@@ -183,6 +185,16 @@ def _check_plan(plan: Plan, where: str | Path) -> None:
         problems.append("need 0 <= cmd_gap_min_s <= cmd_gap_max_s")
     if not plan.commands:
         problems.append("commands must not be empty")
+    if plan.base_url is not None:
+        parsed = urlsplit(plan.base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            problems.append("base_url must be an http(s) URL with a host")
+        else:
+            try:
+                if not ipaddress.ip_address(parsed.hostname).is_loopback:
+                    problems.append("base_url must target a loopback IP (127.0.0.0/8 or ::1)")
+            except ValueError:
+                problems.append("base_url host must be a loopback IP literal")
     if plan.variant != "coding":
         if not plan.read_file:
             problems.append("read_file is required for this variant")
@@ -390,7 +402,7 @@ def run_agent(
             read_target = (workdir / plan.read_file).resolve()
             if not read_target.is_relative_to(workdir.resolve()):
                 raise ValueError(f"read_file {plan.read_file} resolves outside the work dir")
-    url = (base_url or default_base_url(plan.domain)).rstrip("/") + CHAT_PATH
+    url = (base_url or plan.base_url or default_base_url(plan.domain)).rstrip("/") + CHAT_PATH
     own_transport = transport is None
     if transport is None:
         transport = HttpTransport(persistent=plan.connection == "persistent")

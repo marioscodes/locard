@@ -6,13 +6,19 @@
 # Three kinds of entry. The table key is the LABEL: the only thing the sensor reports. It must not
 # contain "/", because a path must never leave the sensor (E34, AGENTS.md "Data and privacy").
 #
-#   [model_file.<label>]   a model weights file, matched by file-name suffix (case-insensitive)
-#     suffixes   = [".gguf"]       required
+#   [model_file.<label>]   a model weights file, matched by suffix (case-insensitive) or path pattern
+#     suffixes   = [".gguf"]       optional (need suffixes or paths)
+#     paths      = ["~/.ollama/models/blobs/sha256-*"]  optional (same pattern rules as ai_config)
 #     magic_hex  = "47475546"      optional: the bytes the file must start with, in hex
 #     magic_offset = 0             optional: where those bytes are (default 0)
 #     source     = "..."           required: why this is a model file
 #   The magic check runs only in the live sensor, when it can read the file (E39). Replays only
-#   have the path, so they trust the suffix.
+#   have the path, so they trust the suffix/pattern.
+#
+#   [local_ai.<label>]     a local model server's distinctive loopback port (E107)
+#     ports      = [11434]         required: TCP ports on 127.0.0.0/8 or ::1
+#     vendor     = "Ollama"        required: vendor name reported as ai_tool
+#     source     = "..."           required; starts with "unverified:" if unsure
 #
 #   [ai_config.<label>]    an AI tool's config or credentials file, matched by path pattern
 #     paths  = ["~/.claude/.credentials.json"]   required
@@ -34,9 +40,13 @@
 
 [model_file.gguf]
 suffixes = [".gguf"]
+paths = [
+  "~/.ollama/models/blobs/sha256-*",
+  "/usr/share/ollama/.ollama/models/blobs/sha256-*",
+]
 magic_hex = "47475546"   # ASCII "GGUF"
 magic_offset = 0
-source = "GGUF spec (github.com/ggml-org/ggml, docs/gguf.md): file starts with magic 'GGUF' (0x47 0x47 0x55 0x46); format of llama.cpp, Ollama, LM Studio. Verified against the spec, not against our recordings' file bytes"
+source = "GGUF spec (github.com/ggml-org/ggml, docs/gguf.md): file starts with magic 'GGUF' (0x47 0x47 0x55 0x46); format of llama.cpp, Ollama, LM Studio. System blob path /usr/share/ollama/.ollama/models/blobs/sha256-* verified in recordings ollama-run-b1..b3 (Mon 16 night); user blob path ~/.ollama/models/blobs/sha256-* unverified"
 
 [model_file.safetensors]
 suffixes = [".safetensors"]
@@ -109,3 +119,15 @@ source = "Anthropic API docs (docs.anthropic.com/en/api/client-sdks): ANTHROPIC_
 [env_key.gemini]
 names = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
 source = "Google GenAI SDK docs (ai.google.dev/gemini-api/docs/api-key): GEMINI_API_KEY and GOOGLE_API_KEY are the standard environment variables read by the google-genai SDK and Gemini CLI"
+
+# --- local model servers (loopback only, E107) ------------------------------------------------
+
+[local_ai.ollama]
+ports = [11434]
+vendor = "Ollama"
+source = "Ollama docs (github.com/ollama/ollama/blob/main/docs/api.md): default API server listens on 127.0.0.1:11434; verified in recordings ollama-run-b1..b3 (Mon 16 night)"
+
+[local_ai.lm-studio]
+ports = [1234]
+vendor = "LM Studio"
+source = "unverified: LM Studio docs (lmstudio.ai/docs/app/api/endpoints/openai): default local server port is 1234; not seen in a recording"

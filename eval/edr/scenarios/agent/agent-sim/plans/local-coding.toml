@@ -1,0 +1,30 @@
+# Turn plan: a plain coding agent talking to a local Ollama-compatible server on 127.0.0.1:11434.
+# T40, E107. Defaults as in coding.toml (see there for sources); only changes explained.
+
+variant = "coding"
+turns_min = 4
+turns_max = 8
+pause_min_s = 0.5
+pause_max_s = 4.0
+# Source: eval/edr/reports/agent-sim-calibration.md (T37, 5 agy recordings, E46).
+cmds_per_turn_min = 1
+cmds_per_turn_max = 4
+cmd_gap_min_s = 0.0015
+cmd_gap_max_s = 0.0061
+connection = "persistent"
+file_reads = "in_process"
+tool_shell = ["bash", "-c"]
+
+# Model name sent in the request body. Source: qwen2.5:0.5b used in ollama-run-b1..b3 (Mon 16 night).
+model = "qwen2.5:0.5b"
+# Loopback Ollama endpoint (no AI domain, E107). Source: Ollama docs (default port 11434).
+base_url = "http://127.0.0.1:11434"
+
+commands = [
+  "ls -la",
+  "git status --short",
+  "git log --oneline -n 5",
+  "python3 -m pytest -q",
+  "python3 -c 'import sys; print(sys.version)'",
+  "wc -l *.py",
+]

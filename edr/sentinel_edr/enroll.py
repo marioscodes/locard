@@ -39,6 +39,7 @@ root's signals into the new top root. Lists live in data files with a source per
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import logging
 import posixpath
 import re
@@ -54,11 +55,12 @@ from sentinel_edr.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
-# T9 card / E39: the three signal kinds, plus E103 env_key in degraded /proc mode.
+# T9 card / E39, E107: four signal kinds, plus E103 env_key in degraded /proc mode.
 AI_DOMAIN = "ai_domain"
 MODEL_FILE = "model_file"
 AI_CONFIG = "ai_config"
 ENV_KEY = "env_key"
+LOCAL_AI = "local_ai"
 
 # A home directory in a FileOpen path: /root or /home/<user>. This is the Linux default layout
 # (useradd's HOME=/home, FHS 3.0 for /root); a user with a home elsewhere is missed (unverified
@@ -79,6 +81,7 @@ class ModelFileRule:
     suffixes: tuple[str, ...]  # lower case, e.g. (".gguf",)
     magic: bytes  # empty = no magic check
     magic_offset: int
+    patterns: tuple[str, ...] = ()  # E107: optional path patterns (e.g. Ollama sha256-* blobs)
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,13 @@ class EnvKeyRule:
 
 
 @dataclass(frozen=True)
+class LocalAiRule:
+    label: str  # e.g. "ollama"
+    ports: frozenset[int]
+    vendor: str  # e.g. "Ollama"
+
+
+@dataclass(frozen=True)
 class AiSignalRules:
     ai_domains: frozenset[str]  # enrolling domains only; lower case, no trailing dot
     model_files: tuple[ModelFileRule, ...]
@@ -103,6 +113,8 @@ class AiSignalRules:
     destinations: tuple[tuple[str, str], ...] = ()
     # E103 (T30): environment variable names -> label. Defaults to empty for older callers.
     env_keys: tuple[EnvKeyRule, ...] = ()
+
+    local_ai: tuple[LocalAiRule, ...] = ()
 
     def ai_destination_for(self, name: str) -> str | None:
         """The listed AI domain (enrolling or not) that ``name`` equals or is a subdomain of.
@@ -139,6 +151,20 @@ class AiSignalRules:
         """For ``NetMap(protect=...)``: the same check as the ``ai_domain`` signal (T9 card)."""
         return self.ai_domain_for(name) is not None
 
+    def local_ai_for(self, port: int) -> str | None:
+        """The listed ``local_ai`` label for ``port``, or None (E107)."""
+        for rule in sorted(self.local_ai, key=lambda r: r.label):
+            if port in rule.ports:
+                return rule.label
+        return None
+
+    def local_ai_vendor_for(self, label: str) -> str | None:
+        """The vendor (e.g. "Ollama", "LM Studio") for a ``local_ai`` label, or None."""
+        for rule in self.local_ai:
+            if rule.label == label:
+                return rule.vendor or None
+        return None
+
 
 def _check_label(kind: str, label: str) -> None:
     # E34: labels are what leaves the sensor, so they can't carry a path.
@@ -156,13 +182,19 @@ def _model_file_rule(label: str, entry: dict) -> ModelFileRule:
     _check_label(MODEL_FILE, label)
     _check_source(MODEL_FILE, label, entry)
     suffixes = tuple(s.lower() for s in entry.get("suffixes", []))
-    if not suffixes or not all(s.startswith(".") for s in suffixes):
-        raise ValueError(f"{MODEL_FILE}.{label}: 'suffixes' must be a non-empty list like ['.gguf']")
+    patterns = tuple(entry.get("paths", []))
+    if not suffixes and not patterns:
+        raise ValueError(f"{MODEL_FILE}.{label}: need 'suffixes' or 'paths'")
+    if not all(s.startswith(".") for s in suffixes):
+        raise ValueError(f"{MODEL_FILE}.{label}: 'suffixes' entries must start with '.' like '.gguf'")
+    if not all(p.startswith(("~/", "/", "*")) for p in patterns):
+        raise ValueError(f"{MODEL_FILE}.{label}: 'paths' must be '~/...' or absolute patterns")
     return ModelFileRule(
         label=label,
         suffixes=suffixes,
         magic=bytes.fromhex(entry.get("magic_hex", "")),
         magic_offset=int(entry.get("magic_offset", 0)),
+        patterns=patterns,
     )
 
 
@@ -182,6 +214,19 @@ def _env_key_rule(label: str, entry: dict) -> EnvKeyRule:
     if not names or any(not n or "=" in n for n in names):
         raise ValueError(f"{ENV_KEY}.{label}: 'names' must be a non-empty list of env variable names")
     return EnvKeyRule(label=label, names=frozenset(names))
+
+def _local_ai_rule(label: str, entry: dict) -> LocalAiRule:
+    _check_label(LOCAL_AI, label)
+    _check_source(LOCAL_AI, label, entry)
+    raw_ports = entry.get("ports", [])
+    if not isinstance(raw_ports, list) or not raw_ports or not all(
+        isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in raw_ports
+    ):
+        raise ValueError(f"{LOCAL_AI}.{label}: 'ports' must be a non-empty list of TCP ports (1..65535)")
+    vendor = entry.get("vendor", "")
+    if not isinstance(vendor, str) or not vendor.strip():
+        raise ValueError(f"{LOCAL_AI}.{label}: missing 'vendor'")
+    return LocalAiRule(label=label, ports=frozenset(raw_ports), vendor=vendor.strip())
 
 
 def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
@@ -220,7 +265,7 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
     domains_path = domains_path if domains_path is not None else config_path("ai_domains.toml")
 
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {MODEL_FILE, AI_CONFIG, ENV_KEY}
+    unknown = set(data) - {MODEL_FILE, AI_CONFIG, ENV_KEY, LOCAL_AI}
     if unknown:
         raise ValueError(f"{path}: unknown sections {sorted(unknown)}")
     enrolling, destinations = _load_ai_domains(domains_path)
@@ -230,6 +275,7 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
         model_files=tuple(_model_file_rule(k, v) for k, v in data.get(MODEL_FILE, {}).items()),
         ai_configs=tuple(_ai_config_rule(k, v) for k, v in data.get(AI_CONFIG, {}).items()),
         env_keys=tuple(_env_key_rule(k, v) for k, v in data.get(ENV_KEY, {}).items()),
+        local_ai=tuple(_local_ai_rule(k, v) for k, v in data.get(LOCAL_AI, {}).items()),
     )
 
 
@@ -254,13 +300,21 @@ def _ai_config_label(rules: AiSignalRules, path: str) -> str | None:
     return None
 
 
+def _model_file_matches(rule: ModelFileRule, norm_path: str) -> bool:
+    if rule.suffixes and norm_path.lower().endswith(rule.suffixes):
+        return True
+    if rule.patterns and any(_config_pattern_matches(p, norm_path) for p in rule.patterns):
+        return True
+    return False
+
+
 def _model_file_label(rules: AiSignalRules, path: str, read: FileReader | None) -> str | None:
-    lower = path.lower()
+    norm_path = posixpath.normpath(path)
     for rule in rules.model_files:
-        if not lower.endswith(rule.suffixes):
+        if not _model_file_matches(rule, norm_path):
             continue
         if read is None or not rule.magic:
-            return rule.label  # replay, or a format with no magic: trust the suffix (E39)
+            return rule.label  # replay, or a format with no magic: trust the suffix/pattern (E39)
         head = read(path, rule.magic_offset, len(rule.magic))
         if head is None or len(head) < len(rule.magic):
             # Live, but the file is gone, unreadable, or too short to judge (a model still being
@@ -269,8 +323,19 @@ def _model_file_label(rules: AiSignalRules, path: str, read: FileReader | None) 
             return rule.label
         if head == rule.magic:
             return rule.label
-        log.debug("enroll: %s has a model suffix but not the %s magic", rule.label, rule.label)
+        log.debug("enroll: %s has a model path/suffix but not the %s magic", rule.label, rule.label)
     return None
+
+
+def _is_loopback(addr: str) -> bool:
+    """True for IPv4 127.0.0.0/8 and IPv6 ::1 (including IPv4-mapped ::ffff:127.0.0.0/8)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 # --- enrollment ------------------------------------------------------------------------------
@@ -278,8 +343,8 @@ def _model_file_label(rules: AiSignalRules, path: str, read: FileReader | None) 
 
 @dataclass(frozen=True)
 class Signal:
-    kind: str  # "ai_domain" | "model_file" | "ai_config"
-    label: str  # a domain, a model format, or a config label: never a path (E34)
+    kind: str  # "ai_domain" | "model_file" | "ai_config" | "local_ai"
+    label: str  # a domain, a model format, a config label, or a local_ai label: never a path (E34)
     key: ProcKey  # the process that showed the signal
     ts_ns: int
 
@@ -356,7 +421,12 @@ class Enrollment:
                 for n in self._netmap.names_for(ev.addr, ev.ts_ns, key)
             }
             domains.discard(None)  # names that are not AI domains
-            return [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
+            matches = [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
+            if _is_loopback(ev.addr):
+                local_label = self._rules.local_ai_for(ev.port)
+                if local_label is not None:
+                    matches.append((LOCAL_AI, local_label))
+            return matches
         if isinstance(ev, FileOpen):
             label = _ai_config_label(self._rules, ev.pathname)
             if label is not None:
