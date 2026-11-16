@@ -1,0 +1,29 @@
+# hardneg-tue.toml: Tuesday batch of varied hard negatives (T36).
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/hardneg-tue.toml   (dev/vm/SCENARIOS.md)
+#
+# Structure:
+#  - 5 ai-no-agent hard-negative scenarios x 6 seeds = 30 runs
+#  - All runs use net = "restricted" (loopback fake AI endpoint or local GGUF model_file only)
+#  - Total: ~60 min scenario time + Tracee start/stop overhead.
+#
+# Seeds: 8101-8506 (disjoint from night-1, mon-night, soak-1, and sim-a/b).
+
+[[run]]
+scenario = "ai-no-agent/python/notebook-shell.sh"
+seeds = [8101, 8102, 8103, 8104, 8105, 8106]
+
+[[run]]
+scenario = "ai-no-agent/python/data-pipeline.sh"
+seeds = [8201, 8202, 8203, 8204, 8205, 8206]
+
+[[run]]
+scenario = "ai-no-agent/model/local-server.sh"
+seeds = [8301, 8302, 8303, 8304, 8305, 8306]
+
+[[run]]
+scenario = "ai-no-agent/node/ai-commit-hook.sh"
+seeds = [8401, 8402, 8403, 8404, 8405, 8406]
+
+[[run]]
+scenario = "ai-no-agent/python/makefile-ai.sh"
+seeds = [8501, 8502, 8503, 8504, 8505, 8506]

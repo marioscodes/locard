@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import tomllib
 from pathlib import Path
@@ -374,3 +375,161 @@ def test_idle_scenario_is_benign_and_offline():
         r"\b(?:ai_endpoint|curl|wget|nc|ncat|netcat|ssh|scp|pip|npm|getent|dig|nslookup|host|ping)\b",
         code,
     ), f"{script.name} runs a network command"
+
+
+HARDNEG_TUE_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "hardneg-tue.toml"
+HARDNEG_T36_SCENARIOS = (
+    "ai-no-agent/python/notebook-shell.sh",
+    "ai-no-agent/python/data-pipeline.sh",
+    "ai-no-agent/model/local-server.sh",
+    "ai-no-agent/node/ai-commit-hook.sh",
+    "ai-no-agent/python/makefile-ai.sh",
+)
+
+_SHELL_NAMES = frozenset({"bash", "sh", "dash", "zsh"})
+_SHELL_SEPARATORS = frozenset({"|", "||", "&&", ";", "&"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+def _run_plan_only(script: Path, seed: int, root: Path) -> list[str]:
+    """Run `<script> --plan-only` offline and return non-empty planned command lines."""
+    workdir = root / "workdir"
+    home = root / "home"
+    workdir.mkdir(parents=True, exist_ok=True)
+    home.mkdir(parents=True, exist_ok=True)
+    env = {
+        **os.environ,
+        "PACE": "0",
+        "SEED": str(seed),
+        "WORKDIR": str(workdir),
+        "HOME": str(home),
+    }
+    res = subprocess.run(
+        ["bash", str(script), "--plan-only"],
+        cwd=workdir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, (
+        f"{script.relative_to(SCENARIOS_ROOT)} --plan-only (seed {seed}) "
+        f"failed with exit {res.returncode}:\n{res.stderr}"
+    )
+    return [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+
+def _split_shell_segments(tokens: list[str]) -> list[list[str]]:
+    segments: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok in _SHELL_SEPARATORS:
+            if cur:
+                segments.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def _shell_c_argument(args: list[str]) -> str | None:
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg.startswith("-") and "c" in arg[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+    return None
+
+
+def _planned_programs(command: str) -> set[str]:
+    """Extract child-program names from one planned shell command line."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&")
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError as exc:
+        raise AssertionError(f"invalid shell syntax in planned command {command!r}: {exc}") from exc
+
+    programs: set[str] = set()
+    for seg in _split_shell_segments(tokens):
+        idx = 0
+        while idx < len(seg) and _ENV_ASSIGN_RE.match(seg[idx]):
+            idx += 1
+        if idx >= len(seg):
+            continue
+        prog = Path(seg[idx]).name
+        programs.add(prog)
+        args = seg[idx + 1 :]
+        if prog == "env":
+            j = 0
+            while j < len(args) and (args[j].startswith("-") or _ENV_ASSIGN_RE.match(args[j])):
+                j += 1
+            if j < len(args):
+                programs.add(Path(args[j]).name)
+        elif prog in _SHELL_NAMES:
+            inner = _shell_c_argument(args)
+            if inner is not None:
+                programs.update(_planned_programs(inner))
+    return programs
+
+
+def test_hardneg_scenarios_vary_children_by_seed(tmp_path: Path):
+    for rel in HARDNEG_T36_SCENARIOS:
+        script = SCENARIOS_ROOT / rel
+        assert script.is_file(), f"missing {script}"
+        program_sets: set[frozenset[str]] = set()
+        for seed in range(1, 6):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            assert lines, f"{rel} seed {seed}: --plan-only produced no commands"
+            programs: set[str] = set()
+            for line in lines:
+                programs.update(_planned_programs(line))
+            assert programs, f"{rel} seed {seed}: no child programs found in plan {lines!r}"
+            program_sets.add(frozenset(programs))
+        assert len(program_sets) >= 2, (
+            f"{rel}: expected >= 2 distinct child-program sets across seeds 1..5, "
+            f"got {sorted(map(sorted, program_sets))}"
+        )
+
+
+def test_notebook_shell_runs_commands_through_bash_c(tmp_path: Path):
+    script = SCENARIOS_ROOT / "ai-no-agent" / "python" / "notebook-shell.sh"
+    assert script.is_file(), f"missing {script}"
+    for seed in range(1, 6):
+        lines = _run_plan_only(script, seed, tmp_path / f"s{seed}")
+        assert lines, f"{script.name} seed {seed}: --plan-only produced no commands"
+        for line in lines:
+            tokens = shlex.split(line)
+            assert (
+                len(tokens) == 3
+                and Path(tokens[0]).name == "bash"
+                and tokens[1] == "-c"
+                and bool(tokens[2].strip())
+            ), f"{script.name} seed {seed}: planned cell command is not 'bash -c <cmd>': {line!r}"
+
+
+def test_hardneg_batch_covers_every_new_scenario():
+    assert HARDNEG_TUE_BATCH.is_file(), f"missing {HARDNEG_TUE_BATCH}"
+    runs = load_batch(HARDNEG_TUE_BATCH)
+    assert runs, f"{HARDNEG_TUE_BATCH.name} has no runs"
+
+    schema = load_schema()
+    seeds_by_scenario: dict[str, set[int]] = {}
+    for run in runs:
+        path = SCENARIOS_ROOT / run.scenario
+        assert path.is_file(), f"{HARDNEG_TUE_BATCH.name} references missing scenario: {run.scenario}"
+        meta = parse_header(path.read_text(encoding="utf-8"), schema)
+        effective_net = run.net if run.net is not None else meta.net
+        assert effective_net == "restricted", (
+            f"{HARDNEG_TUE_BATCH.name}: {run.scenario} seed {run.seed} has "
+            f"effective net={effective_net!r}, expected 'restricted'"
+        )
+        seeds_by_scenario.setdefault(run.scenario, set()).add(run.seed)
+
+    for rel in HARDNEG_T36_SCENARIOS:
+        seeds = seeds_by_scenario.get(rel, set())
+        assert len(seeds) >= 5, (
+            f"{HARDNEG_TUE_BATCH.name}: {rel} has {len(seeds)} distinct seed(s), expected at least 5"
+        )
