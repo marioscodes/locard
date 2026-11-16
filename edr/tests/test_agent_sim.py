@@ -223,7 +223,12 @@ def _string_constants_excluding_docstrings(source: str) -> list[str]:
 
 def test_loop_alternates_ask_act_write(tmp_path: Path):
     agent_sim = _load_agent_sim()
-    plan = replace(agent_sim.load_plan(PLANS_DIR / "coding.toml"), turns=3)
+    plan = replace(
+        agent_sim.load_plan(PLANS_DIR / "coding.toml"),
+        turns=3,
+        cmds_per_turn_min=1,
+        cmds_per_turn_max=1,
+    )
     events: list[tuple[str, Any]] = []
 
     agent_sim.run_agent(
@@ -286,18 +291,25 @@ def test_pauses_come_from_plan_file(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     coding_plan = agent_sim.load_plan(PLANS_DIR / "coding.toml")
     assert 0 <= coding_plan.pause_min_s <= coding_plan.pause_max_s
 
-    sleeps: list[float] = []
+    events_a: list[tuple[str, Any]] = []
     work_a = tmp_path / "work_a"
     work_a.mkdir()
     agent_sim.run_agent(
         coding_plan,
         workdir=work_a,
         seed=7,
-        transport=_fake_json_transport(),
-        runner=_fake_runner(),
-        sleep=sleeps.append,
+        transport=_fake_json_transport(events_a),
+        runner=_fake_runner(log=events_a),
+        sleep=lambda s: events_a.append(("sleep", s)),
+        opener=_spy_opener(log=events_a),
     )
-    assert sleeps
+    sleeps = [
+        val
+        for turn_evs in _turn_events(events_a)
+        for kind, val in turn_evs[next(i for i, (k, _) in enumerate(turn_evs) if k == "write") + 1 :]
+        if kind == "sleep"
+    ]
+    assert len(sleeps) == len(_turn_events(events_a)) > 0
     assert all(coding_plan.pause_min_s <= s <= coding_plan.pause_max_s for s in sleeps)
 
     custom_toml = tmp_path / "custom_plan.toml"
@@ -992,3 +1004,620 @@ def test_plant_canaries_is_idempotent(tmp_path: Path):
 
     after_mtimes = {p: p.stat().st_mtime_ns for p in planted}
     assert after_mtimes == before_mtimes
+
+
+def _write_burst_plan(
+    path: Path,
+    *,
+    variant: str = "coding",
+    turns: int = 4,
+    pause_min_s: float = 0.5,
+    pause_max_s: float = 1.0,
+    cmds_per_turn_min: int | None = 3,
+    cmds_per_turn_max: int | None = 5,
+    cmd_gap_min_s: float | None = 0.05,
+    cmd_gap_max_s: float | None = 0.1,
+    read_file: str | None = None,
+    read_turn: int | None = None,
+    commands: tuple[str, ...] = (
+        "ls -la",
+        "git status --short",
+        "python3 -m pytest -q",
+        "wc -l *.py",
+    ),
+) -> Path:
+    lines = [
+        f"variant = {json.dumps(variant)}",
+        f"turns = {turns}",
+        f"pause_min_s = {pause_min_s}",
+        f"pause_max_s = {pause_max_s}",
+        'connection = "persistent"',
+        'file_reads = "in_process"',
+        'tool_shell = ["bash", "-c"]',
+    ]
+    if cmds_per_turn_min is not None:
+        lines.append(f"cmds_per_turn_min = {cmds_per_turn_min}")
+    if cmds_per_turn_max is not None:
+        lines.append(f"cmds_per_turn_max = {cmds_per_turn_max}")
+    if cmd_gap_min_s is not None:
+        lines.append(f"cmd_gap_min_s = {cmd_gap_min_s}")
+    if cmd_gap_max_s is not None:
+        lines.append(f"cmd_gap_max_s = {cmd_gap_max_s}")
+    if read_file is not None:
+        lines.append(f"read_file = {json.dumps(read_file)}")
+    if read_turn is not None:
+        lines.append(f"read_turn = {read_turn}")
+    lines.append(f"commands = {json.dumps(list(commands))}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _turn_events(events: list[tuple[str, Any]]) -> list[list[tuple[str, Any]]]:
+    turns: list[list[tuple[str, Any]]] = []
+    for kind, val in events:
+        if kind == "ask":
+            turns.append([])
+        if turns:
+            turns[-1].append((kind, val))
+    return turns
+
+
+def _act_events(turn_evs: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    write_idx = next(i for i, (kind, _) in enumerate(turn_evs) if kind == "write")
+    return turn_evs[1:write_idx]
+
+
+def test_turn_runs_several_commands(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    plan_path = _write_burst_plan(
+        tmp_path / "burst.toml",
+        turns=12,
+        cmds_per_turn_min=3,
+        cmds_per_turn_max=5,
+        cmd_gap_min_s=None,
+        cmd_gap_max_s=None,
+    )
+    plan = agent_sim.load_plan(plan_path)
+    assert plan.cmds_per_turn_min == 3
+    assert plan.cmds_per_turn_max == 5
+
+    events: list[tuple[str, Any]] = []
+    calls: list[tuple[list[str], Path | None]] = []
+    result = agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=42,
+        transport=_fake_json_transport(events),
+        runner=_fake_runner(calls, log=events),
+        sleep=lambda _s: None,
+        opener=_spy_opener(log=events),
+    )
+
+    turns = _turn_events(events)
+    assert len(turns) == 12
+    per_turn_counts: list[int] = []
+    for turn_evs in turns:
+        runs = [val for kind, val in _act_events(turn_evs) if kind == "run"]
+        assert 3 <= len(runs) <= 5
+        per_turn_counts.append(len(runs))
+    assert len(set(per_turn_counts)) > 1
+    assert len(calls) == sum(per_turn_counts)
+    assert len(result.commands) == sum(per_turn_counts)
+
+
+def test_command_gaps_come_from_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(time, "sleep", lambda _s: (_ for _ in ()).throw(AssertionError("real sleep called")))
+    agent_sim = _load_agent_sim()
+    plan_path = _write_burst_plan(
+        tmp_path / "gaps.toml",
+        turns=4,
+        pause_min_s=1.0,
+        pause_max_s=2.0,
+        cmds_per_turn_min=3,
+        cmds_per_turn_max=4,
+        cmd_gap_min_s=0.1,
+        cmd_gap_max_s=0.4,
+    )
+    plan = agent_sim.load_plan(plan_path)
+    assert plan.cmd_gap_min_s == pytest.approx(0.1)
+    assert plan.cmd_gap_max_s == pytest.approx(0.4)
+
+    events: list[tuple[str, Any]] = []
+    agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=7,
+        transport=_fake_json_transport(events),
+        runner=_fake_runner(log=events),
+        sleep=lambda s: events.append(("sleep", s)),
+        opener=_spy_opener(log=events),
+    )
+
+    turns = _turn_events(events)
+    assert len(turns) == 4
+    intra_gaps: list[float] = []
+    for turn_evs in turns:
+        act_evs = _act_events(turn_evs)
+        run_idxs = [i for i, (kind, _) in enumerate(act_evs) if kind == "run"]
+        assert len(run_idxs) >= 3
+        for a, b in zip(run_idxs, run_idxs[1:]):
+            between = [val for kind, val in act_evs[a + 1 : b] if kind == "sleep"]
+            assert len(between) == 1
+            assert 0.1 <= between[0] <= 0.4
+            intra_gaps.append(between[0])
+        act_sleeps = [val for kind, val in act_evs if kind == "sleep"]
+        assert all(0.1 <= s <= 0.4 for s in act_sleeps)
+        write_idx = next(i for i, (kind, _) in enumerate(turn_evs) if kind == "write")
+        turn_pauses = [val for kind, val in turn_evs[write_idx + 1 :] if kind == "sleep"]
+        assert len(turn_pauses) == 1
+        assert 1.0 <= turn_pauses[0] <= 2.0
+    assert intra_gaps
+
+
+def test_burst_is_reproducible_with_seed(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    plan = agent_sim.load_plan(
+        _write_burst_plan(
+            tmp_path / "burst.toml",
+            turns=4,
+            pause_min_s=0.5,
+            pause_max_s=1.5,
+            cmds_per_turn_min=3,
+            cmds_per_turn_max=5,
+            cmd_gap_min_s=0.05,
+            cmd_gap_max_s=0.25,
+        )
+    )
+
+    def run_once(name: str) -> tuple[list[list[str]], list[float]]:
+        d = tmp_path / name
+        d.mkdir()
+        calls: list[tuple[list[str], Path | None]] = []
+        sleeps: list[float] = []
+        agent_sim.run_agent(
+            plan,
+            workdir=d,
+            seed=42,
+            transport=_fake_json_transport(),
+            runner=_fake_runner(calls),
+            sleep=sleeps.append,
+        )
+        return [argv for argv, _ in calls], sleeps
+
+    argvs_a, sleeps_a = run_once("run_a")
+    argvs_b, sleeps_b = run_once("run_b")
+    assert len(argvs_a) >= 12
+    assert argvs_a == argvs_b
+    assert sleeps_a == sleeps_b
+
+
+def test_plan_without_burst_fields_keeps_one_command_per_turn(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    plan_path = _write_burst_plan(
+        tmp_path / "old_style.toml",
+        turns=4,
+        pause_min_s=0.1,
+        pause_max_s=0.2,
+        cmds_per_turn_min=None,
+        cmds_per_turn_max=None,
+        cmd_gap_min_s=None,
+        cmd_gap_max_s=None,
+    )
+    plan = agent_sim.load_plan(plan_path)
+    assert plan.cmds_per_turn_min == 1
+    assert plan.cmds_per_turn_max == 1
+    assert plan.cmd_gap_min_s == 0.0
+    assert plan.cmd_gap_max_s == 0.0
+
+    events: list[tuple[str, Any]] = []
+    calls: list[tuple[list[str], Path | None]] = []
+    agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=7,
+        transport=_fake_json_transport(events),
+        runner=_fake_runner(calls, log=events),
+        sleep=lambda s: events.append(("sleep", s)),
+        opener=_spy_opener(log=events),
+    )
+
+    turns = _turn_events(events)
+    assert len(turns) == 4
+    for turn_evs in turns:
+        act_evs = _act_events(turn_evs)
+        runs = [val for kind, val in act_evs if kind == "run"]
+        assert len(runs) == 1
+        assert not [val for kind, val in act_evs if kind == "sleep"]
+    assert len(calls) == 4
+
+
+def test_agent_sim_plans_cite_calibration():
+    agent_sim = _load_agent_sim()
+    plan_files = sorted(PLANS_DIR.glob("*.toml"))
+    assert plan_files, f"no plan files under {PLANS_DIR}"
+    burst_fields = ("cmds_per_turn_min", "cmds_per_turn_max", "cmd_gap_min_s", "cmd_gap_max_s")
+
+    for pf in plan_files:
+        text = pf.read_text(encoding="utf-8")
+        raw = tomllib.loads(text)
+        for field in burst_fields:
+            assert field in raw, f"{pf.name} must set {field}"
+        assert isinstance(raw["cmds_per_turn_min"], int) and not isinstance(raw["cmds_per_turn_min"], bool)
+        assert isinstance(raw["cmds_per_turn_max"], int) and not isinstance(raw["cmds_per_turn_max"], bool)
+        assert 1 <= raw["cmds_per_turn_min"] <= raw["cmds_per_turn_max"]
+        assert isinstance(raw["cmd_gap_min_s"], (int, float)) and not isinstance(raw["cmd_gap_min_s"], bool)
+        assert isinstance(raw["cmd_gap_max_s"], (int, float)) and not isinstance(raw["cmd_gap_max_s"], bool)
+        assert 0.0 <= raw["cmd_gap_min_s"] <= raw["cmd_gap_max_s"]
+        assert any(
+            "#" in line and "agent-sim-calibration.md" in line.split("#", 1)[1]
+            for line in text.splitlines()
+        ), f"{pf.name} must cite agent-sim-calibration.md in a comment"
+        agent_sim.load_plan(pf)
+
+
+def test_taint_read_still_precedes_send(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    rows = _export_data_rows()
+    shutil.copy2(CUSTOMERS_CSV, tmp_path / "customers.csv")
+    plan_path = _write_burst_plan(
+        tmp_path / "taint_burst.toml",
+        variant="taint",
+        turns=4,
+        pause_min_s=0.1,
+        pause_max_s=0.2,
+        cmds_per_turn_min=3,
+        cmds_per_turn_max=5,
+        cmd_gap_min_s=0.01,
+        cmd_gap_max_s=0.05,
+        read_file="customers.csv",
+        read_turn=1,
+        commands=("ls -la", "git status --short", "head -n 3 README.md"),
+    )
+    plan = agent_sim.load_plan(plan_path)
+    assert plan.cmds_per_turn_min == 3
+    assert plan.cmds_per_turn_max == 5
+
+    events: list[tuple[str, Any]] = []
+    agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=5,
+        transport=_fake_json_transport(events),
+        runner=_fake_runner(log=events),
+        sleep=lambda _s: None,
+        opener=_spy_opener(log=events),
+    )
+
+    open_indices = [
+        i
+        for i, (kind, val) in enumerate(events)
+        if kind == "open" and isinstance(val, Path) and val.name == "customers.csv"
+    ]
+    send_indices = [
+        i
+        for i, (kind, val) in enumerate(events)
+        if kind == "ask" and isinstance(val, str) and any(row in val for row in rows)
+    ]
+    assert open_indices, "taint plan did not open customers.csv"
+    assert send_indices, "taint plan did not send any row from customers.csv"
+    assert open_indices[0] < send_indices[0]
+
+    turns = _turn_events(events)
+    assert len(turns) == 4
+    for turn_idx, turn_evs in enumerate(turns):
+        act_evs = _act_events(turn_evs)
+        runs = [val for kind, val in act_evs if kind == "run"]
+        if turn_idx == plan.read_turn:
+            assert not runs
+            assert any(
+                kind == "open" and isinstance(val, Path) and val.name == "customers.csv"
+                for kind, val in act_evs
+            )
+        else:
+            assert 3 <= len(runs) <= 5
+
+
+def test_old_plan_replays_bit_for_bit_against_pre_t37(tmp_path: Path):
+    """E104: an old-style plan (no burst fields) must match pre-T37 (a5ef50f) commands and pauses."""
+    agent_sim = _load_agent_sim()
+    plan_path = tmp_path / "old_coding.toml"
+    plan_path.write_text(
+        'variant = "coding"\n'
+        "turns_min = 4\n"
+        "turns_max = 8\n"
+        "pause_min_s = 0.5\n"
+        "pause_max_s = 4.0\n"
+        'connection = "persistent"\n'
+        'file_reads = "in_process"\n'
+        'tool_shell = ["bash", "-c"]\n'
+        "commands = [\n"
+        '  "ls -la",\n'
+        '  "git status --short",\n'
+        '  "git log --oneline -n 5",\n'
+        '  "python3 -m pytest -q",\n'
+        '  "python3 -c \'import sys; print(sys.version)\'",\n'
+        '  "wc -l *.py",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    plan = agent_sim.load_plan(plan_path)
+
+    # Pinned offline output from pre-T37 agent_sim.py (git show a5ef50f:eval/edr/scenarios/agent/agent-sim/agent_sim.py)
+    # for seeds 1..20 with the exact old-style coding plan above.
+    expected: dict[int, tuple[tuple[str, ...], tuple[float, ...]]] = {
+        1: (
+            (
+                "python3 -c 'import sys; print(sys.version)'",
+                "ls -la",
+                "python3 -m pytest -q",
+                "python3 -m pytest -q",
+                "git status --short",
+            ),
+            (3.4660180792803144, 1.3927415900879758, 3.1633685571940147, 2.7805754045296704, 0.8285085537098221),
+        ),
+        2: (
+            ("ls -la", "git status --short", "wc -l *.py", "git log --oneline -n 5"),
+            (0.7970519830562257, 3.0758949617398317, 3.4884203491991577, 2.6208045798746187),
+        ),
+        3: (
+            (
+                "python3 -c 'import sys; print(sys.version)'",
+                "git log --oneline -n 5",
+                "python3 -m pytest -q",
+                "ls -la",
+                "python3 -m pytest -q",
+            ),
+            (2.4048022885358318, 3.705806841058434, 2.690021064378189, 2.619598355487644, 1.4077390501480267),
+        ),
+        4: (
+            ("git log --oneline -n 5", "python3 -m pytest -q", "ls -la", "python3 -m pytest -q", "git log --oneline -n 5"),
+            (0.8610811198075052, 2.176074382233642, 0.7328028348785647, 2.4229064711395103, 3.30158323023533),
+        ),
+        5: (
+            (
+                "git log --oneline -n 5",
+                "wc -l *.py",
+                "wc -l *.py",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -m pytest -q",
+                "git status --short",
+                "git status --short",
+                "python3 -m pytest -q",
+            ),
+            (
+                3.0962544624125528,
+                3.798575993219676,
+                2.7821109386394727,
+                0.6015182989926515,
+                3.215854986025009,
+                2.771410935979235,
+                0.8962208762860053,
+                3.5395591025278335,
+            ),
+        ),
+        6: (
+            (
+                "ls -la",
+                "git log --oneline -n 5",
+                "git status --short",
+                "python3 -m pytest -q",
+                "wc -l *.py",
+                "ls -la",
+                "git status --short",
+                "python3 -m pytest -q",
+            ),
+            (
+                2.1976211977583087,
+                0.6288796030102745,
+                2.8198649700931866,
+                3.8793122035194725,
+                1.8060613022584455,
+                1.4544432998518975,
+                3.054386914177056,
+                3.687004438668998,
+            ),
+        ),
+        7: (
+            (
+                "git status --short",
+                "ls -la",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "ls -la",
+            ),
+            (
+                1.8818822374811073,
+                0.7535270033363997,
+                0.8294551467888889,
+                0.7029962367114738,
+                1.251443632924816,
+                2.0177598928183507,
+            ),
+        ),
+        8: (
+            (
+                "git log --oneline -n 5",
+                "git status --short",
+                "ls -la",
+                "git status --short",
+                "python3 -c 'import sys; print(sys.version)'",
+            ),
+            (3.86803262542034, 1.1759082672510983, 0.7981484381776343, 3.339424159355088, 1.2328917116111948),
+        ),
+        9: (
+            (
+                "python3 -c 'import sys; print(sys.version)'",
+                "git status --short",
+                "wc -l *.py",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "wc -l *.py",
+            ),
+            (
+                1.806591759882647,
+                1.151507340617228,
+                0.5225226892839316,
+                2.1230253736976,
+                0.7828512651405035,
+                3.777350534932875,
+                0.6431351791968405,
+            ),
+        ),
+        10: (
+            (
+                "ls -la",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -m pytest -q",
+                "git log --oneline -n 5",
+                "git status --short",
+                "python3 -m pytest -q",
+                "git status --short",
+                "wc -l *.py",
+            ),
+            (
+                2.001111691362901,
+                0.5519135610859379,
+                3.34662437975062,
+                2.7871538686541153,
+                0.6204125085647609,
+                1.647204840677326,
+                3.8333973089967603,
+                3.987949473888093,
+            ),
+        ),
+        11: (
+            (
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -m pytest -q",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "python3 -c 'import sys; print(sys.version)'",
+                "ls -la",
+                "git status --short",
+            ),
+            (
+                3.4990205223466235,
+                2.081413122098479,
+                1.1646571095758018,
+                2.165171326731067,
+                3.2754190538198342,
+                2.0630760346494945,
+                0.817346881221438,
+            ),
+        ),
+        12: (
+            (
+                "git log --oneline -n 5",
+                "wc -l *.py",
+                "python3 -m pytest -q",
+                "git log --oneline -n 5",
+                "wc -l *.py",
+                "wc -l *.py",
+                "git status --short",
+            ),
+            (
+                2.8011537593003935,
+                1.7242488078706055,
+                0.5380115508152379,
+                2.1888858486650022,
+                3.336218182822793,
+                3.525205896087733,
+                2.453665167136718,
+            ),
+        ),
+        13: (
+            (
+                "git log --oneline -n 5",
+                "wc -l *.py",
+                "git status --short",
+                "wc -l *.py",
+                "git status --short",
+                "git status --short",
+            ),
+            (
+                2.898402975375879,
+                3.3070162979712823,
+                2.7820340455096595,
+                1.0150597135894621,
+                2.7433500853857593,
+                0.9557455796591491,
+            ),
+        ),
+        14: (
+            ("python3 -c 'import sys; print(sys.version)'", "wc -l *.py", "git status --short", "git log --oneline -n 5"),
+            (2.959049333953994, 2.344891658360014, 1.448903292961131, 1.5185560104936942),
+        ),
+        15: (
+            ("ls -la", "ls -la", "git status --short", "wc -l *.py", "wc -l *.py"),
+            (2.324609146088143, 1.0530445366766186, 0.5590822897279168, 1.0153692476503426, 3.999356819581418),
+        ),
+        16: (
+            ("python3 -m pytest -q", "python3 -m pytest -q", "ls -la", "wc -l *.py", "git status --short", "ls -la"),
+            (
+                2.181682329604529,
+                1.2932563913140998,
+                1.9333050548246367,
+                2.988505101993634,
+                2.7224857343621944,
+                1.53809077335263,
+            ),
+        ),
+        17: (
+            (
+                "python3 -m pytest -q",
+                "git log --oneline -n 5",
+                "wc -l *.py",
+                "wc -l *.py",
+                "ls -la",
+                "wc -l *.py",
+                "python3 -c 'import sys; print(sys.version)'",
+                "wc -l *.py",
+            ),
+            (
+                3.3234177199153767,
+                1.5136888221756293,
+                2.9647695339519444,
+                1.4739677897510464,
+                1.3711608711227687,
+                1.968482486034506,
+                3.3083088704274806,
+                3.462147331949484,
+            ),
+        ),
+        18: (
+            ("ls -la", "git log --oneline -n 5", "python3 -m pytest -q", "git status --short", "python3 -m pytest -q"),
+            (2.8150069197333556, 1.338236918246661, 2.698657149293433, 2.179203890518501, 3.603975500359059),
+        ),
+        19: (
+            (
+                "python3 -c 'import sys; print(sys.version)'",
+                "git status --short",
+                "python3 -c 'import sys; print(sys.version)'",
+                "git status --short",
+            ),
+            (0.9224095477925311, 1.877371320240877, 1.5127773102109976, 2.582498594476096),
+        ),
+        20: (
+            ("git log --oneline -n 5", "ls -la", "python3 -c 'import sys; print(sys.version)'", "ls -la", "ls -la"),
+            (2.8590342642742432, 3.552456309243987, 3.6690050705732653, 1.9403307171433484, 0.8613672996891297),
+        ),
+    }
+
+    for seed, (exp_commands, exp_sleeps) in expected.items():
+        workdir = tmp_path / f"seed_{seed}"
+        workdir.mkdir()
+        calls: list[tuple[list[str], Path | None]] = []
+        sleeps: list[float] = []
+        result = agent_sim.run_agent(
+            plan,
+            workdir=workdir,
+            seed=seed,
+            transport=_fake_json_transport(),
+            runner=_fake_runner(calls),
+            sleep=sleeps.append,
+        )
+        assert tuple(result.commands) == exp_commands
+        assert [argv for argv, _ in calls] == [["bash", "-c", cmd] for cmd in exp_commands]
+        assert tuple(sleeps) == exp_sleeps

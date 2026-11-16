@@ -7,6 +7,11 @@ turns_min = 4
 turns_max = 8
 pause_min_s = 0.5
 pause_max_s = 4.0
+# Source: eval/edr/reports/agent-sim-calibration.md (T37, 5 agy recordings, E46).
+cmds_per_turn_min = 1
+cmds_per_turn_max = 4
+cmd_gap_min_s = 0.0015
+cmd_gap_max_s = 0.0061
 connection = "persistent"      # E47 (agy)
 file_reads = "via_tool"        # E49 (Claude Code probes): children (`cat`, `head`, `wc`) read the file
 tool_shell = ["bash", "-c"]    # E47

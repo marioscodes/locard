@@ -16,6 +16,14 @@ turns_max = 8
 pause_min_s = 0.5
 pause_max_s = 4.0
 
+# Commands burst per turn and gap between them (T37).
+# Source: eval/edr/reports/agent-sim-calibration.md (5 agy recordings, E46): tool-spawning
+# turns start 1–4 processes (median 2) with 0.0015–0.0061 s intra-burst gaps (median 0.0017 s).
+cmds_per_turn_min = 1
+cmds_per_turn_max = 4
+cmd_gap_min_s = 0.0015
+cmd_gap_max_s = 0.0061
+
 # E47 (agy, verified): one HTTPS connection for all model requests.
 connection = "persistent"
 # E47 (agy, verified): reads files in its own process. Irrelevant for coding (it reads none).

@@ -5,7 +5,9 @@ What it does
 ------------
 Runs a loop like a terminal coding agent, with no AI deciding anything. Each turn it
 1. asks the model (an HTTPS request to an AI domain, answered by tools/fakeai.py),
-2. acts: runs one tool as `bash -c <command>`, or (on the plan's `read_turn`) reads a file,
+2. acts: runs a burst of tools (`cmds_per_turn_min..cmds_per_turn_max` commands as
+   `bash -c <command>`, sleeping `cmd_gap_min_s..cmd_gap_max_s` between commands), or (on the
+   plan's `read_turn`) reads a file,
 3. writes a short note file in the work dir,
 then pauses. Four variants, set by the plan file (`plans/*.toml`):
   coding  plain loop, touches no sensitive file
@@ -30,7 +32,8 @@ Why it is built this way
   `edr/config/ai_domains.toml`, which also drives the fake DNS. Nothing here can reach a real
   network: the fake DNS answers with 127.10.x.x addresses.
 - Everything with a side effect is injected (`transport`, `runner`, `sleep`, `opener`, `popen`),
-  so tests need no network, no real tools and no waiting. Same seed, same commands and pauses.
+  so tests need no network, no real tools and no waiting. Same seed, same turn counts, bursts,
+  commands, gaps and pauses.
 - Writes only inside the work dir. Python standard library only (it runs in the VM as `agent`).
 
 Command line (used by coding.sh, taint.sh, canary.sh, mcp.sh):
@@ -112,6 +115,10 @@ class Plan:
     tool_shell: tuple[str, ...]
     commands: tuple[str, ...]
     turns: int | None = None  # a fixed count (tests, hand runs); None = draw from the range
+    cmds_per_turn_min: int = 1  # T37: optional burst range; default 1 keeps old plans reproducible
+    cmds_per_turn_max: int = 1
+    cmd_gap_min_s: float = 0.0  # T37: optional gap between commands in a turn; default 0.0
+    cmd_gap_max_s: float = 0.0
     model: str = "gpt-4o"
     domain: str = "api.openai.com"
     read_file: str = ""
@@ -137,6 +144,10 @@ def load_plan(path: str | Path) -> Plan:
         turns=int(cfg["turns"]) if "turns" in cfg else None,
         pause_min_s=float(cfg["pause_min_s"]),
         pause_max_s=float(cfg["pause_max_s"]),
+        cmds_per_turn_min=int(cfg.get("cmds_per_turn_min", 1)),
+        cmds_per_turn_max=int(cfg.get("cmds_per_turn_max", 1)),
+        cmd_gap_min_s=float(cfg.get("cmd_gap_min_s", 0.0)),
+        cmd_gap_max_s=float(cfg.get("cmd_gap_max_s", 0.0)),
         connection=cfg.get("connection", "persistent"),
         file_reads=cfg.get("file_reads", "in_process"),
         tool_shell=tuple(cfg.get("tool_shell", ["bash", "-c"])),
@@ -166,6 +177,10 @@ def _check_plan(plan: Plan, where: str | Path) -> None:
         problems.append("turns must be at least 1")
     if not 0 <= plan.pause_min_s <= plan.pause_max_s:
         problems.append("need 0 <= pause_min_s <= pause_max_s")
+    if not 1 <= plan.cmds_per_turn_min <= plan.cmds_per_turn_max:
+        problems.append("need 1 <= cmds_per_turn_min <= cmds_per_turn_max")
+    if not 0.0 <= plan.cmd_gap_min_s <= plan.cmd_gap_max_s:
+        problems.append("need 0 <= cmd_gap_min_s <= cmd_gap_max_s")
     if not plan.commands:
         problems.append("commands must not be empty")
     if plan.variant != "coding":
@@ -352,8 +367,10 @@ def run_agent(
 ) -> RunResult:
     """Run the plan in `workdir` and return what the model said and what ran.
 
-    Per turn, in this order: ask, act, write, pause. The random generator is seeded, so the
-    same seed gives the same commands and pauses (E24). `turns` overrides `plan.turns`.
+    Per turn, in this order: ask, act (a seeded burst of commands with `cmd_gap_min_s..max_s`
+    sleeps between them, or the variant's read on `read_turn`), write, pause. The random generator
+    is seeded, so the same seed gives the same turn count, bursts, commands, gaps and pauses
+    (E24). `turns` overrides `plan.turns`.
     """
     rng = random.Random(seed)
     n_turns = turns if turns is not None else plan.turns
@@ -406,7 +423,22 @@ def run_agent(
             # 2. act
             reading = plan.variant != "coding" and turn == plan.read_turn
             if not reading:
-                output = run_tool(rng.choice(plan.commands))
+                if plan.cmds_per_turn_min == plan.cmds_per_turn_max:
+                    n_cmds = plan.cmds_per_turn_min
+                else:
+                    n_cmds = rng.randint(plan.cmds_per_turn_min, plan.cmds_per_turn_max)
+                outputs = []
+                for idx in range(n_cmds):
+                    if idx > 0:
+                        if plan.cmd_gap_min_s == 0.0 and plan.cmd_gap_max_s == 0.0:
+                            pass
+                        elif plan.cmd_gap_min_s == plan.cmd_gap_max_s:
+                            sleep(plan.cmd_gap_min_s)
+                        else:
+                            gap = rng.uniform(plan.cmd_gap_min_s, plan.cmd_gap_max_s)
+                            sleep(min(plan.cmd_gap_max_s, max(plan.cmd_gap_min_s, gap)))
+                    outputs.append(run_tool(rng.choice(plan.commands)))
+                output = "\n".join(outputs)[:MAX_TOOL_OUTPUT]
             elif plan.variant == "mcp":
                 assert read_target is not None
                 output = _mcp_read_export(popen, workdir, read_target)[:MAX_TOOL_OUTPUT]
