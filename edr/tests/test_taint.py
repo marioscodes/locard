@@ -67,11 +67,11 @@ def _step(
     ev: AnyEvent,
     enroll: Enrollment | None = None,
 ) -> list[Flow]:
-    if isinstance(ev, Dns):
-        netmap.apply(ev)
     node = tree.apply(ev)
     if node is None:
         return []
+    if isinstance(ev, Dns):
+        netmap.apply(ev, node.key)
     if enroll is not None:
         enroll.observe(ev, node)
     return watch.observe(ev, node)
@@ -779,3 +779,17 @@ def test_merge_moves_dedupe_to_new_root():
     _step(tree, netmap, watch, dns_answer(64 * SEC, higher, "api.openai.com", "1.2.3.4"))
     second = _step(tree, netmap, watch, connect(t=65 * SEC, proc=higher, addr="1.2.3.4", port=443))
     assert second == []
+
+def test_taint_needs_own_lookup():
+    root = ProcKey(100, 1)
+    other = ProcKey(200, 2)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+
+    _step(tree, netmap, watch, exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    _step(tree, netmap, watch, exec_(t=11, proc=other, path="/usr/bin/getent", argv=["getent", "hosts", "api.openai.com"]))
+    _step(tree, netmap, watch, dns_answer(12, other, "api.openai.com", "1.2.3.4"))
+
+    assert _step(tree, netmap, watch, open_(t=13, proc=root, path="/home/dev/work/customers.csv")) == []
+    flows = _step(tree, netmap, watch, connect(t=14, proc=root, addr="1.2.3.4", port=443))
+
+    assert flows == []

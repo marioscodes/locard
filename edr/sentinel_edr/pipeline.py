@@ -117,7 +117,8 @@ class Pipeline:
             return []  # E6, E35: thread Fork creates no process node
 
         if isinstance(ev, Dns):
-            self._netmap.apply(ev)
+            # E89 (T33): attribute DNS answers to the receiving process (node.key).
+            self._netmap.apply(ev, node.key)
 
         if self._enroll.observe(ev, node) is not None:
             self._sync_enrolled_roots(node.key)

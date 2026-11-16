@@ -1,8 +1,8 @@
 """Remember which domain names an IP address belongs to, learned from DNS answers.
 
     nm = NetMap(protect=lambda name: name in ai_domains)
-    nm.apply(dns_event)                       # for every Dns event
-    nm.names_for(connect.addr, connect.ts_ns) # for every Connect -> frozenset of names
+    nm.apply(dns_event, asker)                              # for every Dns event
+    nm.names_for(connect.addr, connect.ts_ns, asker)        # for every Connect -> frozenset of names
 
 Why it exists: a `Connect` event carries only an IP. Enrollment (T9) and taint need to
 know "did this process connect to an AI domain?", so the sensor keeps the DNS answers it
@@ -19,8 +19,20 @@ Why it is built this way:
   record the client never asked about (e.g. a stray `api.openai.com` CNAME) is ignored.
   Several names may CNAME to one target (fan-in), so CNAMEs are sets, walked with a
   visited set: that also stops CNAME loops, with no hop limit.
-- One IP keeps every name seen for it, each with its own last-seen time, because CDN IPs
-  are shared. `names_for` returns all names still within the hold; the caller decides.
+- One IP keeps every (name, asking process) seen for it, each with its own last-seen time,
+  because CDN and Google anycast IPs are shared (E89, T33). `names_for` returns only names
+  that `asker` itself resolved within the hold; the caller decides.
+- The asker is the *process* (`ProcKey`, PID + start time), never the thread: glibc and Node
+  resolve in a worker thread of the same process. `asker=None` (unknown) is stored nowhere.
+  No `forget(key)` is needed because dead askers expire with the hold; memory is therefore
+  bounded by answers per hold (one entry per `(name, asker)` per IP, with no per-IP asker cap
+  — e.g. `curl` at 10/s for 15 min ≈ 9,000 askers on one IP), not by the 4096 IP cap alone.
+- Ordering dependency: per-process attribution needs time-sorted events (the live path wraps
+  the source in `reorder`, 100 ms hold; `replay` sorts). An answer written after its `Connect`
+  in raw per-CPU order is missed unless reordered, so events counted as `late` or `forced` in
+  `SourceStats` can lose the AI signal for that connect.
+- Known misses (E89): `nscd`/`sssd` (where the answer reaches the app over a Unix socket),
+  DoH, hard-coded IPs, and any connect to an IP resolved only by another process.
 - E33: the table has a size cap. When full, the *unprotected* IP refreshed longest ago is
   dropped. An IP is protected while one of its names that passes `protect(name)` (enrollment:
   "is an AI domain") is still within the hold. Plain oldest-first would let a process look
@@ -54,7 +66,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from .events import Dns
+from .events import Dns, ProcKey
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +80,8 @@ DEFAULT_MAX_ENTRIES = 4096
 
 @dataclass
 class _Entry:
-    names: dict[str, int] = field(default_factory=dict)  # name -> last seen ns
+    # E89 (T33): per-process attribution; expired (name, asker) pairs drop on store/demote.
+    names: dict[str, dict[ProcKey, int]] = field(default_factory=dict)  # name -> {asker: last seen ns}
     protected_until: int | None = None  # set while the entry sits in `_protected`
 
 
@@ -101,7 +114,7 @@ def _walk(start: Iterable[str], edges: dict[str, set[str]]) -> set[str]:
 
 
 class NetMap:
-    """IP -> {domain name: last seen ns}, learned from DNS responses."""
+    """IP -> {domain name: {asker: last seen ns}}, learned from DNS responses (E89)."""
 
     def __init__(
         self,
@@ -115,9 +128,9 @@ class NetMap:
         self._unprotected: OrderedDict[str, _Entry] = OrderedDict()  # oldest refresh first
         self._protected: OrderedDict[str, _Entry] = OrderedDict()  # earliest protected_until first
 
-    def apply(self, ev: Dns) -> None:
-        """Learn IP -> names from a DNS response. Questions are ignored."""
-        if not ev.is_response:
+    def apply(self, ev: Dns, asker: ProcKey | None) -> None:
+        """Learn IP -> names for ``asker`` from a DNS response. Questions and unknown askers ignored."""
+        if asker is None or not ev.is_response:
             return
         forward: dict[str, set[str]] = {}  # CNAME name -> its targets
         reverse: dict[str, set[str]] = {}  # CNAME target -> names pointing to it
@@ -140,21 +153,25 @@ class NetMap:
                 log.debug("netmap: skipping answer with bad address %r", ans.value)
                 continue
             # The record's name plus every asked/intermediate name that CNAMEs to it.
-            self._store(addr, _walk([name], reverse) & solicited, ev.ts_ns)
+            self._store(addr, _walk([name], reverse) & solicited, ev.ts_ns, asker)
 
-    def names_for(self, addr: str, now_ns: int) -> frozenset[str]:
-        """Names seen for this IP within `hold_ns` before `now_ns`. Empty if none."""
+    def names_for(self, addr: str, now_ns: int, asker: ProcKey) -> frozenset[str]:
+        """Names ``asker`` saw for this IP within `hold_ns` before `now_ns`. Empty if none."""
         key = _norm_addr(addr)
         if key is None:
             return frozenset()
         entry = self._protected.get(key) or self._unprotected.get(key)
         if entry is None:
             return frozenset()
-        return frozenset(n for n, seen in entry.names.items() if now_ns - seen <= self._hold_ns)
+        return frozenset(
+            n
+            for n, askers in entry.names.items()
+            if (seen := askers.get(asker)) is not None and now_ns - seen <= self._hold_ns
+        )
 
     # --- internals ---------------------------------------------------------------------
 
-    def _store(self, addr: str, names: set[str], now_ns: int) -> None:
+    def _store(self, addr: str, names: set[str], now_ns: int, asker: ProcKey) -> None:
         self._end_expired_protection(now_ns)
         entry = self._protected.get(addr) or self._unprotected.get(addr)
         if entry is None:
@@ -171,7 +188,7 @@ class NetMap:
             entry = _Entry()
         self._drop_expired_names(entry, now_ns)
         for n in names:
-            entry.names[n] = now_ns
+            entry.names.setdefault(n, {})[asker] = now_ns
 
         if any(self._protect(n) for n in names):
             # A protected name was just seen: protected until it expires.
@@ -201,5 +218,9 @@ class NetMap:
                 self._unprotected.move_to_end(addr)
 
     def _drop_expired_names(self, entry: _Entry, now_ns: int) -> None:
-        for n in [n for n, seen in entry.names.items() if now_ns - seen > self._hold_ns]:
-            del entry.names[n]
+        for n in list(entry.names):
+            askers = entry.names[n]
+            for asker in [a for a, seen in askers.items() if now_ns - seen > self._hold_ns]:
+                del askers[asker]
+            if not askers:
+                del entry.names[n]

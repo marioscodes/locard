@@ -523,3 +523,26 @@ def test_pipeline_forgets_pruned_roots_in_enrollment(monkeypatch: pytest.MonkeyP
     assert pipeline.tree.get(root) is None
     assert pipeline.stats.live_roots == 0
     assert root in forgotten
+
+
+def test_pipeline_passes_asker() -> None:
+    det = _FakeDetector()
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    proc_a = ProcKey(100, 1)
+    proc_b = ProcKey(200, 2)
+
+    pipeline.feed(exec_(t=10, proc=proc_a, path="/usr/bin/curl", argv=["curl", "https://api.openai.com"]))
+    pipeline.feed(dns_answer(11, proc_a, "api.openai.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=proc_a, addr="1.2.3.4", port=443))
+
+    pipeline.feed(exec_(t=20, proc=proc_b, path="/usr/bin/curl", argv=["curl", "https://example.com"]))
+    pipeline.feed(connect(t=21, proc=proc_b, addr="1.2.3.4", port=443))
+
+    assert [(key, obs_root) for _ev, key, obs_root in det.observed] == [
+        (proc_a, None),
+        (proc_a, None),
+        (proc_a, proc_a),
+        (proc_b, None),
+        (proc_b, None),
+    ]
+    assert pipeline.stats.enrolled_roots == 1

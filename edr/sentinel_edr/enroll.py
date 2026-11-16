@@ -291,7 +291,7 @@ class Enrollment:
         first label this process has not shown yet is used, so an old label never hides a new
         one (review of T9). Any further new labels are taken on the process's next connect.
         """
-        for kind, label in self._match(ev):
+        for kind, label in self._match(ev, node.key):
             if (node.key, kind, label) in self._seen:
                 continue
             self._seen.add((node.key, kind, label))
@@ -327,11 +327,15 @@ class Enrollment:
 
     # --- internals ---------------------------------------------------------------------
 
-    def _match(self, ev: AnyEvent) -> list[tuple[str, str]]:
+    def _match(self, ev: AnyEvent, key: ProcKey) -> list[tuple[str, str]]:
         """Every (kind, label) this event shows, in a fixed order; empty if none."""
         if isinstance(ev, Connect):
-            # One IP can carry several names (shared CDN IPs, T5), so collect every AI domain.
-            domains = {self._rules.ai_domain_for(n) for n in self._netmap.names_for(ev.addr, ev.ts_ns)}
+            # One IP can carry several names (shared CDN IPs, T5), so collect every AI domain
+            # resolved by this connecting process (E89, T33).
+            domains = {
+                self._rules.ai_domain_for(n)
+                for n in self._netmap.names_for(ev.addr, ev.ts_ns, key)
+            }
             domains.discard(None)  # names that are not AI domains
             return [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
         if isinstance(ev, FileOpen):

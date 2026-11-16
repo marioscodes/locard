@@ -106,7 +106,7 @@ def _replay_agent_loop(
         if node is None:
             continue
         if isinstance(ev, Dns):
-            netmap.apply(ev)
+            netmap.apply(ev, node.key)
         enroll.observe(ev, node)
         findings.extend(det.observe(ev, node, enroll.root_of(node.key)))
 

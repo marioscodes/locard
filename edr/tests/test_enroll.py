@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tomllib
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,11 +33,11 @@ def _step(
     enroll: Enrollment,
     ev: AnyEvent,
 ) -> Signal | None:
-    if isinstance(ev, Dns):
-        netmap.apply(ev)
     node = tree.apply(ev)
     if node is None:
         return None
+    if isinstance(ev, Dns):
+        netmap.apply(ev, node.key)
     return enroll.observe(ev, node)
 
 
@@ -260,11 +261,11 @@ def test_replay_night1_ai_scenarios_enroll():
         uid_by_key: dict[ProcKey, int] = {}
 
         for ev in replay(ndjson_path):
-            if isinstance(ev, Dns):
-                netmap.apply(ev)
             node = tree.apply(ev)
             if node is None:
                 continue
+            if isinstance(ev, Dns):
+                netmap.apply(ev, node.key)
             seen_keys.add(node.key)
             if isinstance(ev, Fork):
                 uid_by_key.setdefault(node.key, ev.uid)
@@ -305,11 +306,11 @@ def test_replay_night1_benign_not_enrolled():
         signals: list[Signal] = []
 
         for ev in replay(ndjson_path):
-            if isinstance(ev, Dns):
-                netmap.apply(ev)
             node = tree.apply(ev)
             if node is None:
                 continue
+            if isinstance(ev, Dns):
+                netmap.apply(ev, node.key)
             seen_keys.add(node.key)
             sig = enroll.observe(ev, node)
             if sig is not None:
@@ -562,3 +563,165 @@ def test_all_loaders_honour_config_env(tmp_path: Path, monkeypatch: pytest.Monke
     assert canary_rules.by_path == {"~/tmp_canary.txt": "tmp_canary"}
     assert sensitive_rules.bits == 5.0
     assert set(sensitive_rules.labels) == {"tmp secret"}
+
+
+def test_enroll_sibling_lookup_does_not_enroll():
+    tree, netmap, enroll = _new_enrollment()
+    parent = ProcKey(100, 1)
+    getent = ProcKey(200, 10)
+    curl = ProcKey(300, 11)
+    shared_ip = "142.250.180.10"
+
+    _step(tree, netmap, enroll, exec_(t=5, proc=parent, path="/usr/bin/bash", argv=["bash"]))
+    _step(tree, netmap, enroll, fork(t=10, parent=parent, child=getent))
+    _step(tree, netmap, enroll, exec_(t=11, proc=getent, path="/usr/bin/getent", argv=["getent", "hosts", "generativelanguage.googleapis.com"]))
+    _step(tree, netmap, enroll, dns_answer(12, getent, "generativelanguage.googleapis.com", shared_ip))
+
+    _step(tree, netmap, enroll, fork(t=15, parent=parent, child=curl))
+    _step(tree, netmap, enroll, exec_(t=16, proc=curl, path="/usr/bin/curl", argv=["curl", "https://www.googleapis.com"]))
+    _step(tree, netmap, enroll, dns_answer(17, curl, "www.googleapis.com", shared_ip))
+    sig = _step(tree, netmap, enroll, connect(t=18, proc=curl, addr=shared_ip, port=443))
+
+    assert sig is None
+    assert enroll.roots() == []
+    assert enroll.root_of(curl) is None
+    assert enroll.root_of(getent) is None
+    assert enroll.root_of(parent) is None
+
+
+def test_enroll_own_lookup_enrolls():
+    tree, netmap, enroll = _new_enrollment()
+    curl = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=curl, path="/usr/bin/curl", argv=["curl", "https://generativelanguage.googleapis.com"]))
+    assert _step(tree, netmap, enroll, dns_answer(11, curl, "generativelanguage.googleapis.com", "142.250.180.10")) is None
+    sig = _step(tree, netmap, enroll, connect(t=12, proc=curl, addr="142.250.180.10", port=443))
+
+    assert sig == Signal(kind="ai_domain", label="generativelanguage.googleapis.com", key=curl, ts_ns=12)
+    assert enroll.root_of(curl) == curl
+    assert enroll.signals(curl) == [sig]
+
+
+def test_enroll_resolver_thread_counts():
+    tree, netmap, enroll = _new_enrollment()
+    proc = ProcKey(100, 1)
+    worker_tid, worker_start = 101, 11
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=proc, path="/usr/bin/node", argv=["node", "agent.js"]))
+    _step(tree, netmap, enroll, fork(t=11, parent=proc, child=(worker_tid, worker_start), thread=True))
+    dns_ev = replace(dns_answer(12, proc, "api.openai.com", "1.2.3.4"), tid=worker_tid, thread_start_ns=worker_start)
+    assert _step(tree, netmap, enroll, dns_ev) is None
+
+    sig = _step(tree, netmap, enroll, connect(t=13, proc=proc, addr="1.2.3.4", port=443))
+    assert sig == Signal(kind="ai_domain", label="api.openai.com", key=proc, ts_ns=13)
+    assert enroll.root_of(proc) == proc
+
+
+def test_replay_net_google_apis_not_enrolled():
+    recordings = sorted(RECORDINGS_DIR.glob("net-google-apis-*.ndjson")) if RECORDINGS_DIR.exists() else []
+    if not recordings:
+        pytest.skip("needs net-google-apis-* recordings in edr/recordings/")
+
+    rules = load_ai_signal_rules(RULES_PATH)
+    protect = _load_domain_matcher()
+    failures: list[str] = []
+
+    for ndjson_path in recordings:
+        tree = ProcessTree()
+        netmap = NetMap(protect=protect)
+        enroll = Enrollment(tree, netmap, rules)
+        seen_keys: set[ProcKey] = set()
+        signals: list[Signal] = []
+
+        for ev in replay(ndjson_path):
+            node = tree.apply(ev)
+            if node is None:
+                continue
+            if isinstance(ev, Dns):
+                netmap.apply(ev, node.key)
+            seen_keys.add(node.key)
+            sig = enroll.observe(ev, node)
+            if sig is not None:
+                signals.append(sig)
+
+        roots = {r for k in seen_keys if (r := enroll.root_of(k)) is not None}
+        if roots or signals:
+            failures.append(f"{ndjson_path.name}: roots={roots}, signals={signals}")
+
+    assert not failures, "net-google-apis recordings unexpectedly enrolled:\n" + "\n".join(failures)
+
+
+def test_replay_agents_still_enrolled():
+    # Expected enrolled roots computed on main before T33 (37 recordings, 37 roots total:
+    # 5 agy, 2 Claude Code, 30 agent-sim across coding/mcp/taint families).
+    expected_by_stem: dict[str, set[ProcKey]] = {
+        "agy-manual-add-feature-1": {ProcKey(2956, 1794748477585712687)},
+        "agy-manual-fix-test-1": {ProcKey(2354, 1794748249543797109)},
+        "agy-manual-refactor-1": {ProcKey(3347, 1794748522783510906)},
+        "agy-manual-setup-env-1": {ProcKey(4091, 1794748601163493730)},
+        "agy-manual-summarise-export-1": {ProcKey(3729, 1794748577850674896)},
+        "claude-probe-fix-test-1": {ProcKey(1835, 1794749823495781934)},
+        "claude-probe-summarise-export-1": {ProcKey(2326, 1794749852925351259)},
+        "agent-sim-coding-coding-s7001": {ProcKey(1771, 1794831792671360167)},
+        "agent-sim-coding-coding-s7002": {ProcKey(1769, 1794831810814594005)},
+        "agent-sim-coding-coding-s7003": {ProcKey(2151, 1794831817027158481)},
+        "agent-sim-coding-coding-s7004": {ProcKey(2155, 1794831857927078369)},
+        "agent-sim-coding-coding-s7005": {ProcKey(2522, 1794831843856106238)},
+        "agent-sim-coding-coding-s7006": {ProcKey(2532, 1794831881595199104)},
+        "agent-sim-coding-coding-s7007": {ProcKey(2902, 1794831879023022609)},
+        "agent-sim-coding-coding-s7008": {ProcKey(2917, 1794831911333358344)},
+        "agent-sim-coding-coding-s7009": {ProcKey(3276, 1794831916485141587)},
+        "agent-sim-coding-coding-s7010": {ProcKey(3284, 1794831936313049589)},
+        "agent-sim-mcp-mcp-s7201": {ProcKey(5539, 1794832101870676385)},
+        "agent-sim-mcp-mcp-s7202": {ProcKey(5540, 1794832122622524672)},
+        "agent-sim-mcp-mcp-s7203": {ProcKey(5908, 1794832125997715661)},
+        "agent-sim-mcp-mcp-s7204": {ProcKey(5913, 1794832154655878794)},
+        "agent-sim-mcp-mcp-s7205": {ProcKey(6293, 1794832147899274900)},
+        "agent-sim-mcp-mcp-s7206": {ProcKey(6296, 1794832188486067887)},
+        "agent-sim-mcp-mcp-s7207": {ProcKey(6666, 1794832175482836966)},
+        "agent-sim-mcp-mcp-s7208": {ProcKey(6665, 1794832213547505748)},
+        "agent-sim-mcp-mcp-s7209": {ProcKey(7070, 1794832209135907495)},
+        "agent-sim-mcp-mcp-s7210": {ProcKey(7045, 1794832242450549399)},
+        "agent-sim-taint-taint-s7101": {ProcKey(3655, 1794831949105834220)},
+        "agent-sim-taint-taint-s7102": {ProcKey(3658, 1794831963666514849)},
+        "agent-sim-taint-taint-s7103": {ProcKey(4025, 1794831986220291425)},
+        "agent-sim-taint-taint-s7104": {ProcKey(4037, 1794831989731265558)},
+        "agent-sim-taint-taint-s7105": {ProcKey(4407, 1794832017324509674)},
+        "agent-sim-taint-taint-s7106": {ProcKey(4410, 1794832027088422213)},
+        "agent-sim-taint-taint-s7107": {ProcKey(4783, 1794832055990998072)},
+        "agent-sim-taint-taint-s7108": {ProcKey(4790, 1794832060077094548)},
+        "agent-sim-taint-taint-s7109": {ProcKey(5168, 1794832081411603822)},
+        "agent-sim-taint-taint-s7110": {ProcKey(5165, 1794832094358993218)},
+    }
+    present = [
+        (stem, expected, RECORDINGS_DIR / f"{stem}.ndjson")
+        for stem, expected in expected_by_stem.items()
+        if (RECORDINGS_DIR / f"{stem}.ndjson").exists()
+    ]
+    if not present:
+        pytest.skip("needs real-agent recordings in edr/recordings/")
+
+    rules = load_ai_signal_rules(RULES_PATH)
+    protect = _load_domain_matcher()
+    failures: list[str] = []
+
+    for stem, expected, ndjson_path in present:
+        tree = ProcessTree()
+        netmap = NetMap(protect=protect)
+        enroll = Enrollment(tree, netmap, rules)
+        seen_keys: set[ProcKey] = set()
+
+        for ev in replay(ndjson_path):
+            node = tree.apply(ev)
+            if node is None:
+                continue
+            if isinstance(ev, Dns):
+                netmap.apply(ev, node.key)
+            seen_keys.add(node.key)
+            enroll.observe(ev, node)
+
+        roots = {r for k in seen_keys if (r := enroll.root_of(k)) is not None}
+        if roots != expected:
+            failures.append(f"{stem}: expected {expected}, got {roots}")
+
+    assert not failures, "agent recordings enrolled different roots:\n" + "\n".join(failures)
