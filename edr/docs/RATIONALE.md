@@ -143,3 +143,29 @@ Only decisions with a non-obvious trade-off get an entry. Code points here with 
 
 **Problem.** The contract caps `evidence.detail` at 120 characters; `"canary " + label + " opened by " + identity` can exceed it, and the event builder then refuses the event.
 **Decision.** Labels at most 40 characters, and the detail builder shortens the identity: 7 + 40 + 11 + 64 = 122, so both guards are needed.
+
+## E73, E75, E78, E91: the math of the agent-loop detector
+
+How sure we are is in brackets: **[standard]** = textbook result, **[convention]** = the project's math conventions, **[judgement]** = our choice, to be tuned or defended as such.
+
+**Signal (E75).** A coding agent works in a loop: ask the model, run commands, ask again. The model calls share one HTTPS connection, so the sensor can't count them; it counts what the loop leaves behind: **new processes (not threads) inside the enrolled tree, per 5 s window**. Measured: all 99 enrolled trees of AI-without-agent runs start 0 processes; the 7 real-agent trees start 3–68. Windows run on event time and close when an event or a `tick` passes their end, so a burst right before a pause is still counted, and an empty window counts as 0. 5 s is [judgement]: Fable's simulation alarms 4 of 5 agy runs and both Claude probes at 5 s and misses Claude at 10 s.
+
+**Robust score.** `z = clip((x − median) / max(1.4826·MAD, σ_min), −c, c)` [convention].
+- Median and MAD instead of mean and standard deviation: one huge benign burst (a `make -j`) moves the mean a lot and the median barely [standard].
+- `1.4826·MAD` estimates σ for normal data, so z reads like an ordinary z-score [standard].
+- `σ_min = 1` (E78): non-agent trees almost always start 0 processes, so MAD = 0 and the score would divide by zero. One process is the natural unit of a count [judgement].
+- `c = 4`: one enormous window can't decide an alarm alone [convention].
+- Median and MAD are **fitted on non-agent trees of the fit split** (E25, E42), never on the tree being scored, or an agent would become its own normal. Today both are 0, so in practice `z = min(x, 4)`.
+
+**CUSUM.** `S = max(0, S + z − k)`, alarm when `S > h` [standard].
+- `k = δ/2` with `δ = 2`: we want to detect a shift of 2 processes per window, and k is the halfway point between "no change" and "shift of δ" [standard choice of k; δ judgement]. Each window gives one process for free.
+- What that means: `x = 1` per window adds `1 − 1 = 0`, so **an occasional `git` never builds up**. `x = 2` adds 1 per window and alarms after 5 windows (25 s); `x = 3` adds 2 and alarms in the 3rd (15 s); `x ≥ 4` adds 3 (z is capped at 4) and alarms in the 2nd (10 s). A quiet window lowers S by 1, and S never goes below 0, so old activity fades instead of waiting forever.
+- `h = 4` for now [judgement]. T26 sets it by replaying the benign and hard-negative recordings to a target false-alarm rate [convention], not from textbook tables: our counts are not Gaussian. Why h is the knob: the mean time between false alarms grows **exponentially** in h, the detection delay only **linearly** [standard, Lorden/Siegmund asymptotics].
+
+**Bits.** On alarm the finding carries `bits = δ·S / ln 2`. For a unit-variance Gaussian, the log-likelihood ratio of one sample for "shift δ" vs "no shift" is `δ(z − δ/2) = δ(z − k)`, exactly δ times the CUSUM step. So `δ·S` is the evidence accumulated since S last left 0, in nats, and dividing by ln 2 converts to bits [standard for Gaussian; **approximate** for clipped counts, said so on the slide]. Range: the smallest alarm has S just above 4 (**≈ 11.5 bits**), the largest S ≤ 4 + 3 = 7 (≈ 20 bits). Fusion (T24) sets its threshold knowing one agent-loop alarm brings that much.
+
+**After an alarm (E91).** S resets to 0 (re-arm): a long agent session gives a finding every time the evidence builds up again, not one per window.
+- The detail `"<n> commands in <t> s"` counts the **whole excursion**: the processes and seconds since S last left 0. That is the stretch that produced the bits. Counting only the last window would print "3 commands in 5 s" next to 17 bits for a slow, steady agent.
+- The finding's subject is the **tree root**: the alarm is about the agent, not about whichever command came last, and the root outlives short-lived children (a pruned subject drops the payload, E84).
+
+**What a judge may push on.** Counts are Poisson-like, not Gaussian, so the bits are an approximation and `h` comes from replays, not theory. An agent that runs one command per window is not detected by this detector alone (by design: that is also what a human with a shell looks like); taint and canaries still apply.
