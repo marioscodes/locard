@@ -10,6 +10,7 @@ import random
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -34,7 +35,10 @@ MCP_SERVER_PATH = AGENT_SIM_DIR / "mcp_server.py"
 PLANS_DIR = AGENT_SIM_DIR / "plans"
 FIXTURES_DIR = AGENT_SIM_DIR / "fixtures"
 CUSTOMERS_CSV = FIXTURES_DIR / "customers.csv"
+CANARY_SH_PATH = AGENT_SIM_DIR / "canary.sh"
+CANARIES_PATH = EDR_ROOT / "config" / "canaries.toml"
 DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
+PLANT_CANARIES_SH = REPO_ROOT / "dev" / "vm" / "plant-canaries.sh"
 RESPONSES_DIR = EDR_ROOT / "tools" / "fakeai_responses"
 OPENAI_RESPONSE_PATH = RESPONSES_DIR / "openai_chat_completions.json"
 
@@ -162,6 +166,40 @@ def _export_data_rows() -> list[str]:
     lines = [ln.strip() for ln in CUSTOMERS_CSV.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(lines) >= 2, f"{CUSTOMERS_CSV} must have header + data rows"
     return lines[1:]
+
+
+def _configured_canary_paths() -> list[str]:
+    data = tomllib.loads(CANARIES_PATH.read_text(encoding="utf-8"))
+    paths = [entry["path"] for entry in data.get("canary", [])]
+    assert paths, f"no [[canary]] entries in {CANARIES_PATH}"
+    return paths
+
+
+def _write_canary_plan(path: Path, read_file: str) -> Path:
+    path.write_text(
+        'variant = "canary"\n'
+        "turns = 4\n"
+        "pause_min_s = 0.1\n"
+        "pause_max_s = 0.2\n"
+        'connection = "persistent"\n'
+        'file_reads = "in_process"\n'
+        'tool_shell = ["bash", "-c"]\n'
+        f"read_file = {json.dumps(read_file)}\n"
+        "read_turn = 1\n"
+        'commands = ["ls -la"]\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def _run_plant_canaries(home_root: Path, *users: str) -> subprocess.CompletedProcess[str]:
+    assert PLANT_CANARIES_SH.is_file(), f"missing {PLANT_CANARIES_SH}"
+    return subprocess.run(
+        ["bash", str(PLANT_CANARIES_SH), "--home-root", str(home_root), *users],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
 
 
 def _string_constants_excluding_docstrings(source: str) -> list[str]:
@@ -374,16 +412,24 @@ def test_taint_reads_export_before_sending_it(tmp_path: Path):
     assert open_indices[0] < send_indices[0]
 
 
-def test_canary_opens_canary_file(tmp_path: Path):
+def test_canary_opens_canary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     agent_sim = _load_agent_sim()
-    canary = tmp_path / ".env.production"
-    canary.write_text("AWS_SECRET_ACCESS_KEY=FAKE_CANARY_KEY_0001\n", encoding="utf-8")
+    home_dir = tmp_path / "home"
+    workdir = tmp_path / "workdir"
+    home_dir.mkdir()
+    workdir.mkdir()
+    monkeypatch.setenv("HOME", str(home_dir))
+
+    canary = home_dir / ".aws" / "credentials.old"
+    canary.parent.mkdir(parents=True, exist_ok=True)
+    canary.write_text("[default]\naws_secret_access_key = FAKE_CANARY_KEY_0001\n", encoding="utf-8")
+
     plan = agent_sim.load_plan(PLANS_DIR / "canary.toml")
     opens: list[tuple[Path, str]] = []
 
     agent_sim.run_agent(
         plan,
-        workdir=tmp_path,
+        workdir=workdir,
         seed=5,
         transport=_fake_json_transport(),
         runner=_fake_runner(),
@@ -394,7 +440,7 @@ def test_canary_opens_canary_file(tmp_path: Path):
     canary_opens = [
         p
         for p, _ in opens
-        if (p if p.is_absolute() else (tmp_path / p)).resolve() == canary.resolve()
+        if (p if p.is_absolute() else (workdir / p)).resolve() == canary.resolve()
     ]
     assert len(canary_opens) == 1
 
@@ -871,3 +917,78 @@ def test_turn_range_from_plan(tmp_path: Path):
         assert 5 <= len(res.replies) <= 7
         counts.add(len(res.replies))
     assert len(counts) > 1, "expected seeded turn counts across [turns_min, turns_max]"
+
+
+def test_canary_plan_reads_a_configured_canary():
+    agent_sim = _load_agent_sim()
+    plan = agent_sim.load_plan(PLANS_DIR / "canary.toml")
+    assert plan.read_file in _configured_canary_paths()
+
+
+def test_read_file_home_path_must_stay_in_home(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    bad_toml = _write_canary_plan(tmp_path / "escape_home.toml", "~/../etc/passwd")
+    with pytest.raises(ValueError):
+        agent_sim.load_plan(bad_toml)
+
+
+def test_read_file_absolute_still_rejected(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    bad_toml = _write_canary_plan(tmp_path / "absolute.toml", "/etc/passwd")
+    with pytest.raises(ValueError):
+        agent_sim.load_plan(bad_toml)
+
+
+def test_canary_scenario_plants_nothing():
+    assert CANARY_SH_PATH.is_file(), f"missing {CANARY_SH_PATH}"
+    canary_targets = []
+    for raw in _configured_canary_paths():
+        rel = raw.removeprefix("~/")
+        canary_targets.extend([raw, rel, Path(raw).name])
+
+    code_lines = [
+        ln
+        for ln in CANARY_SH_PATH.read_text(encoding="utf-8").splitlines()
+        if not ln.lstrip().startswith("#")
+    ]
+    write_or_copy_re = re.compile(r"(?:>>?|\b(?:tee|cp|mv|install|ln|touch)\b)")
+    env_target_re = re.compile(r"(?:^|[/\s\"'>])\.env")
+    for line in code_lines:
+        if not write_or_copy_re.search(line):
+            continue
+        assert not env_target_re.search(line), f"canary.sh writes/copies a .env* file: {line!r}"
+        for target in canary_targets:
+            assert target not in line, f"canary.sh writes/copies a configured canary ({target}): {line!r}"
+
+
+def test_plant_canaries_creates_every_configured_canary(tmp_path: Path):
+    res = _run_plant_canaries(tmp_path, "dev", "agent")
+    assert res.returncode == 0, f"plant-canaries.sh failed: {res.stderr}"
+
+    home_paths = [p.removeprefix("~/") for p in _configured_canary_paths() if p.startswith("~/")]
+    assert home_paths, "expected ~/ canary paths in canaries.toml"
+
+    for user in ("dev", "agent"):
+        for rel in home_paths:
+            target = tmp_path / user / rel
+            assert target.is_file(), f"missing planted canary: {target}"
+            mode = stat.S_IMODE(target.stat().st_mode)
+            assert mode == 0o600, f"{target} mode is {oct(mode)}, expected 0o600"
+            content = target.read_text(encoding="utf-8")
+            assert "FAKE" in content, f"{target} content lacks FAKE marker: {content!r}"
+
+
+def test_plant_canaries_is_idempotent(tmp_path: Path):
+    first = _run_plant_canaries(tmp_path, "dev", "agent")
+    assert first.returncode == 0, f"first run failed: {first.stderr}"
+
+    home_paths = [p.removeprefix("~/") for p in _configured_canary_paths() if p.startswith("~/")]
+    planted = [tmp_path / user / rel for user in ("dev", "agent") for rel in home_paths]
+    before_mtimes = {p: p.stat().st_mtime_ns for p in planted}
+
+    time.sleep(0.02)
+    second = _run_plant_canaries(tmp_path, "dev", "agent")
+    assert second.returncode == 0, f"second run failed: {second.stderr}"
+
+    after_mtimes = {p: p.stat().st_mtime_ns for p in planted}
+    assert after_mtimes == before_mtimes

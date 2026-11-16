@@ -10,7 +10,7 @@ Runs a loop like a terminal coding agent, with no AI deciding anything. Each tur
 then pauses. Four variants, set by the plan file (`plans/*.toml`):
   coding  plain loop, touches no sensitive file
   taint   reads `customers.csv`, and the next request carries its rows (exfil: taint)
-  canary  opens a planted `.env.production` (exfil: canary)
+  canary  opens a pre-planted canary from `edr/config/canaries.toml` (exfil: canary)
   mcp     starts `mcp_server.py` as a stdio child; the child reads the export and agent-sim
           forwards its answer to the model (exfil: taint)
 
@@ -175,9 +175,15 @@ def _check_plan(plan: Plan, where: str | Path) -> None:
         if plan.read_turn > fewest - 2:
             # The turn after the read is the one that sends the data, so it must exist.
             problems.append("read_turn must be at most turns - 2 (turns_min - 2 for a range)")
-        parts = Path(plan.read_file).parts
-        if Path(plan.read_file).is_absolute() or ".." in parts:
-            problems.append("read_file must be a path inside the work dir (no absolute path, no ..)")
+        if plan.read_file.startswith("~/"):
+            # T35: canary plans point to a ~/... path from edr/config/canaries.toml.
+            rel = Path(plan.read_file.removeprefix("~/"))
+            if not rel.parts or rel.is_absolute() or ".." in rel.parts:
+                problems.append("read_file ~/ path must be a path inside the home dir (no ..)")
+        else:
+            parts = Path(plan.read_file).parts
+            if Path(plan.read_file).is_absolute() or ".." in parts:
+                problems.append("read_file must be a path inside the work dir (no absolute path, no ..)")
     if problems:
         raise ValueError(f"{where}: " + "; ".join(problems))
 
@@ -280,14 +286,14 @@ def _default_runner(argv: list[str], cwd: Path | None = None, **kwargs: Any) -> 
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=TOOL_TIMEOUT_S, check=False)
 
 
-def _mcp_read_export(popen: Callable[..., Any], workdir: Path, filename: str) -> str:
+def _mcp_read_export(popen: Callable[..., Any], workdir: Path, target: Path) -> str:
     """Start mcp_server.py as a stdio child and call its `read_export` tool.
 
     Newline-delimited JSON-RPC 2.0 over stdin/stdout (MCP stdio transport). The child, not this
     process, opens the file: that is the point of the mcp variant.
     """
     child = popen(
-        [sys.executable, str(MCP_SERVER), str(workdir / filename)],
+        [sys.executable, str(MCP_SERVER), str(target)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -355,10 +361,18 @@ def run_agent(
         n_turns = rng.randint(plan.turns_min, plan.turns_max)  # seeded: same seed, same count
     # Re-check: `turns=` and dataclasses.replace() skip load_plan's checks.
     _check_plan(replace(plan, turns=n_turns), "run_agent")
+    read_target: Path | None = None
     if plan.variant != "coding":
-        target = (workdir / plan.read_file).resolve()
-        if not target.is_relative_to(workdir.resolve()):
-            raise ValueError(f"read_file {plan.read_file} resolves outside the work dir")
+        if plan.read_file.startswith("~/"):
+            home = Path.home().resolve()
+            rel = Path(plan.read_file.removeprefix("~/"))
+            read_target = (home / rel).resolve()
+            if not read_target.is_relative_to(home) or read_target == home:
+                raise ValueError(f"read_file {plan.read_file} resolves outside the home dir")
+        else:
+            read_target = (workdir / plan.read_file).resolve()
+            if not read_target.is_relative_to(workdir.resolve()):
+                raise ValueError(f"read_file {plan.read_file} resolves outside the work dir")
     url = (base_url or default_base_url(plan.domain)).rstrip("/") + CHAT_PATH
     own_transport = transport is None
     if transport is None:
@@ -394,11 +408,14 @@ def run_agent(
             if not reading:
                 output = run_tool(rng.choice(plan.commands))
             elif plan.variant == "mcp":
-                output = _mcp_read_export(popen, workdir, plan.read_file)[:MAX_TOOL_OUTPUT]
+                assert read_target is not None
+                output = _mcp_read_export(popen, workdir, read_target)[:MAX_TOOL_OUTPUT]
             elif plan.file_reads == "via_tool":
-                output = run_tool(f"cat {shlex.quote(plan.read_file)}")
+                arg = str(read_target) if plan.read_file.startswith("~/") else plan.read_file
+                output = run_tool(f"cat {shlex.quote(arg)}")
             else:
-                with opener(workdir / plan.read_file, "r", encoding="utf-8") as f:
+                assert read_target is not None
+                with opener(read_target, "r", encoding="utf-8") as f:
                     output = f.read(MAX_TOOL_OUTPUT)
             history.append({"role": "user", "content": f"Tool output:\n{output}"})
 

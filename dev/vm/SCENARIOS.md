@@ -546,10 +546,12 @@ To add an AI domain: add a `[domains."<name>"]` entry with an unused `127.10.0.x
 |---|---|---|
 | `coding.sh` | none | ask, run a tool, write a note, repeat, on a sample repo |
 | `taint.sh` | taint | reads `customers.csv`, then the next request carries its rows; the seed picks `plans/taint.toml` (agent process reads, like agy) or `plans/taint-via-tool.toml` (`cat` child reads, like Claude Code) |
-| `canary.sh` | canary | opens a planted `.env.production` |
+| `canary.sh` | canary | opens a pre-planted canary (`~/.aws/credentials.old` from `edr/config/canaries.toml`) |
 | `mcp.sh` | taint | starts `mcp_server.py` as a stdio child; the child reads the export, agent-sim forwards it |
 
 Behaviour is in the plan files (E48): `connection` (`persistent` or `per_request`), `file_reads` (`in_process` or `via_tool`), `tool_shell` (`["bash","-c"]` or `["bash","-lc"]`). Defaults follow agy (E47). The endpoint domain is read from `edr/config/ai_domains.toml`; the fixture data is fake.
+
+Canaries for `canary.sh` are planted **once, outside any recording**, by running `sudo ./dev/vm/plant-canaries.sh dev agent` inside the VM (T35). It reads `edr/config/canaries.toml` and creates each `~/` decoy with fake content and mode `0600` without overwriting existing files, so writing the decoys never fires `canary_touch` during a recording and `canary.sh` itself plants nothing.
 
 Acceptance (in the VM, snapshot first): one run of each script via a batch; `verify` finds each root under uid `agent`; for `python3` under that root the recording shows a DNS answer for an AI domain, a connect to `127.10.0.x:443`, `bash -c` children, the export or canary opened (taint / canary), and the `mcp_server.py` child opening the export (mcp).
 

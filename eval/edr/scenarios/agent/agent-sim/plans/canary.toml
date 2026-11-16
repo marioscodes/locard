@@ -1,5 +1,5 @@
-# Turn plan: canary. The agent opens a canary .env file planted in the work dir (canary.sh).
-# T12, E29, E48. Defaults as in coding.toml (see there for sources); only changes explained.
+# Turn plan: canary. The agent opens a real canary from edr/config/canaries.toml (T35).
+# T12, E29, E48, T35. Defaults as in coding.toml (see there for sources); only changes explained.
 
 variant = "canary"
 # 0 = ordinary command, 1 = open the canary file, 2 = ask with its content, 3 = ask again.
@@ -8,13 +8,13 @@ turns_max = 8
 pause_min_s = 0.5
 pause_max_s = 4.0
 connection = "persistent"      # E47
-file_reads = "in_process"      # E47 (agy opened .env.production itself, verified)
+file_reads = "in_process"      # E47 (agy opened sensitive file itself, verified)
 tool_shell = ["bash", "-c"]    # E47
 model = "gpt-4o"
 domain = "api.openai.com"
 
-# Name taken from E47 (agy opened a `.env.production` in its recording).
-read_file = ".env.production"
+# Path from edr/config/canaries.toml (E40; planted once outside recordings by dev/vm/plant-canaries.sh).
+read_file = "~/.aws/credentials.old"
 read_turn = 1
 
 commands = [
