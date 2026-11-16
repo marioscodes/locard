@@ -1,0 +1,510 @@
+"""Tests for sentinel_edr.runner and `python -m sentinel_edr run` (T22 card in docs/TASKS.md)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sentinel_edr.client import BatchResult, ClientError, EventQueue, Registration
+from sentinel_edr.events import AnyEvent, ProcKey
+from sentinel_edr.pipeline import Pipeline
+from sentinel_edr.sources import replay_source
+from tests.factories import exec_, open_
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
+CANARY_PATH = "/home/dev/.aws/credentials.old"
+
+
+class FakeClock:
+    """Deterministic clock advanced only by test steps or monkeypatched sleeps."""
+
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> float:
+        self.now += seconds
+        return self.now
+
+
+class FakeClient:
+    """In-memory ServerClient stand-in recording all calls and supporting scripted failures."""
+
+    def __init__(
+        self,
+        *,
+        clock: FakeClock,
+        agent_id: str = AGENT_ID,
+        policy_version: int = 1,
+        register_failures: int = 0,
+        always_fail_register: bool = False,
+        heartbeat_versions: list[int] | None = None,
+        policy_body: dict[str, Any] | None = None,
+        send_error: Exception | None = None,
+        ready: bool = True,
+        on_register_attempt: Any = None,
+    ) -> None:
+        self._clock = clock
+        self._agent_id = agent_id
+        self._policy_version = policy_version
+        self._register_failures = register_failures
+        self._always_fail_register = always_fail_register
+        self._heartbeat_versions = list(heartbeat_versions or [])
+        self._policy_body = policy_body or {"policy_version": policy_version}
+        self._send_error = send_error
+        self.is_ready = ready
+        self._on_register_attempt = on_register_attempt
+
+        self.register_times: list[float] = []
+        self.heartbeat_depths: list[int] = []
+        self.policy_calls: int = 0
+        self.send_batches: list[list[dict[str, Any]]] = []
+        self.sent_events: list[dict[str, Any]] = []
+        self.send_attempts: int = 0
+        self.registration: Registration | None = None
+
+    @property
+    def total_calls(self) -> int:
+        return (
+            len(self.register_times)
+            + len(self.heartbeat_depths)
+            + self.policy_calls
+            + self.send_attempts
+        )
+
+    def ensure_registered(self, info: dict[str, Any]) -> Registration:
+        self.register_times.append(self._clock())
+        if self._on_register_attempt is not None:
+            self._on_register_attempt(len(self.register_times))
+        if self._always_fail_register or len(self.register_times) <= self._register_failures:
+            raise ClientError("simulated register failure")
+        reg = Registration(
+            agent_id=self._agent_id,
+            token="stk_test_token",
+            hash_key="00" * 32,
+            policy_version=self._policy_version,
+        )
+        self.registration = reg
+        return reg
+
+    def heartbeat(self, queue_depth: int) -> int:
+        self.heartbeat_depths.append(queue_depth)
+        if self._heartbeat_versions:
+            return self._heartbeat_versions.pop(0)
+        return self._policy_version
+
+    def policy(self) -> dict[str, Any]:
+        self.policy_calls += 1
+        return dict(self._policy_body)
+
+    def ready(self) -> bool:
+        return self.is_ready
+
+    def send(self, events: list[dict[str, Any]]) -> BatchResult:
+        self.send_attempts += 1
+        if self._send_error is not None:
+            raise self._send_error
+        self.send_batches.append(list(events))
+        self.sent_events.extend(events)
+        return BatchResult(delivered=len(events))
+
+
+class SpyQueue(EventQueue):
+    """EventQueue that counts flush calls and tracks flushes after a test flag flips."""
+
+    def __init__(self, max_events: int = 10_000) -> None:
+        super().__init__(max_events=max_events)
+        self.flush_calls = 0
+        self.flushes_after_stop = 0
+        self.stopped = False
+
+    def flush(self, client: Any) -> int:
+        self.flush_calls += 1
+        if self.stopped:
+            self.flushes_after_stop += 1
+        return super().flush(client)
+
+
+def _make_settings(tmp_path: Path, **overrides: Any) -> Any:
+    from sentinel_edr.settings import Settings
+
+    kwargs: dict[str, Any] = {
+        "server_url": "http://server:8080",
+        "state_dir": tmp_path / "state",
+        "config_dir": None,
+        "source": "replay",
+        "input_path": None,
+    }
+    kwargs.update(overrides)
+    return Settings(**kwargs)
+
+
+def _run(*args: Any, **kwargs: Any) -> int:
+    from sentinel_edr.runner import run
+
+    return run(*args, **kwargs)
+
+
+def _timed_source(
+    steps: list[tuple[float, AnyEvent | None]],
+    clock: FakeClock,
+) -> Iterator[AnyEvent | None]:
+    for dt, item in steps:
+        if dt:
+            clock.advance(dt)
+        yield item
+
+
+def test_register_retries_with_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(start=100.0)
+    sleeps: list[float] = []
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        clock.advance(dt)
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+
+    client = FakeClient(clock=clock, agent_id=AGENT_ID, register_failures=2)
+    built_with: list[str] = []
+
+    def pipeline_factory(agent_id: str) -> Pipeline:
+        built_with.append(agent_id)
+        return Pipeline(agent_id=agent_id, policy_version=lambda: 1)
+
+    rc = _run(
+        _make_settings(tmp_path),
+        iter([]),
+        pipeline_factory,
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert len(client.register_times) == 3
+    assert client.register_times[1] - client.register_times[0] == pytest.approx(1.0)
+    assert client.register_times[2] - client.register_times[1] == pytest.approx(2.0)
+    assert built_with == [AGENT_ID]
+
+
+def test_stop_while_registering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(start=100.0)
+    monkeypatch.setattr(time, "sleep", clock.advance)
+
+    should_stop = False
+
+    def on_attempt(count: int) -> None:
+        nonlocal should_stop
+        if count >= 3:
+            should_stop = True
+
+    client = FakeClient(
+        clock=clock,
+        always_fail_register=True,
+        on_register_attempt=on_attempt,
+    )
+    events_read = 0
+
+    def guarded_source() -> Iterator[AnyEvent | None]:
+        nonlocal events_read
+        events_read += 1
+        yield exec_(t=10, proc=ProcKey(100, 1), path="/usr/bin/ls", argv=["ls"])
+
+    pipeline_calls = 0
+
+    def pipeline_factory(agent_id: str) -> Pipeline:
+        nonlocal pipeline_calls
+        pipeline_calls += 1
+        return Pipeline(agent_id=agent_id, policy_version=lambda: 1)
+
+    rc = _run(
+        _make_settings(tmp_path),
+        guarded_source(),
+        pipeline_factory,
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: should_stop,
+    )
+
+    assert rc == 0
+    assert len(client.register_times) == 3
+    assert events_read == 0
+    assert pipeline_calls == 0
+
+
+def test_events_flow_to_queue_and_flush(tmp_path: Path) -> None:
+    assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock)
+
+    rc = _run(
+        _make_settings(tmp_path, input_path=SAMPLE),
+        replay_source([SAMPLE]),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert any(ev.get("event_type") == "taint_flow" for ev in client.sent_events)
+
+
+def test_tick_runs_on_idle(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock)
+    queue = SpyQueue()
+    tick_calls: list[int] = []
+
+    def pipeline_factory(agent_id: str) -> Pipeline:
+        pipe = Pipeline(agent_id=agent_id, policy_version=lambda: 1)
+        orig_tick = pipe.tick
+
+        def spy_tick(now_ns: int) -> list[dict]:
+            tick_calls.append(now_ns)
+            return orig_tick(now_ns)
+
+        pipe.tick = spy_tick  # type: ignore[method-assign]
+        return pipe
+
+    source = _timed_source([(0.5, None)] * 6, clock)
+
+    rc = _run(
+        _make_settings(tmp_path, tick_s=1.0),
+        source,
+        pipeline_factory,
+        client,
+        queue,
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert 3 <= len(tick_calls) <= 4
+    assert queue.flush_calls >= 3
+
+
+def test_heartbeat_every_interval(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock, ready=False)
+    queue = EventQueue()
+    queue.put({"event_id": "pre-1"})
+    queue.put({"event_id": "pre-2"})
+
+    steps: list[tuple[float, AnyEvent | None]] = [(1.0, None)] * 35
+    steps.append((0.0, exec_(t=40_000_000_000, proc=ProcKey(101, 1), path="/usr/bin/cat", argv=["cat"])))
+    steps.append((0.0, open_(t=40_000_000_100, proc=ProcKey(101, 1), path=CANARY_PATH)))
+    steps.extend([(1.0, None)] * 30)
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        _timed_source(steps, clock),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        queue,
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert client.heartbeat_depths == [2, 3]
+
+
+def test_policy_fetched_on_version_change(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 2],
+        policy_body={"policy_version": 2, "mode": "monitor", "fail_mode": "open"},
+    )
+
+    steps: list[tuple[float, AnyEvent | None]] = [
+        (1.0, exec_(t=1_000_000_000, proc=ProcKey(101, 1), path="/usr/bin/cat", argv=["cat"])),
+        (0.0, open_(t=1_100_000_000, proc=ProcKey(101, 1), path=CANARY_PATH)),
+        *([(1.0, None)] * 94),
+        (0.0, exec_(t=96_000_000_000, proc=ProcKey(202, 2), path="/usr/bin/cat", argv=["cat"])),
+        (0.0, open_(t=96_100_000_000, proc=ProcKey(202, 2), path=CANARY_PATH)),
+        (1.0, None),
+    ]
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        _timed_source(steps, clock),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert client.policy_calls == 1
+    assert len(client.sent_events) == 2
+    assert client.sent_events[0]["policy_version"] == 1
+    assert client.sent_events[1]["policy_version"] == 2
+
+
+def test_server_down_does_not_block(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock, send_error=TimeoutError("server timed out"))
+    queue = EventQueue(max_events=2)
+
+    steps: list[tuple[float, AnyEvent | None]] = []
+    for idx in range(5):
+        pid = 100 + idx
+        proc = ProcKey(pid, idx + 1)
+        t_ns = (idx + 1) * 1_000_000_000
+        steps.append((1.0, exec_(t=t_ns, proc=proc, path="/usr/bin/cat", argv=["cat"])))
+        steps.append((0.0, open_(t=t_ns + 100, proc=proc, path=CANARY_PATH)))
+    steps.append((1.0, None))
+
+    rc = _run(
+        _make_settings(tmp_path, tick_s=1.0),
+        _timed_source(steps, clock),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        queue,
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert client.send_attempts >= 1
+    assert len(queue) == 2
+    assert queue.dropped == 3
+
+
+def test_final_flush_on_stop(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock, ready=False)
+    queue = SpyQueue()
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield exec_(t=10, proc=ProcKey(101, 1), path="/usr/bin/cat", argv=["cat"])
+        yield open_(t=11, proc=ProcKey(101, 1), path=CANARY_PATH)
+        yield None
+        yield None
+
+    def stop() -> bool:
+        if len(queue) >= 1:
+            queue.stopped = True
+            client.is_ready = True
+            return True
+        return False
+
+    rc = _run(
+        _make_settings(tmp_path, tick_s=10.0),
+        source(),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        queue,
+        clock=clock,
+        stop=stop,
+    )
+
+    assert rc == 0
+    assert queue.flushes_after_stop >= 1
+    assert len(queue) == 0
+    assert len(client.sent_events) == 1
+
+
+def test_dry_run_prints_payloads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock)
+    events: list[AnyEvent | None] = [
+        exec_(t=10, proc=ProcKey(101, 1), path="/usr/bin/cat", argv=["cat"]),
+        open_(t=11, proc=ProcKey(101, 1), path=CANARY_PATH),
+        None,
+    ]
+
+    rc = _run(
+        _make_settings(tmp_path, dry_run=True),
+        iter(events),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+    )
+
+    assert rc == 0
+    assert client.total_calls == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["event_type"] == "canary_touch"
+
+
+def test_run_command_end_to_end() -> None:
+    assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "sentinel_edr",
+            "run",
+            "--source",
+            "replay",
+            "--input",
+            str(SAMPLE),
+            "--dry-run",
+        ],
+        cwd=EDR_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    objs = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert objs
+    assert any(obj.get("event_type") == "taint_flow" for obj in objs)
+
+
+def test_run_replay_is_rebased_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sentinel_edr.__main__ as main_mod
+
+    assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def spy_replay_source(*args: Any, **kwargs: Any) -> Iterator[AnyEvent | None]:
+        calls.append((args, kwargs))
+        return iter([])
+
+    monkeypatch.setattr(main_mod, "replay_source", spy_replay_source)
+    before_ns = time.time_ns()
+    rc = main_mod.main(
+        ["run", "--source", "replay", "--input", str(SAMPLE), "--dry-run"]
+    )
+    after_ns = time.time_ns()
+
+    assert rc == 0
+    assert len(calls) == 1
+    _, kwargs = calls[0]
+    rebase_to_ns = kwargs.get("rebase_to_ns")
+    assert isinstance(rebase_to_ns, int)
+    five_s_ns = 5 * 1_000_000_000
+    assert before_ns - five_s_ns <= rebase_to_ns <= after_ns + five_s_ns
+    assert kwargs.get("speed") == 1.0

@@ -1,0 +1,307 @@
+"""Sensor settings loader with CLI > env > TOML > default precedence (T22, E85).
+
+What: defines the frozen ``Settings`` dataclass, CLI argument definitions shared with
+``__main__``, and ``load_settings`` / ``resolve_settings``.
+
+Why it is built this way:
+- **Single source of field definitions.** Field names, defaults, env var names
+  (``SENTINEL_EDR_<FIELD>``) and CLI flags (``--<field-with-dashes>``) are derived
+  uniformly from one schema (E85), avoiding drift between ``sensor.toml``, env
+  overrides, and ``python -m sentinel_edr run``.
+- **Pure and testable.** ``load_settings(argv, env, file)`` takes explicit inputs instead
+  of reading ``sys.argv`` or ``os.environ`` directly so tests remain deterministic.
+- **Standard library only (E8).** Uses ``tomllib`` and ``argparse``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, NoReturn
+
+# T22 card: allowed event source backends for v1 ("auto", "strace", "proc" arrive in T30).
+ALLOWED_SOURCES: tuple[str, ...] = ("tracee", "replay")
+
+# Defaults match config/sensor.toml and the frozen T22 interface in docs/TASKS.md.
+DEFAULT_SERVER_URL = "http://server:8080"  # T22 card / Docker Compose service name
+DEFAULT_STATE_DIR = Path("/var/lib/sentinel-edr")  # sentinel_edr/client.py docstring
+DEFAULT_SOURCE = "tracee"  # E79 level 1
+DEFAULT_REORDER_MS = 100  # T21 / sources.py (~3x Fable's 34.8 ms measured max, unverified)
+DEFAULT_TICK_S = 1.0  # T22 card
+DEFAULT_HEARTBEAT_S = 30  # T22 card / contract policy.schema.json heartbeat_seconds min
+DEFAULT_HTTP_TIMEOUT_S = 2.0  # T22 card rule 3 / E53 (unverified)
+DEFAULT_PRUNE_GRACE_S = 60  # E16 draft (unverified) / pipeline.py DEFAULT_PRUNE_GRACE_NS
+DEFAULT_DRY_RUN = False  # T22 card
+
+ENV_PREFIX = "SENTINEL_EDR_"
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+_VALID_TOML_KEYS = frozenset(
+    {
+        "server_url",
+        "state_dir",
+        "config_dir",
+        "source",
+        "input_path",
+        "reorder_ms",
+        "tick_s",
+        "heartbeat_s",
+        "http_timeout_s",
+        "prune_grace_s",
+        "dry_run",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Resolved runtime configuration for ``sentinel_edr.runner.run``."""
+
+    server_url: str = DEFAULT_SERVER_URL
+    state_dir: Path = DEFAULT_STATE_DIR
+    config_dir: Path | None = None
+    source: str = DEFAULT_SOURCE
+    input_path: Path | None = None
+    reorder_ms: int = DEFAULT_REORDER_MS
+    tick_s: float = DEFAULT_TICK_S
+    heartbeat_s: int = DEFAULT_HEARTBEAT_S
+    http_timeout_s: float = DEFAULT_HTTP_TIMEOUT_S
+    prune_grace_s: int = DEFAULT_PRUNE_GRACE_S
+    dry_run: bool = DEFAULT_DRY_RUN
+
+
+def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register ``Settings`` CLI flags on ``parser``, defaulting to None for precedence."""
+    parser.add_argument(
+        "--server-url",
+        default=None,
+        help=f"Sentinel server base URL (default: {DEFAULT_SERVER_URL})",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=None,
+        help=f"Directory for persisted sensor state (default: {DEFAULT_STATE_DIR})",
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=None,
+        help="Override config directory (default: SENTINEL_EDR_CONFIG or package config)",
+    )
+    parser.add_argument(
+        "--source",
+        choices=ALLOWED_SOURCES,
+        default=None,
+        help=f"Event source backend ({', '.join(ALLOWED_SOURCES)}; default: {DEFAULT_SOURCE})",
+    )
+    # T22 card uses field name input_path (--input-path per E85) and tests use --input.
+    parser.add_argument(
+        "--input-path",
+        "--input",
+        dest="input_path",
+        type=Path,
+        default=None,
+        help="Input Tracee stream/FIFO or replay NDJSON file",
+    )
+    parser.add_argument(
+        "--reorder-ms",
+        type=int,
+        default=None,
+        help=f"Reorder hold window in milliseconds (default: {DEFAULT_REORDER_MS})",
+    )
+    parser.add_argument(
+        "--tick-s",
+        type=float,
+        default=None,
+        help=f"Loop tick interval in seconds (default: {DEFAULT_TICK_S})",
+    )
+    parser.add_argument(
+        "--heartbeat-s",
+        type=int,
+        default=None,
+        help=f"Heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_S})",
+    )
+    parser.add_argument(
+        "--http-timeout-s",
+        type=float,
+        default=None,
+        help=f"HTTP request timeout in seconds (default: {DEFAULT_HTTP_TIMEOUT_S})",
+    )
+    parser.add_argument(
+        "--prune-grace-s",
+        type=int,
+        default=None,
+        help=f"Process tree prune grace period in seconds (default: {DEFAULT_PRUNE_GRACE_S})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Print JSON payloads to stdout instead of contacting the server",
+    )
+
+
+def _read_toml(file: Path | None) -> dict[str, Any]:
+    if file is None:
+        return {}
+    raw = tomllib.loads(file.read_text(encoding="utf-8"))
+    unknown = set(raw) - _VALID_TOML_KEYS
+    if unknown:
+        raise ValueError(f"unknown key(s) in {file}: {', '.join(sorted(unknown))}")
+    return raw
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _TRUTHY:
+            return True
+        if low in _FALSY:
+            return False
+    raise ValueError(f"{name} must be a boolean, got {value!r}")
+
+
+def _parse_int(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        return int(value.strip())
+    raise ValueError(f"{name} must be an integer, got {value!r}")
+
+
+def _parse_float(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        return float(value.strip())
+    raise ValueError(f"{name} must be a number, got {value!r}")
+
+
+def _parse_path(value: Any, name: str) -> Path:
+    if isinstance(value, Path):
+        return value
+    if isinstance(value, str) and value != "":
+        return Path(value)
+    raise ValueError(f"{name} must be a non-empty path, got {value!r}")
+
+
+def _parse_str(value: Any, name: str) -> str:
+    if isinstance(value, str) and value != "":
+        return value
+    raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+
+
+def _pick(
+    field: str,
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    toml_data: Mapping[str, Any],
+    default: Any,
+    parser_fn: Callable[[Any, str], Any],
+) -> Any:
+    """Resolve one setting with precedence: CLI > SENTINEL_EDR_<FIELD> > TOML > default."""
+    cli_val = getattr(args, field, None)
+    if cli_val is not None:
+        return parser_fn(cli_val, field)
+
+    env_key = f"{ENV_PREFIX}{field.upper()}"
+    env_val = env.get(env_key)
+    if env_val is not None and env_val != "":
+        return parser_fn(env_val, env_key)
+
+    if field in toml_data:
+        return parser_fn(toml_data[field], field)
+
+    return default
+
+
+def _default_error(message: str) -> NoReturn:
+    raise SystemExit(message)
+
+
+def resolve_settings(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    file: Path | None,
+    *,
+    error: Callable[[str], NoReturn] = _default_error,
+) -> Settings:
+    """Merge already-parsed CLI ``args``, ``env``, and TOML ``file`` into ``Settings``."""
+    try:
+        toml_data = _read_toml(file)
+        settings = Settings(
+            server_url=_pick("server_url", args, env, toml_data, DEFAULT_SERVER_URL, _parse_str),
+            state_dir=_pick("state_dir", args, env, toml_data, DEFAULT_STATE_DIR, _parse_path),
+            config_dir=_pick(
+                "config_dir",
+                args,
+                env,
+                toml_data,
+                None,
+                lambda v, n: None if v is None else _parse_path(v, n),
+            ),
+            source=_pick("source", args, env, toml_data, DEFAULT_SOURCE, _parse_str),
+            input_path=_pick(
+                "input_path",
+                args,
+                env,
+                toml_data,
+                None,
+                lambda v, n: None if v is None else _parse_path(v, n),
+            ),
+            reorder_ms=_pick("reorder_ms", args, env, toml_data, DEFAULT_REORDER_MS, _parse_int),
+            tick_s=_pick("tick_s", args, env, toml_data, DEFAULT_TICK_S, _parse_float),
+            heartbeat_s=_pick(
+                "heartbeat_s", args, env, toml_data, DEFAULT_HEARTBEAT_S, _parse_int
+            ),
+            http_timeout_s=_pick(
+                "http_timeout_s", args, env, toml_data, DEFAULT_HTTP_TIMEOUT_S, _parse_float
+            ),
+            prune_grace_s=_pick(
+                "prune_grace_s", args, env, toml_data, DEFAULT_PRUNE_GRACE_S, _parse_int
+            ),
+            dry_run=_pick("dry_run", args, env, toml_data, DEFAULT_DRY_RUN, _parse_bool),
+        )
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        error(str(exc))
+
+    if settings.source not in ALLOWED_SOURCES:
+        error(
+            f"invalid source {settings.source!r}; "
+            f"choose from {', '.join(ALLOWED_SOURCES)}"
+        )
+    if settings.reorder_ms < 0:
+        error(f"reorder_ms must be >= 0, got {settings.reorder_ms}")
+    if settings.tick_s <= 0:
+        error(f"tick_s must be > 0, got {settings.tick_s}")
+    if settings.heartbeat_s < 1:
+        error(f"heartbeat_s must be >= 1, got {settings.heartbeat_s}")
+    if settings.http_timeout_s <= 0:
+        error(f"http_timeout_s must be > 0, got {settings.http_timeout_s}")
+    if settings.prune_grace_s < 0:
+        error(f"prune_grace_s must be >= 0, got {settings.prune_grace_s}")
+    return settings
+
+
+def load_settings(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    file: Path | None,
+) -> Settings:
+    """Parse CLI ``argv`` and merge with ``env`` and TOML ``file`` into ``Settings``."""
+    parser = argparse.ArgumentParser(prog="sentinel_edr run")
+    add_settings_arguments(parser)
+    args = parser.parse_args(list(argv))
+    return resolve_settings(args, env, file, error=parser.error)
