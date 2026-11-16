@@ -28,9 +28,10 @@ taint_bits = 8
 # read. Unverified: tuned on agent-sim and T14 runs; neither real agent reads first.
 read_first_window_s = 120
 
-# One Flow per (root, label) per 10 minutes, matching canaries.toml (T10/T18 cards).
-# Unverified: chosen so repeated reads of the same secret class in one turn report once.
-dedupe_s = 600
+# E105: one Flow per (root, label) per 40 minutes (4 fusion half-lives, 4 * 600 s).
+# Unverified: prevents a second flow for the same label from crossing the 10-bit fusion
+# threshold inside the decay window.
+dedupe_s = 2400
 
 [sensitive."customer export"]
 paths = ["**/customers*.csv", "**/*export*.csv"]

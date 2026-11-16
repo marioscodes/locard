@@ -25,6 +25,7 @@ from pathlib import Path
 
 from sentinel_edr import report
 from sentinel_edr.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
+from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from sentinel_edr.detectors.base import Detector, Finding
 from sentinel_edr.detectors.taint import (
     Flow,
@@ -32,8 +33,16 @@ from sentinel_edr.detectors.taint import (
     TaintWatch,
     load_sensitive_rules,
 )
-from sentinel_edr.enroll import AI_DOMAIN, AiSignalRules, Enrollment, load_ai_signal_rules
+from sentinel_edr.enroll import (
+    AI_DOMAIN,
+    MODEL_FILE,
+    AiSignalRules,
+    Enrollment,
+    Signal,
+    load_ai_signal_rules,
+)
 from sentinel_edr.events import AnyEvent, Dns, FileOpen, ProcKey
+from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
 from sentinel_edr.netmap import NetMap
 from sentinel_edr.tree import ProcessTree
 
@@ -44,6 +53,16 @@ DEFAULT_PRUNE_EVERY_NS = 10 * 10**9
 
 # E16 (draft, unverified): 60 s grace period after process exit before pruning a tree.
 DEFAULT_PRUNE_GRACE_NS = 60 * 10**9
+
+
+def default_detectors(config_dir: Path | None = None) -> tuple[Detector, ...]:
+    """Return the default statistical detectors configured from ``config_dir`` (E90)."""
+    agent_loop_cfg = (
+        load_agent_loop_config(config_dir / "agent_loop.toml")
+        if config_dir is not None
+        else load_agent_loop_config()
+    )
+    return (AgentLoopDetector(agent_loop_cfg),)
 
 
 @dataclass
@@ -83,14 +102,17 @@ class Pipeline:
             )
             canary_rules = load_canary_rules(path=config_dir / "canaries.toml")
             sensitive_rules = load_sensitive_rules(path=config_dir / "sensitive.toml")
+            fusion_cfg = load_fusion_config(path=config_dir / "fusion.toml")
         else:
             ai_rules = load_ai_signal_rules()
             canary_rules = load_canary_rules()
             sensitive_rules = load_sensitive_rules()
+            fusion_cfg = load_fusion_config()
 
         self._ai_rules: AiSignalRules = ai_rules
         self._canary_rules: CanaryRules = canary_rules
         self._sensitive_rules: SensitiveRules = sensitive_rules
+        self._fusion_cfg: FusionConfig = fusion_cfg
 
         self.tree = ProcessTree()
         # E66: protect every AI destination (including enroll=false shared Google domains).
@@ -104,8 +126,10 @@ class Pipeline:
             ai_destination_for=ai_rules.ai_destination_for,
             root_of=self._enroll.root_of,
         )
+        self._ledger = Ledger(fusion_cfg)
         self._detectors = tuple(detectors)
         self._enrolled_roots: set[ProcKey] = set()
+        self._local_model_sent: set[ProcKey] = set()
         self._last_prune_ns: int | None = None
         self.stats = PipelineStats()
 
@@ -120,34 +144,38 @@ class Pipeline:
             # E89 (T33): attribute DNS answers to the receiving process (node.key).
             self._netmap.apply(ev, node.key)
 
-        if self._enroll.observe(ev, node) is not None:
+        sig = self._enroll.observe(ev, node)
+        if sig is not None:
             self._sync_enrolled_roots(node.key)
 
         root = self._enroll.root_of(node.key)
         payloads: list[dict] = []
+
+        if (
+            sig is not None
+            and sig.kind == MODEL_FILE
+            and root is not None
+            and root not in self._local_model_sent
+        ):
+            self._local_model_sent.add(root)
+            payloads.extend(self._record_finding(self._local_model_finding(sig, root)))
 
         is_canary = isinstance(ev, FileOpen) and self._canary.is_canary(ev)
         if isinstance(ev, FileOpen):
             touch = self._canary.observe(ev, node)
             if touch is not None:
                 finding = self._canary_finding(touch, root)
-                payload = self._record_finding(finding, chain=touch.chain)
-                if payload is not None:
-                    payloads.append(payload)
+                payloads.extend(self._record_finding(finding, chain=touch.chain))
 
         # E84: a canary FileOpen is never also passed to taint (even when deduped/allowlisted).
         if not is_canary:
             for flow in self._taint.observe(ev, node):
                 finding = self._taint_finding(flow)
-                payload = self._record_finding(finding, chain=flow.chain)
-                if payload is not None:
-                    payloads.append(payload)
+                payloads.extend(self._record_finding(finding, chain=flow.chain))
 
         for detector in self._detectors:
             for finding in detector.observe(ev, node, root):
-                payload = self._record_finding(finding)
-                if payload is not None:
-                    payloads.append(payload)
+                payloads.extend(self._record_finding(finding))
 
         return payloads
 
@@ -160,9 +188,7 @@ class Pipeline:
         payloads: list[dict] = []
         for detector in self._detectors:
             for finding in detector.tick(now_ns):
-                payload = self._record_finding(finding)
-                if payload is not None:
-                    payloads.append(payload)
+                payloads.extend(self._record_finding(finding))
 
         if (
             self._last_prune_ns is None
@@ -173,8 +199,13 @@ class Pipeline:
                 pruned = self.tree.prune(now_ns, self._prune_grace_ns)
                 for key in pruned:
                     if key in self._enrolled_roots:
+                        # E95: forget detectors (incl. taint/canary/ledger) before enrollment.
                         for detector in self._detectors:
                             detector.forget(key)
+                        self._taint.forget(key)
+                        self._canary.forget(key)
+                        self._ledger.forget(key)
+                        self._local_model_sent.discard(key)
                         self._enrolled_roots.discard(key)
                     # Forget every pruned process in enrollment so _roots and _seen stay bounded.
                     self._enroll.forget(key)
@@ -188,11 +219,21 @@ class Pipeline:
         """Keep ``self._enrolled_roots`` aligned with ``Enrollment`` top roots after a signal."""
         root = self._enroll.root_of(key)
         if root is not None and root not in self._enrolled_roots:
-            # E39, E84: if an ancestor enrolled, lower roots merged into it; forget them in detectors.
+            # E39, E84, E95: if an ancestor enrolled, lower roots merged into it; forget them.
             absorbed = [r for r in self._enrolled_roots if self._enroll.root_of(r) != r]
             for lower in absorbed:
                 for detector in self._detectors:
                     detector.forget(lower)
+                self._taint.forget(lower)
+                self._canary.forget(lower)
+                merged_into = self._enroll.root_of(lower)
+                if merged_into is not None:
+                    self._ledger.merge(lower, merged_into)
+                else:
+                    self._ledger.forget(lower)
+                if lower in self._local_model_sent:
+                    self._local_model_sent.discard(lower)
+                    self._local_model_sent.add(root)
                 self._enrolled_roots.discard(lower)
             self._enrolled_roots.add(root)
             self.stats.enrolled_roots += 1
@@ -206,6 +247,21 @@ class Pipeline:
             if sig.kind == AI_DOMAIN:
                 return self._ai_rules.vendor_for(sig.label)
         return None
+
+    def _local_model_finding(self, sig: Signal, root: ProcKey) -> Finding:
+        # E34, E59: sig.label is the model format (e.g. "gguf"), never a file path.
+        detail = sig.label[: report.MAX_DETAIL_CHARS]
+        return Finding(
+            detector="model_load",
+            root=root,
+            subject=sig.key,
+            ts_ns=sig.ts_ns,
+            bits=self._fusion_cfg.local_model_bits,
+            detail=detail,
+            event_type="local_model",
+            domain=None,
+            ai_tool=self._tree_ai_tool(root),
+        )
 
     def _canary_finding(self, touch: Touch, root: ProcKey | None) -> Finding:
         # E59: canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
@@ -242,24 +298,60 @@ class Pipeline:
         finding: Finding,
         *,
         chain: Sequence[str] | None = None,
-    ) -> dict | None:
+    ) -> list[dict]:
         self.stats.findings[finding.detector] = self.stats.findings.get(finding.detector, 0) + 1
-        if finding.event_type is None:
-            return None  # fusion-only finding (T24)
+        payloads: list[dict] = []
 
+        if finding.event_type is not None:
+            payload = self._build_payload(
+                finding,
+                chain=chain,
+                evidence=[
+                    report.Evidence(
+                        detector=finding.detector,
+                        bits=finding.bits,
+                        detail=finding.detail,
+                    )
+                ],
+            )
+            if payload is not None:
+                payloads.append(payload)
+
+        agent_finding = self._ledger.add(finding)
+        if agent_finding is not None and agent_finding.root is not None:
+            evidence = self._ledger.evidence(agent_finding.root, agent_finding.ts_ns)
+            # E70, E93: agent_detected uses the root's chain and first AI-domain tool.
+            enriched = Finding(
+                detector=agent_finding.detector,
+                root=agent_finding.root,
+                subject=agent_finding.subject,
+                ts_ns=agent_finding.ts_ns,
+                bits=agent_finding.bits,
+                detail=agent_finding.detail,
+                event_type=agent_finding.event_type,
+                domain=None,
+                ai_tool=self._tree_ai_tool(agent_finding.root),
+            )
+            payload = self._build_payload(enriched, evidence=evidence)
+            if payload is not None:
+                payloads.append(payload)
+
+        return payloads
+
+    def _build_payload(
+        self,
+        finding: Finding,
+        *,
+        evidence: list[report.Evidence],
+        chain: Sequence[str] | None = None,
+    ) -> dict | None:
+        assert finding.event_type is not None
         try:
             resolved_chain = (
                 list(chain)
                 if chain is not None
                 else self.tree.chain(finding.subject, report.MAX_CHAIN_LENGTH)
             )
-            evidence = [
-                report.Evidence(
-                    detector=finding.detector,
-                    bits=finding.bits,
-                    detail=finding.detail,
-                )
-            ]
             payload = report.build_event(
                 agent_id=self._agent_id,
                 event_type=finding.event_type,

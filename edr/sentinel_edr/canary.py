@@ -228,6 +228,18 @@ class CanaryWatch:
             ts_ns=ev.ts_ns,
         )
 
+    def forget(self, root: ProcKey) -> None:
+        """Drop per-root dedupe state on prune, or carry it over on merge (E95)."""
+        new_root = self._root_of(root)
+        is_merge = new_root is not None and new_root != root
+        for key, ts_ns in [(k, v) for k, v in self._last_touch_ns.items() if k[1] == root]:
+            self._last_touch_ns.pop(key, None)
+            if is_merge:
+                moved = (key[0], new_root)
+                prev = self._last_touch_ns.get(moved)
+                if prev is None or ts_ns > prev:
+                    self._last_touch_ns[moved] = ts_ns
+
     def _match(self, ev: FileOpen) -> str | None:
         """The canary label for this open, or None. Inode first (survives renames), then path."""
         # A zero inode means "not known" (the test factories use 0); never match on it.

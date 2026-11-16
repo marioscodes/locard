@@ -11,6 +11,7 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
+from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from sentinel_edr.events import AnyEvent, ProcKey
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import Node
@@ -384,7 +385,7 @@ def test_replay_all_payloads_validate() -> None:
 
 
 def test_canary_open_not_passed_to_taint(tmp_path: Path) -> None:
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml"):
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml"):
         shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
     (tmp_path / "canaries.toml").write_text(
         """\
@@ -546,3 +547,240 @@ def test_pipeline_passes_asker() -> None:
         (proc_b, None),
     ]
     assert pipeline.stats.enrolled_roots == 1
+
+
+def test_pipeline_agent_detected_payload_validates() -> None:
+    det = AgentLoopDetector(load_agent_loop_config())
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    parent = ProcKey(50, 1)
+    root = ProcKey(100, 2 * SEC)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=1 * SEC, proc=parent, path="/usr/bin/bash", argv=["bash"])))
+    payloads.extend(pipeline.feed(fork(t=2 * SEC, parent=parent, child=root)))
+    payloads.extend(
+        pipeline.feed(exec_(t=3 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    )
+    payloads.extend(pipeline.feed(dns_answer(4 * SEC, root, "api.anthropic.com", "1.2.3.4")))
+    payloads.extend(pipeline.feed(connect(t=5 * SEC, proc=root, addr="1.2.3.4", port=443)))
+
+    next_pid = 1000
+    for w in range(2):
+        base_t = (5 + w * 5) * SEC + 100_000_000
+        for j in range(6):
+            child = ProcKey(next_pid, base_t + j * 10_000_000)
+            next_pid += 1
+            payloads.extend(pipeline.feed(fork(t=child.start_ns, parent=root, child=child)))
+            payloads.extend(
+                pipeline.feed(exec_(t=child.start_ns + 1, proc=child, path="/usr/bin/ls", argv=["ls"]))
+            )
+    payloads.extend(pipeline.tick(16 * SEC))
+
+    detected = [p for p in payloads if p["event_type"] == "agent_detected"]
+    assert len(detected) == 1
+    payload = detected[0]
+    VALIDATOR.validate(payload)
+    assert payload["process_chain"] == ["bash", "node:claude"]
+    assert payload.get("ai_tool") == "Anthropic"
+
+
+def test_pipeline_local_model_once() -> None:
+    det = AgentLoopDetector(load_agent_loop_config())
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, detectors=[det])
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "serve.py"])))
+    payloads.extend(pipeline.feed(open_(t=20, proc=root, path="/home/dev/models/model.gguf")))
+    payloads.extend(pipeline.feed(fork(t=30, parent=root, child=child)))
+    payloads.extend(pipeline.feed(exec_(t=31, proc=child, path="/usr/bin/python3", argv=["python3", "worker.py"])))
+    payloads.extend(pipeline.feed(open_(t=32, proc=child, path="/home/dev/models/model.gguf")))
+    payloads.extend(pipeline.tick(10 * SEC))
+
+    local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
+    assert len(local_payloads) == 1
+    payload = local_payloads[0]
+    VALIDATOR.validate(payload)
+    assert payload["evidence"][0]["detector"] == "model_load"
+    assert "gguf" in payload["evidence"][0]["detail"].lower()
+    assert "/" not in payload["evidence"][0]["detail"]
+    wire = json.dumps(payload)
+    assert "/home/dev" not in wire
+    assert "model.gguf" not in wire
+    assert [p for p in payloads if p["event_type"] == "agent_detected"] == []
+
+
+def test_replay_real_agents_detected() -> None:
+    claude_paths = sorted(RECORDINGS_DIR.glob("claude-probe-*.ndjson")) if RECORDINGS_DIR.exists() else []
+    agy_paths = sorted(RECORDINGS_DIR.glob("agy-manual-*.ndjson")) if RECORDINGS_DIR.exists() else []
+    if not claude_paths and not agy_paths:
+        pytest.skip("needs claude-probe-* / agy-manual-* recordings in edr/recordings/")
+
+    cfg = load_agent_loop_config()
+
+    if claude_paths:
+        missed: list[str] = []
+        for path in claude_paths:
+            pipeline = _make_pipeline(
+                agent_id=AGENT_ID,
+                policy_version=lambda: 1,
+                detectors=[AgentLoopDetector(cfg)],
+            )
+            payloads = _replay_through_pipeline(pipeline, path)
+            detected = [p for p in payloads if p["event_type"] == "agent_detected"]
+            for p in detected:
+                VALIDATOR.validate(p)
+            if not detected:
+                missed.append(path.name)
+        assert not missed, f"Claude probe(s) produced no agent_detected: {missed}"
+
+    if agy_paths:
+        agy_detected = 0
+        for path in agy_paths:
+            pipeline = _make_pipeline(
+                agent_id=AGENT_ID,
+                policy_version=lambda: 1,
+                detectors=[AgentLoopDetector(cfg)],
+            )
+            payloads = _replay_through_pipeline(pipeline, path)
+            detected = [p for p in payloads if p["event_type"] == "agent_detected"]
+            for p in detected:
+                VALIDATOR.validate(p)
+            if detected:
+                agy_detected += 1
+        required = 4 if len(agy_paths) >= 5 else len(agy_paths)
+        assert agy_detected >= required, (
+            f"only {agy_detected}/{len(agy_paths)} agy runs produced agent_detected (expected >= {required})"
+        )
+
+
+def test_replay_non_agents_no_agent_detected() -> None:
+    recordings = _recordings_for_class("benign") + _recordings_for_class("ai-no-agent")
+    if not recordings:
+        pytest.skip("needs benign / ai-no-agent recordings in edr/recordings/")
+
+    cfg = load_agent_loop_config()
+    failures: list[str] = []
+    for meta_path, ndjson_path in recordings:
+        pipeline = _make_pipeline(
+            agent_id=AGENT_ID,
+            policy_version=lambda: 1,
+            detectors=[AgentLoopDetector(cfg)],
+        )
+        payloads = _replay_through_pipeline(pipeline, ndjson_path)
+        for p in payloads:
+            if p["event_type"] == "agent_detected":
+                msg = (
+                    f"{meta_path.name}: process_chain={p.get('process_chain')} "
+                    f"evidence={p.get('evidence')}"
+                )
+                print(msg)
+                failures.append(msg)
+
+    assert not failures, "non-agent recordings produced agent_detected:\n" + "\n".join(failures)
+
+
+def test_prune_forgets_taint_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.canary import CanaryWatch
+    from sentinel_edr.detectors.taint import TaintWatch
+
+    taint_forgotten: list[ProcKey] = []
+    canary_forgotten: list[ProcKey] = []
+    orig_taint_forget = TaintWatch.forget
+    orig_canary_forget = CanaryWatch.forget
+
+    def _spy_taint_forget(self: TaintWatch, root: ProcKey) -> None:
+        taint_forgotten.append(root)
+        orig_taint_forget(self, root)
+
+    def _spy_canary_forget(self: CanaryWatch, root: ProcKey) -> None:
+        canary_forgotten.append(root)
+        orig_canary_forget(self, root)
+
+    monkeypatch.setattr(TaintWatch, "forget", _spy_taint_forget)
+    monkeypatch.setattr(CanaryWatch, "forget", _spy_canary_forget)
+
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        prune_every_ns=10 * SEC,
+        prune_grace_ns=60 * SEC,
+    )
+    root = ProcKey(100, 1 * SEC)
+
+    pipeline.feed(exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443))
+    pipeline.feed(open_(t=4 * SEC, proc=root, path="/home/dev/work/customers.csv"))
+    assert pipeline.stats.live_roots == 1
+
+    pipeline.feed(exit_(t=10 * SEC, proc=root, process_exit=True))
+    pipeline.tick(80 * SEC)
+
+    assert pipeline.tree.get(root) is None
+    assert pipeline.stats.live_roots == 0
+    assert root in taint_forgotten
+    assert root in canary_forgotten
+
+
+def test_merge_forgets_lower_root_in_taint_and_canary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.canary import CanaryWatch
+    from sentinel_edr.detectors.taint import TaintWatch
+
+    taint_forgotten: list[ProcKey] = []
+    canary_forgotten: list[ProcKey] = []
+    orig_taint_forget = TaintWatch.forget
+    orig_canary_forget = CanaryWatch.forget
+
+    def _spy_taint_forget(self: TaintWatch, root: ProcKey) -> None:
+        taint_forgotten.append(root)
+        orig_taint_forget(self, root)
+
+    def _spy_canary_forget(self: CanaryWatch, root: ProcKey) -> None:
+        canary_forgotten.append(root)
+        orig_canary_forget(self, root)
+
+    monkeypatch.setattr(TaintWatch, "forget", _spy_taint_forget)
+    monkeypatch.setattr(CanaryWatch, "forget", _spy_canary_forget)
+
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    parent = ProcKey(100, 1)
+    child = ProcKey(200, 10)
+
+    pipeline.feed(exec_(t=1, proc=parent, path="/usr/bin/bash", argv=["bash"]))
+    pipeline.feed(fork(t=5, parent=parent, child=child))
+    pipeline.feed(exec_(t=10, proc=child, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(11, child, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=child, addr="1.2.3.4", port=443))
+
+    pipeline.feed(dns_answer(20, parent, "api.openai.com", "5.6.7.8"))
+    pipeline.feed(connect(t=21, proc=parent, addr="5.6.7.8", port=443))
+
+    assert child in taint_forgotten
+    assert child in canary_forgotten
+    assert parent not in taint_forgotten
+    assert parent not in canary_forgotten
+
+
+def test_pipeline_repeated_taint_label_no_agent_detected() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    root = ProcKey(100, 1)
+    t0 = 10 * SEC
+    t1 = t0 + 600 * SEC
+
+    payloads: list[dict] = []
+    payloads.extend(
+        pipeline.feed(exec_(t=1 * SEC, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    )
+    payloads.extend(pipeline.feed(dns_answer(2 * SEC, root, "api.openai.com", "1.2.3.4")))
+    payloads.extend(pipeline.feed(open_(t=t0, proc=root, path="/home/dev/work/customers.csv")))
+    payloads.extend(pipeline.feed(connect(t=t0, proc=root, addr="1.2.3.4", port=443)))
+
+    payloads.extend(pipeline.feed(open_(t=t1, proc=root, path="/home/dev/work/customers.csv")))
+    payloads.extend(pipeline.feed(connect(t=t1, proc=root, addr="1.2.3.4", port=443)))
+
+    taint_payloads = [p for p in payloads if p["event_type"] == "taint_flow"]
+    detected_payloads = [p for p in payloads if p["event_type"] == "agent_detected"]
+    assert len(taint_payloads) == 1
+    assert detected_payloads == []

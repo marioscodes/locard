@@ -29,7 +29,7 @@ from sentinel_edr.client import EventQueue, ServerClient
 from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
 from sentinel_edr.config import config_path
 from sentinel_edr.events import AnyEvent
-from sentinel_edr.pipeline import Pipeline
+from sentinel_edr.pipeline import Pipeline, default_detectors
 from sentinel_edr.reader import ReadStats, replay
 from sentinel_edr.settings import add_settings_arguments, resolve_settings
 from sentinel_edr.sources import NS_PER_S, Source, SourceStats, drop_pids, reorder, replay_source, tracee_source
@@ -49,6 +49,7 @@ def _replay_file(path: Path) -> dict:
     pipeline = Pipeline(
         agent_id=REPLAY_AGENT_ID,
         policy_version=lambda: REPLAY_POLICY_VERSION,
+        detectors=default_detectors(),
     )
 
     next_tick_ns: int | None = None
@@ -212,6 +213,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     agent_id=aid,
                     policy_version=lambda: 1,
                     config_dir=settings.config_dir,
+                    detectors=default_detectors(settings.config_dir),
                     prune_grace_ns=settings.prune_grace_s * NS_PER_S,
                 ),
                 client,
