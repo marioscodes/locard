@@ -1,0 +1,498 @@
+"""Freeze responder: pause a misbehaving AI agent's processes with SIGSTOP (T39a, E106, E113).
+
+What it stops, and why the target is the nearest process with its own AI signal:
+    On a near-certain trigger (``canary_touch`` or ``taint_flow``), ``Freezer.target`` walks up
+    from the triggering process to the nearest process (itself or an ancestor) that exhibited
+    its own AI enrollment signal (a ``Signal.key`` in ``enroll.signals(root)``, e.g.
+    ``node:claude``). It stops that target first so it cannot fork further, then stops its live
+    descendants from ``ProcessTree``, then re-scans ``/proc`` up to ``max_passes`` times to
+    catch children forked before ``SIGSTOP`` landed. It never stops anything above that target:
+    enrollment merges child trees into an enrolled ancestor, so the top root can be an IDE
+    with an AI plugin whose integrated terminal launched the agent. It also never signals PID 1,
+    the sensor's own PID or its ancestors, or protected identities in ``config/response.toml``
+    (init/systemd, sshd, display servers, terminal emulators, tmux/screen servers).
+
+Why SIGSTOP (not cgroup freeze, not kill):
+    * Not ``cgroup.freeze``: agents launched in a user desktop or SSH session share the user's
+      session cgroup, so freezing the cgroup would freeze the desktop or session.
+    * Not ``SIGKILL``: killing is irreversible on a false positive, whereas ``SIGSTOP`` pauses
+      the processes so an operator can inspect or resume them with ``SIGCONT``.
+    * Same-UID compatible: when the sensor and agent share a UID, ``os.kill(..., SIGSTOP)``
+      needs no extra kernel capabilities (kill(2); unverified in our Compose setup, E106).
+
+PID-reuse check with tolerance (E3, E113):
+    Linux reuses PIDs, so before every ``SIGSTOP`` and every ``SIGCONT`` the responder reads
+    ``/proc/<pid>/stat`` after the last ``')'`` (fields 4 ``ppid`` and 22 ``starttime``) and
+    converts clock ticks since boot (``SC_CLK_TCK`` + ``btime`` from ``/proc/stat``) into the
+    ``ProcKey.start_ns`` clock (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
+    resolution while Tracee timestamps have nanosecond resolution, start times are accepted as
+    the same process within ``start_match_tolerance_ms`` (default 1000 ms, E113). A larger gap
+    means the PID was reused and is never signalled.
+
+State file and crash recovery (E106 (e)):
+    Every stopped ``(pid, start_time)`` pair is persisted atomically to
+    ``<state_dir>/frozen.json``. If the sensor is killed or crashes, ``thaw_all()`` (invoked
+    by ``sentinel_edr thaw``) reads ``frozen.json``, re-verifies each PID's start time before
+    sending ``SIGCONT``, and clears the state file.
+
+Honest limit (E106):
+    Tracee reports events after the kernel syscall completes, so freezing **contains** the
+    agent (stops whatever it tries next) rather than preventing the very first read or send;
+    blocking the first operation inline needs ``fanotify`` permission events or BPF-LSM
+    (roadmap). Processes found only by the ``/proc`` re-scan are not checked against the
+    ``protect`` identity list (they are not in ``ProcessTree``), and a child reparented
+    before the re-scan can escape.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import os
+import signal
+import tomllib
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from sentinel_edr.config import config_path
+from sentinel_edr.enroll import Enrollment
+from sentinel_edr.events import ProcKey
+from sentinel_edr.tree import ProcessTree
+
+log = logging.getLogger(__name__)
+
+# SI definitions (exact): nanoseconds per second and per millisecond.
+NS_PER_SECOND = 1_000_000_000
+NS_PER_MS = 1_000_000
+
+# proc_pid_stat(5): field 2 is `(comm)` which may contain spaces or ')'. After the last ')',
+# tokens start at field 3 (`state`, index 0), so field 4 (`ppid`) is index 1 and field 22
+# (`starttime` in clock ticks since boot) is index 19. Verified on /proc/self/stat.
+_STAT_PPID_IDX = 1
+_STAT_STARTTIME_IDX = 19
+_STAT_MIN_FIELDS_AFTER_COMM = 20
+
+_DEFAULT_PROC_ROOT = Path("/proc")
+_CONFIG_FIELDS = frozenset({"freeze", "protect", "max_passes", "start_match_tolerance_ms"})
+
+SendSignal = Callable[[int, int], None]
+ReadStat = Callable[[int], tuple[int, int] | None]
+ListPids = Callable[[], Sequence[int]]
+
+
+@dataclass(frozen=True)
+class ResponseConfig:
+    """Configuration for ``Freezer`` loaded from ``config/response.toml``."""
+
+    freeze: bool
+    protect: frozenset[str]
+    max_passes: int
+    start_match_tolerance_ms: int = 1000
+
+
+@dataclass(frozen=True)
+class FreezeResult:
+    """Outcome of one ``Freezer.freeze`` call (T39a)."""
+
+    target: ProcKey | None
+    stopped: tuple[ProcKey, ...]
+    blocked: bool  # True when the target process was stopped (or already frozen)
+
+
+def _read_table(data: dict, cfg_path: Path, name: str) -> dict:
+    entry = data.get(name)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{cfg_path}: missing [{name}] table")
+    source = entry.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source' (E23 R4)")
+    if "value" not in entry:
+        raise ValueError(f"{cfg_path}: [{name}] is missing 'value'")
+    return entry
+
+
+def load_response_config(path: Path | None = None) -> ResponseConfig:
+    """Load ``ResponseConfig`` from ``response.toml`` (default: config directory)."""
+    cfg_path = Path(path) if path is not None else config_path("response.toml")
+    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+
+    unknown = set(data) - _CONFIG_FIELDS
+    if unknown:
+        raise ValueError(f"{cfg_path}: unknown sections {sorted(unknown)}")
+
+    freeze_val = _read_table(data, cfg_path, "freeze")["value"]
+    if not isinstance(freeze_val, bool):
+        raise ValueError(f"{cfg_path}: [freeze].value must be a bool, got {freeze_val!r}")
+
+    protect_entry = data.get("protect")
+    if isinstance(protect_entry, dict):
+        protect_raw = _read_table(data, cfg_path, "protect")["value"]
+        if not isinstance(protect_raw, list) or not all(
+            isinstance(item, str) and item.strip() for item in protect_raw
+        ):
+            raise ValueError(f"{cfg_path}: [protect].value must be a list of non-empty strings")
+        protect = frozenset(protect_raw)
+    else:
+        raise ValueError(f"{cfg_path}: missing [protect] table")
+    if not protect:
+        raise ValueError(f"{cfg_path}: [protect].value must not be empty")
+
+    max_passes = _read_table(data, cfg_path, "max_passes")["value"]
+    if not isinstance(max_passes, int) or isinstance(max_passes, bool) or max_passes < 1:
+        raise ValueError(f"{cfg_path}: [max_passes].value must be an int >= 1, got {max_passes!r}")
+
+    tol_ms = _read_table(data, cfg_path, "start_match_tolerance_ms")["value"]
+    if not isinstance(tol_ms, int) or isinstance(tol_ms, bool) or tol_ms < 0:
+        raise ValueError(
+            f"{cfg_path}: [start_match_tolerance_ms].value must be an int >= 0, got {tol_ms!r}"
+        )
+
+    return ResponseConfig(
+        freeze=freeze_val,
+        protect=protect,
+        max_passes=max_passes,
+        start_match_tolerance_ms=tol_ms,
+    )
+
+
+def _read_btime_ns(proc_root: Path) -> int | None:
+    """Read system boot time (``btime`` in ``/proc/stat``, seconds since 1970 UTC) as ns.
+
+    proc_stat(5): ``btime`` is integer seconds since the Unix epoch (1-second resolution,
+    verified on this host). Returns None if unreadable or missing.
+    """
+    try:
+        text = (proc_root / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("btime "):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    return int(parts[1]) * NS_PER_SECOND
+                except ValueError:
+                    return None
+    return None
+
+
+@functools.cache
+def _default_btime_ns() -> int | None:
+    """Cache ``/proc/stat`` ``btime`` for the live ``/proc`` (boot time does not change)."""
+    return _read_btime_ns(_DEFAULT_PROC_ROOT)
+
+
+def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int] | None:
+    """Read ``(ppid, start_ns)`` for ``pid`` from ``/proc/<pid>/stat``, or None if missing.
+
+    Parses after the last ``')'`` so process names containing spaces or ``')'`` cannot shift
+    field positions, and converts ``starttime`` (field 22, clock ticks since boot via
+    ``SC_CLK_TCK``) plus ``btime`` (``/proc/stat``) into nanoseconds since 1970 UTC to match
+    ``ProcKey.start_ns`` (E113).
+    """
+    if pid <= 0:
+        return None
+    try:
+        raw = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    fields = raw[rparen + 1 :].split()
+    if len(fields) < _STAT_MIN_FIELDS_AFTER_COMM:
+        return None
+
+    try:
+        ppid = int(fields[_STAT_PPID_IDX])
+        start_ticks = int(fields[_STAT_STARTTIME_IDX])
+        clk_tck = int(os.sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError):
+        return None
+    if clk_tck <= 0:
+        return None
+
+    btime_ns = _default_btime_ns() if proc_root == _DEFAULT_PROC_ROOT else _read_btime_ns(proc_root)
+    if btime_ns is None:
+        return None
+
+    start_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
+    return ppid, start_ns
+
+
+def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
+    """Return numeric PIDs currently visible in ``/proc``."""
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return []
+    return [int(name) for name in names if name.isascii() and name.isdigit()]
+
+
+class Freezer:
+    """Contain an enrolled AI agent subtree by sending SIGSTOP and tracking frozen PIDs."""
+
+    def __init__(
+        self,
+        cfg: ResponseConfig,
+        state_path: Path,
+        *,
+        send_signal: SendSignal = os.kill,
+        read_stat: ReadStat = read_stat,
+        list_pids: ListPids = list_pids,
+        own_pid: int | None = None,
+    ) -> None:
+        self._cfg = cfg
+        self._state_path = Path(state_path)
+        self._send_signal = send_signal
+        self._read_stat = read_stat
+        self._list_pids = list_pids
+        self._own_pid = os.getpid() if own_pid is None else own_pid
+        self._tolerance_ns = cfg.start_match_tolerance_ms * NS_PER_MS
+
+    def target(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> ProcKey | None:
+        """Nearest ancestor (or ``trigger`` itself) with its own AI enrollment signal (E106 (d))."""
+        node = tree.get(trigger)
+        if node is None:
+            return None
+        root = enroll.root_of(trigger)
+        if root is None:
+            return None
+        signal_keys = {sig.key for sig in enroll.signals(root)}
+        for candidate in (node, *tree.ancestors(trigger)):
+            if candidate.key in signal_keys:
+                return candidate.key
+        return None
+
+    def freeze(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> FreezeResult:
+        """Stop the target agent subtree with SIGSTOP; idempotent per target (T39a)."""
+        target_key = self.target(trigger, tree, enroll)
+        if target_key is None:
+            return FreezeResult(target=None, stopped=(), blocked=False)
+
+        if not self._cfg.freeze:
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+
+        if target_key in set(self._load_state()):
+            return FreezeResult(target=target_key, stopped=(), blocked=True)
+
+        protected_pids = self._protected_pids()
+        if self._is_protected(target_key, tree, protected_pids):
+            log.warning("response: refusing to freeze protected target %s", target_key)
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+
+        # E106 (d): stop the target first so it cannot fork further children while we walk.
+        if not self._try_stop(target_key):
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+
+        stopped: list[ProcKey] = [target_key]
+        stopped_pids: set[int] = {target_key.pid}
+        failed_keys: set[ProcKey] = set()
+
+        for desc_key in self._live_descendants_bfs(target_key, tree):
+            if self._is_protected(desc_key, tree, protected_pids):
+                continue
+            if self._try_stop(desc_key):
+                stopped.append(desc_key)
+                stopped_pids.add(desc_key.pid)
+            else:
+                failed_keys.add(desc_key)
+
+        # Re-scan /proc to catch children forked between the tree snapshot and SIGSTOP.
+        for _ in range(self._cfg.max_passes):
+            candidates: dict[int, tuple[int, int]] = {}
+            for pid in self._list_pids():
+                if pid <= 1 or pid in stopped_pids or pid in protected_pids:
+                    continue
+                stat = self._read_stat(pid)
+                if stat is not None:
+                    candidates[pid] = stat
+
+            pass_stopped = False
+            progress = True
+            while progress:
+                progress = False
+                for pid, (ppid, proc_start) in list(candidates.items()):
+                    if ppid not in stopped_pids:
+                        continue
+                    del candidates[pid]
+                    cand_key = ProcKey(pid, proc_start)
+                    if cand_key in failed_keys or self._is_protected(cand_key, tree, protected_pids):
+                        continue
+                    if self._try_stop(cand_key):
+                        stopped.append(cand_key)
+                        stopped_pids.add(pid)
+                        progress = True
+                        pass_stopped = True
+                    else:
+                        failed_keys.add(cand_key)
+            if not pass_stopped:
+                break
+
+        self._record_frozen(stopped)
+        log.info("response: froze target %s (%d process(es))", target_key, len(stopped))
+        return FreezeResult(target=target_key, stopped=tuple(stopped), blocked=True)
+
+    def thaw_all(self) -> list[ProcKey]:
+        """Send SIGCONT to still-matching processes in ``frozen.json``; keep failed ones."""
+        entries = self._load_state()
+        if not entries:
+            return []
+
+        protected_pids = self._protected_pids()
+        thawed: list[ProcKey] = []
+        remaining: list[ProcKey] = []
+        for key in entries:
+            if key.pid <= 1 or key.pid in protected_pids:
+                continue
+            stat = self._read_stat(key.pid)
+            if stat is None:
+                continue
+            _, actual_start = stat
+            if not self._start_matches(key.start_ns, actual_start):
+                log.info(
+                    "response: pid %d start time mismatch on thaw (expected %d, got %d); skipping",
+                    key.pid,
+                    key.start_ns,
+                    actual_start,
+                )
+                continue
+            if self._send(key.pid, signal.SIGCONT):
+                thawed.append(key)
+            else:
+                remaining.append(key)
+
+        self._write_state(remaining)
+        log.info("response: thawed %d process(es)", len(thawed))
+        return thawed
+
+    # --- internals ---------------------------------------------------------------------------
+
+    def _start_matches(self, expected_start: int, actual_start: int) -> bool:
+        return abs(actual_start - expected_start) <= self._tolerance_ns
+
+    def _protected_pids(self) -> set[int]:
+        """PID 1, the sensor's own PID, and all of the sensor's ancestors from ``read_stat``."""
+        protected = {1, self._own_pid}
+        pid = self._own_pid
+        seen: set[int] = set()
+        while pid > 1 and pid not in seen:
+            seen.add(pid)
+            stat = self._read_stat(pid)
+            if stat is None:
+                break
+            ppid, _ = stat
+            if ppid <= 0:
+                break
+            protected.add(ppid)
+            pid = ppid
+        return protected
+
+    def _is_protected(self, key: ProcKey, tree: ProcessTree, protected_pids: set[int]) -> bool:
+        if key.pid <= 1 or key.pid in protected_pids:
+            return True
+        node = tree.get(key)
+        return node is not None and node.identity in self._cfg.protect
+
+    def _live_descendants_bfs(self, root_key: ProcKey, tree: ProcessTree) -> list[ProcKey]:
+        """Live descendants of ``root_key`` from ``tree`` in parent-before-child BFS order."""
+        root_node = tree.get(root_key)
+        if root_node is None:
+            return []
+        result: list[ProcKey] = []
+        queue: deque[ProcKey] = deque(root_node.children)
+        seen: set[ProcKey] = {root_key}
+        while queue:
+            key = queue.popleft()
+            if key in seen:
+                continue
+            seen.add(key)
+            node = tree.get(key)
+            if node is None:
+                continue
+            if node.exited_ns is None:
+                result.append(key)
+            queue.extend(node.children)
+        return result
+
+    def _try_stop(self, key: ProcKey) -> bool:
+        stat = self._read_stat(key.pid)
+        if stat is None:
+            return False
+        _, actual_start = stat
+        if not self._start_matches(key.start_ns, actual_start):
+            log.info(
+                "response: pid %d start time mismatch (expected %d, got %d); skipping SIGSTOP",
+                key.pid,
+                key.start_ns,
+                actual_start,
+            )
+            return False
+        return self._send(key.pid, signal.SIGSTOP)
+
+    def _send(self, pid: int, sig: int) -> bool:
+        try:
+            self._send_signal(pid, sig)
+        except OSError as exc:
+            log.warning("response: failed to send signal %d to pid %d: %s", sig, pid, exc)
+            return False
+        return True
+
+    def _load_state(self) -> list[ProcKey]:
+        if not self._state_path.is_file():
+            return []
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            log.warning("response: failed to read %s: %s", self._state_path, exc)
+            return []
+        if not isinstance(raw, list):
+            log.warning("response: expected JSON list in %s, got %s", self._state_path, type(raw).__name__)
+            return []
+
+        seen: set[ProcKey] = set()
+        entries: list[ProcKey] = []
+        for item in raw:
+            if (
+                isinstance(item, list)
+                and len(item) == 2
+                and isinstance(item[0], int)
+                and not isinstance(item[0], bool)
+                and isinstance(item[1], int)
+                and not isinstance(item[1], bool)
+            ):
+                key = ProcKey(item[0], item[1])
+                if key not in seen:
+                    seen.add(key)
+                    entries.append(key)
+        return entries
+
+    def _record_frozen(self, stopped: Sequence[ProcKey]) -> None:
+        if not stopped:
+            return
+        existing = self._load_state()
+        seen = set(existing)
+        merged = list(existing)
+        for key in stopped:
+            if key not in seen:
+                seen.add(key)
+                merged.append(key)
+        self._write_state(merged)
+
+    def _write_state(self, entries: Sequence[ProcKey]) -> None:
+        """Write ``frozen.json`` atomically via a temp file + fsync + os.replace."""
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_path.with_name(f".{self._state_path.name}.{os.getpid()}.tmp")
+        payload = json.dumps([[k.pid, k.start_ns] for k in entries]).encode("utf-8")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self._state_path)
