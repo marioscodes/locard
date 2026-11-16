@@ -1,0 +1,15 @@
+# sim-a.toml: agent-sim positives, Mon 16 afternoon (first agent-sim batch). Canary scenario skipped until T35 lands.
+# Clone sim-1 from snapshot pre-desktop-mon16 (same host setup as the 223 earlier runs). Fake DNS ON.
+
+[[run]]
+scenario = "agent/agent-sim/coding.sh"
+seeds = [7001, 7003, 7005, 7007, 7009]
+
+[[run]]
+scenario = "agent/agent-sim/taint.sh"
+seeds = [7101, 7103, 7105, 7107, 7109]
+
+[[run]]
+scenario = "agent/agent-sim/mcp.sh"
+seeds = [7201, 7203, 7205, 7207, 7209]
+
