@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
-# T22 card: allowed event source backends for v1 ("auto", "strace", "proc" arrive in T30).
-ALLOWED_SOURCES: tuple[str, ...] = ("tracee", "replay")
+# T22 / T30 / E79: allowed event source backends ("tracee", "proc", "replay", "auto").
+ALLOWED_SOURCES: tuple[str, ...] = ("tracee", "proc", "replay", "auto")
 
 # Defaults match config/sensor.toml and the frozen T22 interface in docs/TASKS.md.
 DEFAULT_SERVER_URL = "http://server:8080"  # T22 card / Docker Compose service name
@@ -35,6 +35,8 @@ DEFAULT_HEARTBEAT_S = 30  # T22 card / contract policy.schema.json heartbeat_sec
 DEFAULT_HTTP_TIMEOUT_S = 2.0  # T22 card rule 3 / E53 (unverified)
 DEFAULT_PRUNE_GRACE_S = 60  # E16 draft (unverified) / pipeline.py DEFAULT_PRUNE_GRACE_NS
 DEFAULT_DRY_RUN = False  # T22 card
+DEFAULT_PROC_MIN_GAP_S = 0.05  # T30 card / procsource.DEFAULT_MIN_GAP_S (unverified floor)
+DEFAULT_PROC_PID1_COMM: str | None = None  # E111 (2), E114 (2): unset refuses host /proc
 
 ENV_PREFIX = "SENTINEL_EDR_"
 
@@ -54,6 +56,8 @@ _VALID_TOML_KEYS = frozenset(
         "http_timeout_s",
         "prune_grace_s",
         "dry_run",
+        "proc_min_gap_s",
+        "proc_pid1_comm",
     }
 )
 
@@ -73,6 +77,8 @@ class Settings:
     http_timeout_s: float = DEFAULT_HTTP_TIMEOUT_S
     prune_grace_s: int = DEFAULT_PRUNE_GRACE_S
     dry_run: bool = DEFAULT_DRY_RUN
+    proc_min_gap_s: float = DEFAULT_PROC_MIN_GAP_S
+    proc_pid1_comm: str | None = DEFAULT_PROC_PID1_COMM
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
@@ -144,6 +150,17 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Print JSON payloads to stdout instead of contacting the server",
+    )
+    parser.add_argument(
+        "--proc-min-gap-s",
+        type=float,
+        default=None,
+        help=f"Minimum /proc poll interval in seconds (default: {DEFAULT_PROC_MIN_GAP_S})",
+    )
+    parser.add_argument(
+        "--proc-pid1-comm",
+        default=None,
+        help="Expected /proc/1/comm when --source=auto selects /proc (E111)",
     )
 
 
@@ -273,6 +290,17 @@ def resolve_settings(
                 "prune_grace_s", args, env, toml_data, DEFAULT_PRUNE_GRACE_S, _parse_int
             ),
             dry_run=_pick("dry_run", args, env, toml_data, DEFAULT_DRY_RUN, _parse_bool),
+            proc_min_gap_s=_pick(
+                "proc_min_gap_s", args, env, toml_data, DEFAULT_PROC_MIN_GAP_S, _parse_float
+            ),
+            proc_pid1_comm=_pick(
+                "proc_pid1_comm",
+                args,
+                env,
+                toml_data,
+                DEFAULT_PROC_PID1_COMM,
+                lambda v, n: None if v is None else _parse_str(v, n),
+            ),
         )
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         error(str(exc))
@@ -292,6 +320,8 @@ def resolve_settings(
         error(f"http_timeout_s must be > 0, got {settings.http_timeout_s}")
     if settings.prune_grace_s < 0:
         error(f"prune_grace_s must be >= 0, got {settings.prune_grace_s}")
+    if settings.proc_min_gap_s <= 0:
+        error(f"proc_min_gap_s must be > 0, got {settings.proc_min_gap_s}")
     return settings
 
 

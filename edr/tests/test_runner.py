@@ -508,3 +508,42 @@ def test_run_replay_is_rebased_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
     five_s_ns = 5 * 1_000_000_000
     assert before_ns - five_s_ns <= rebase_to_ns <= after_ns + five_s_ns
     assert kwargs.get("speed") == 1.0
+
+
+def test_auto_missing_file_is_clean_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # T30 fix round (docs/TASKS.md). The card says tests/test_main.py; that file does not exist,
+    # so the row lives here, next to the other `run` command tests.
+    import sentinel_edr.__main__ as main_mod
+
+    # Nothing usable: no Tracee file, no replay file, and /proc is not agent-sim's namespace
+    # (E111 (2): PID 1 of the machine running the tests is not called this; E85 env name).
+    monkeypatch.setenv("SENTINEL_EDR_PROC_PID1_COMM", "no-such-pid1")
+    # Safety net for code that still picks a source: never poll the real /proc, never loop.
+    monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]), raising=False)
+    monkeypatch.setattr(main_mod, "build_canary_watch", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(main_mod.runner, "run", lambda *a, **k: 0)
+
+    argv = [
+        "run",
+        "--source",
+        "auto",
+        "--input",
+        str(tmp_path / "missing.ndjson"),
+        "--dry-run",
+        "--state-dir",
+        str(tmp_path / "state"),
+    ]
+    try:
+        rc = main_mod.main(argv)
+    except SystemExit as exc:  # argparse-style exit is fine; any other exception is a traceback
+        rc = exc.code
+
+    assert rc == 2
+    err_lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(err_lines) == 1, err_lines
+    assert "error" in err_lines[0].lower()
+    assert "Traceback" not in err_lines[0]

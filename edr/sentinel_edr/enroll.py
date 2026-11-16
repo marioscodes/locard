@@ -48,16 +48,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sentinel_edr.config import config_path
-from sentinel_edr.events import AnyEvent, Connect, FileOpen, ProcKey
+from sentinel_edr.events import AnyEvent, Connect, EnvKey, FileOpen, ProcKey
 from sentinel_edr.netmap import NetMap
 from sentinel_edr.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
-# T9 card / E39: the three signal kinds.
+# T9 card / E39: the three signal kinds, plus E103 env_key in degraded /proc mode.
 AI_DOMAIN = "ai_domain"
 MODEL_FILE = "model_file"
 AI_CONFIG = "ai_config"
+ENV_KEY = "env_key"
 
 # A home directory in a FileOpen path: /root or /home/<user>. This is the Linux default layout
 # (useradd's HOME=/home, FHS 3.0 for /root); a user with a home elsewhere is missed (unverified
@@ -87,6 +88,12 @@ class AiConfigRule:
 
 
 @dataclass(frozen=True)
+class EnvKeyRule:
+    label: str  # e.g. "openai"
+    names: frozenset[str]  # exact environment variable names (E103; never values)
+
+
+@dataclass(frozen=True)
 class AiSignalRules:
     ai_domains: frozenset[str]  # enrolling domains only; lower case, no trailing dot
     model_files: tuple[ModelFileRule, ...]
@@ -94,6 +101,8 @@ class AiSignalRules:
     # E66/E70 (T17): EVERY listed domain -> vendor, enrolling or not. Defaults to empty so older
     # callers that build rules by hand still work.
     destinations: tuple[tuple[str, str], ...] = ()
+    # E103 (T30): environment variable names -> label. Defaults to empty for older callers.
+    env_keys: tuple[EnvKeyRule, ...] = ()
 
     def ai_destination_for(self, name: str) -> str | None:
         """The listed AI domain (enrolling or not) that ``name`` equals or is a subdomain of.
@@ -166,6 +175,15 @@ def _ai_config_rule(label: str, entry: dict) -> AiConfigRule:
     return AiConfigRule(label=label, patterns=patterns)
 
 
+def _env_key_rule(label: str, entry: dict) -> EnvKeyRule:
+    _check_label(ENV_KEY, label)
+    _check_source(ENV_KEY, label, entry)
+    names = tuple(str(n) for n in entry.get("names", []))
+    if not names or any(not n or "=" in n for n in names):
+        raise ValueError(f"{ENV_KEY}.{label}: 'names' must be a non-empty list of env variable names")
+    return EnvKeyRule(label=label, names=frozenset(names))
+
+
 def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
     """Read ai_domains.toml (T11c, T17): (enrolling domains, every domain with its vendor).
 
@@ -202,7 +220,7 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
     domains_path = domains_path if domains_path is not None else config_path("ai_domains.toml")
 
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = set(data) - {MODEL_FILE, AI_CONFIG}
+    unknown = set(data) - {MODEL_FILE, AI_CONFIG, ENV_KEY}
     if unknown:
         raise ValueError(f"{path}: unknown sections {sorted(unknown)}")
     enrolling, destinations = _load_ai_domains(domains_path)
@@ -211,6 +229,7 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
         destinations=destinations,
         model_files=tuple(_model_file_rule(k, v) for k, v in data.get(MODEL_FILE, {}).items()),
         ai_configs=tuple(_ai_config_rule(k, v) for k, v in data.get(AI_CONFIG, {}).items()),
+        env_keys=tuple(_env_key_rule(k, v) for k, v in data.get(ENV_KEY, {}).items()),
     )
 
 
@@ -345,6 +364,13 @@ class Enrollment:
             label = _model_file_label(self._rules, ev.pathname, self._read_file)
             if label is not None:
                 return [(MODEL_FILE, label)]
+        if isinstance(ev, EnvKey):
+            ev_names = set(ev.names)
+            return [
+                (ENV_KEY, rule.label)
+                for rule in self._rules.env_keys
+                if rule.names & ev_names
+            ]
         return []
 
     def _ancestors(self, key: ProcKey) -> list[ProcKey]:

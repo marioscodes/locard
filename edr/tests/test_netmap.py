@@ -311,3 +311,24 @@ def test_protection_unchanged_with_askers(caplog):
     assert nm_full.names_for("2.2.2.2", 30, proc_b) == frozenset({"two.ai.example"})
     assert nm_full.names_for("3.3.3.3", 30, proc_c) == frozenset({"three.ai.example"})
     assert any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+# --- T30 fix round (docs/TASKS.md "Fix round"; review of d204082 in docs/REVIEW-latest.md) ---
+
+
+def test_seed_requires_resolved_by_sensor():
+    nm = NetMap()
+    with pytest.raises(ValueError):
+        nm.seed("mock-ai", ["10.0.0.5"], 100, resolved_by_sensor=False)
+    # and nothing was stored on the way out
+    assert nm.names_for("10.0.0.5", 100, PROC) == frozenset()
+
+
+def test_names_for_asker_is_required():
+    # T33's interface (E89): names_for(addr, now_ns, asker). A default would let a caller
+    # forget the asker and silently get no per-process names.
+    nm = NetMap()
+    nm.apply(dns_answer(100, PROC, "api.openai.com", "1.2.3.4"), PROC)
+    with pytest.raises(TypeError):
+        nm.names_for("1.2.3.4", 100)
+    assert nm.names_for("1.2.3.4", 100, PROC) == frozenset({"api.openai.com"})

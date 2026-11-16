@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import heapq
+import logging
 import os
 import select
 import stat
@@ -42,6 +43,8 @@ from typing import IO
 
 from .events import AnyEvent, Fork
 from .reader import ReadStats, parse_lines, replay
+
+log = logging.getLogger(__name__)
 
 Source = Iterator[AnyEvent | None]  # None = nothing arrived for poll_s (an idle tick)
 
@@ -64,6 +67,82 @@ class SourceStats:
     late: int = 0  # events older than one reorder had already emitted (emitted anyway)
     forced: int = 0  # E83: events emitted early because reorder reached max_held
     dropped_own: int = 0  # events from our own pids, dropped by drop_pids
+    proc_errors: int = 0  # E102: unreadable /proc entries skipped by proc_source
+
+
+def _proc_readable(proc_root: Path) -> bool:
+    """True when ``proc_root`` exists and its entries can be listed."""
+    if not proc_root.is_dir():
+        return False
+    try:
+        os.listdir(proc_root)
+        return True
+    except OSError:
+        return False
+
+
+def _read_pid1_comm(proc_root: Path) -> str | None:
+    """Read PID 1's comm from ``proc_root/1/comm`` (or ``stat`` fallback), else None."""
+    try:
+        return (proc_root / "1" / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    try:
+        raw = (proc_root / "1" / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lparen, rparen = raw.find("("), raw.rfind(")")
+    if lparen >= 0 and rparen > lparen:
+        return raw[lparen + 1 : rparen]
+    return None
+
+
+def pick_source(
+    *,
+    tracee_path: Path | None,
+    proc_root: Path = Path("/proc"),
+    replay_paths: Sequence[Path] = (),
+    proc_pid1_comm: str | None = None,
+) -> str:
+    """Choose the best available event source (E79, E88, E102, E111, E114): tracee -> proc -> replay.
+
+    Why: ``--source auto`` lets the same image run with eBPF when ``tracee`` is present,
+    fall back to ``/proc`` polling inside ``agent-sim``'s shared PID namespace without extra
+    capabilities, or fall back to a labelled replay. Requiring ``proc_pid1_comm`` to match
+    ``/proc/1/comm`` ensures ``auto`` never polls a whole host ``/proc`` (host poller is on
+    the roadmap, E79) and avoids reading developer processes' environment variable names.
+    """
+    if tracee_path is not None and tracee_path.exists() and not tracee_path.is_dir():
+        log.info("source: picked tracee (%s)", tracee_path)
+        return "tracee"
+
+    tracee_reason = "no tracee input path configured" if tracee_path is None else f"{tracee_path} missing"
+    if not proc_pid1_comm:
+        proc_reason = "proc_pid1_comm not set"
+    elif not _proc_readable(proc_root):
+        proc_reason = f"{proc_root} not readable"
+    else:
+        pid1_comm = _read_pid1_comm(proc_root)
+        if pid1_comm == proc_pid1_comm:
+            log.info(
+                "source: picked proc (%s; PID 1 comm %r matches; %s)",
+                proc_root,
+                pid1_comm,
+                tracee_reason,
+            )
+            return "proc"
+        if pid1_comm is None:
+            proc_reason = f"PID 1 comm unreadable (expected {proc_pid1_comm!r})"
+        else:
+            proc_reason = f"PID 1 comm is {pid1_comm!r}, expected {proc_pid1_comm!r}"
+
+    if any(p.is_file() for p in replay_paths):
+        log.info("source: picked replay (%s; /proc skipped: %s)", tracee_reason, proc_reason)
+        return "replay"
+
+    raise FileNotFoundError(
+        f"no available event source ({tracee_reason}; /proc skipped: {proc_reason}; no replay file)"
+    )
 
 
 def _is_regular_file(stream: IO[bytes]) -> bool:

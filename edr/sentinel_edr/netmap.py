@@ -127,6 +127,8 @@ class NetMap:
         self._max_entries = max_entries
         self._unprotected: OrderedDict[str, _Entry] = OrderedDict()  # oldest refresh first
         self._protected: OrderedDict[str, _Entry] = OrderedDict()  # earliest protected_until first
+        # E100, E102: sensor-resolved addr -> domain names; never expire, match any asker.
+        self._seeded: dict[str, set[str]] = {}
 
     def apply(self, ev: Dns, asker: ProcKey | None) -> None:
         """Learn IP -> names for ``asker`` from a DNS response. Questions and unknown askers ignored."""
@@ -155,19 +157,49 @@ class NetMap:
             # The record's name plus every asked/intermediate name that CNAMEs to it.
             self._store(addr, _walk([name], reverse) & solicited, ev.ts_ns, asker)
 
+    def seed(
+        self,
+        domain: str,
+        addrs: Iterable[str],
+        now_ns: int,
+        *,
+        resolved_by_sensor: bool = True,
+    ) -> None:
+        """Pre-populate IP -> ``domain`` resolved by the sensor at startup (E100, E102).
+
+        Why: degraded ``/proc`` polling sees no DNS packets, so startup seeds private/loopback
+        AI endpoints (E108). Seeded entries sit outside the dynamic LRU/expiry tables so
+        E33/E37 eviction and TTL stay untouched, never expire, and match any asking process.
+        Only ``resolved_by_sensor=True`` is valid here because non-sensor resolutions need
+        per-process DNS attribution (E89).
+        """
+        _ = now_ns  # kept in signature per E102; seeded entries do not expire
+        if not resolved_by_sensor:
+            raise ValueError("NetMap.seed requires resolved_by_sensor=True")
+        norm_domain = _norm_name(domain)
+        if not norm_domain:
+            return
+        for raw_addr in addrs:
+            addr = _norm_addr(raw_addr)
+            if addr is None:
+                log.debug("netmap: skipping seeded bad address %r for %s", raw_addr, domain)
+                continue
+            self._seeded.setdefault(addr, set()).add(norm_domain)
+
     def names_for(self, addr: str, now_ns: int, asker: ProcKey) -> frozenset[str]:
-        """Names ``asker`` saw for this IP within `hold_ns` before `now_ns`. Empty if none."""
+        """Names ``asker`` saw for this IP within `hold_ns` before `now_ns`, plus seeded names."""
         key = _norm_addr(addr)
         if key is None:
             return frozenset()
+        seeded = self._seeded.get(key)
+        result: set[str] = set(seeded) if seeded is not None else set()
         entry = self._protected.get(key) or self._unprotected.get(key)
-        if entry is None:
-            return frozenset()
-        return frozenset(
-            n
-            for n, askers in entry.names.items()
-            if (seen := askers.get(asker)) is not None and now_ns - seen <= self._hold_ns
-        )
+        if entry is not None:
+            for n, askers in entry.names.items():
+                seen = askers.get(asker)
+                if seen is not None and now_ns - seen <= self._hold_ns:
+                    result.add(n)
+        return frozenset(result)
 
     # --- internals ---------------------------------------------------------------------
 

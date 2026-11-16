@@ -133,6 +133,16 @@ class Pipeline:
         self._last_prune_ns: int | None = None
         self.stats = PipelineStats()
 
+    @property
+    def netmap(self) -> NetMap:
+        """Public accessor for the sensor's IP-to-domain table (startup seeding, E100)."""
+        return self._netmap
+
+    @property
+    def ai_rules(self) -> AiSignalRules:
+        """Public accessor for loaded AI signal and domain rules."""
+        return self._ai_rules
+
     def feed(self, ev: AnyEvent) -> list[dict]:
         """Process one event and return ``agent-event`` payloads ready for ``EventQueue.put``."""
         self.stats.events += 1
