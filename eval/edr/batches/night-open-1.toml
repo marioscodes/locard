@@ -1,0 +1,18 @@
+# night-open-1.toml: hard negatives on the open network (T31).
+# Run with the fake AI DNS ON (`sudo ./dev/vm/fakeai-setup.sh on`): AI names go to the fake endpoint, all other traffic is real.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-1.toml
+
+[[run]]
+scenario = "ai-no-agent/python/commit-message.sh"
+seeds = [2001, 2002, 2003, 2004, 2005]
+net = "open"
+
+[[run]]
+scenario = "ai-no-agent/python/pytest-api.sh"
+seeds = [2101, 2102, 2103, 2104, 2105]
+net = "open"
+
+[[run]]
+scenario = "ai-no-agent/python/ide-helper.sh"
+seeds = [2201, 2202, 2203, 2204, 2205]
+net = "open"

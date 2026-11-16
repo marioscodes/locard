@@ -23,8 +23,9 @@ Why it is built this way.
 - Each run gets a `run_id` that run-one.sh puts in the scenario's own command line, so
   `find_scenario_root` can pick the scenario's process tree out of a recording that also holds
   sshd, Docker and Tracee itself.
-- Runs are grouped by network mode (`net:` header), because changing it means restarting the
-  VM (`vm.sh` sets `NET_RESTRICT` at start). One restart per change, not per run.
+- Runs are grouped by effective network mode (`[[run]]` `net` override if set, else the `net:`
+  header), because changing it means restarting the VM (`vm.sh` sets `NET_RESTRICT` at start).
+  One restart per change, not per run.
 - Run names are deterministic (`<family>-<script stem>-s<seed>`, repeats get `-2`, `-3`), so a
   batch that stopped halfway resumes by skipping names whose session file says `outcome: ok`.
 
@@ -96,10 +97,11 @@ class ScenarioMeta:
 
 @dataclass(frozen=True)
 class RunSpec:
-    """One run of a batch: a scenario path (relative to the scenarios root) and one seed."""
+    """One run of a batch: a scenario path (relative to the scenarios root), one seed, and an optional net override."""
 
     scenario: str
     seed: int
+    net: str | None = None
 
 
 @dataclass(frozen=True)
@@ -186,10 +188,12 @@ def parse_header(text: str, schema: dict) -> ScenarioMeta:
 
 
 def load_batch(path: str | Path) -> list[RunSpec]:
-    """Read a batch file: `[[run]]` tables with `scenario = "..."` and `seeds = [1, 2, 3]`.
+    """Read a batch file: `[[run]]` tables with `scenario`, `seeds`, and optional `net`.
 
     Each seed becomes one run, in file order. Raises ValueError on a malformed entry.
     """
+    schema = load_schema()
+    allowed_net = schema["allowed"]["net"]
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     entries = data.get("run", [])
     if not isinstance(entries, list):
@@ -208,7 +212,12 @@ def load_batch(path: str | Path) -> list[RunSpec]:
             isinstance(s, int) and not isinstance(s, bool) and s >= 0 for s in seeds
         ):
             raise ValueError(f"run {i}: 'seeds' must be a non-empty list of whole numbers >= 0")
-        runs.extend(RunSpec(scenario, seed) for seed in seeds)
+        net = entry.get("net")
+        if net is not None and (not isinstance(net, str) or net not in allowed_net):
+            raise ValueError(
+                f"run {i} ({scenario}): 'net' must be one of {allowed_net}, got {net!r}"
+            )
+        runs.extend(RunSpec(scenario, seed, net) for seed in seeds)
     if not runs:
         raise ValueError(f"{path}: no [[run]] entries")
     return runs
@@ -260,7 +269,7 @@ def plan(
     kill_after = schema["runner"]["kill_after_s"]
 
     metas: dict[str, ScenarioMeta] = {}
-    named: list[tuple[RunSpec, ScenarioMeta, str]] = []
+    named: list[tuple[RunSpec, ScenarioMeta, str, str]] = []
     seen: dict[str, int] = {}
     for run in runs:
         if run.scenario not in metas:
@@ -275,18 +284,19 @@ def plan(
         # Repeats get -2, -3 in batch order, before skipping, so names stay stable on resume.
         name = base if seen[base] == 1 else f"{base}-{seen[base]}"
         if name not in recorded:
-            named.append((run, meta, name))
+            effective_net = run.net if run.net is not None else meta.net
+            named.append((run, meta, name, effective_net))
 
     group_order: list[str] = []
-    for _, meta, _ in named:
-        if meta.net not in group_order:
-            group_order.append(meta.net)
+    for _, _, _, effective_net in named:
+        if effective_net not in group_order:
+            group_order.append(effective_net)
 
     steps: list[Step] = []
     for g, net in enumerate(group_order):
         if g > 0:
             steps.append(net_step(net))
-        for run, meta, name in (x for x in named if x[1].net == net):
+        for run, meta, name, _ in (x for x in named if x[3] == net):
             run_id = new_id()
             labels = {
                 "driver": "script",
@@ -294,7 +304,7 @@ def plan(
                 "family": meta.family,
                 "scenario": run.scenario,
                 "user": meta.user,
-                "net": meta.net,
+                "net": net,
                 "ai_agent": meta.ai_agent,
                 "exfil": meta.exfil,
                 "seed": run.seed,

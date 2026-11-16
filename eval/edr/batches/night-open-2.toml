@@ -1,0 +1,317 @@
+# night-open-2.toml: real-network benign + benign soak, all on the open network (T31).
+# Run with the fake AI DNS OFF (`sudo ./dev/vm/fakeai-setup.sh off`): every name resolves for real.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2.toml
+
+# ---- benign/net from mon-night.toml (35 runs) ----
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [1301, 1302, 1303, 1304, 1305]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [1401, 1402, 1403, 1404, 1405]
+net = "open"
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [1501, 1502, 1503, 1504, 1505]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [1601, 1602, 1603, 1604, 1605]
+net = "open"
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [1701, 1702, 1703, 1704, 1705]
+net = "open"
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [1801, 1802, 1803, 1804, 1805]
+net = "open"
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [1901, 1902, 1903, 1904, 1905]
+net = "open"
+
+# ---- soak-1.toml (55 runs, same order and seeds) ----
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3401]
+net = "open"
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3001]
+net = "open"
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3601]
+net = "open"
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3201]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3301]
+net = "open"
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3501]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3101]
+net = "open"
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3202]
+net = "open"
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3502]
+net = "open"
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3002]
+net = "open"
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3602]
+net = "open"
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3402]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3102]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3302]
+net = "open"
+
+[[run]]
+scenario = "benign/net/requests-env.sh"
+seeds = [3503]
+net = "open"
+
+[[run]]
+scenario = "benign/net/npm-install.sh"
+seeds = [3103]
+net = "open"
+
+[[run]]
+scenario = "benign/net/dev-server.sh"
+seeds = [3603]
+net = "open"
+
+[[run]]
+scenario = "benign/net/pip-install.sh"
+seeds = [3003]
+net = "open"
+
+[[run]]
+scenario = "benign/net/google-apis.sh"
+seeds = [3303]
+net = "open"
+
+[[run]]
+scenario = "benign/net/git-clone.sh"
+seeds = [3203]
+net = "open"
+
+[[run]]
+scenario = "benign/net/web-docs.sh"
+seeds = [3403]
+net = "open"
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4101]
+net = "open"
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3701]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4501]
+net = "open"
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4201]
+net = "open"
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3801]
+net = "open"
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4401]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4502]
+net = "open"
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3901]
+net = "open"
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4301]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4503]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4001]
+net = "open"
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3702]
+net = "open"
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4102]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4504]
+net = "open"
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4302]
+net = "open"
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4202]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4505]
+net = "open"
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3802]
+net = "open"
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3902]
+net = "open"
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4402]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4506]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4002]
+net = "open"
+
+[[run]]
+scenario = "benign/build/make-c.sh"
+seeds = [4203]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4507]
+net = "open"
+
+[[run]]
+scenario = "benign/python/watch-tests.sh"
+seeds = [3703]
+net = "open"
+
+[[run]]
+scenario = "benign/node/npm-test.sh"
+seeds = [4303]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4508]
+net = "open"
+
+[[run]]
+scenario = "benign/git/feature-branch.sh"
+seeds = [4103]
+net = "open"
+
+[[run]]
+scenario = "benign/ci/bash-lc-pipeline.sh"
+seeds = [3803]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4509]
+net = "open"
+
+[[run]]
+scenario = "benign/shebang/direct-scripts.sh"
+seeds = [4403]
+net = "open"
+
+[[run]]
+scenario = "benign/python/pytest-runs.sh"
+seeds = [3903]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/explore-repo.sh"
+seeds = [4003]
+net = "open"
+
+[[run]]
+scenario = "benign/shell/idle.sh"
+seeds = [4510]
+net = "open"

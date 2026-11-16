@@ -78,6 +78,8 @@ scenario = "benign/git/feature-branch.sh"   # relative to eval/edr/scenarios/
 seeds = [1, 2, 3]                           # one recording per seed
 ```
 
+An optional `net = "open"` or `net = "restricted"` on a `[[run]]` overrides the scenario header's `net` for that run only (any other value is an error). The runner groups runs and writes the recording's `net` metadata using this effective mode.
+
 ### What gets written
 
 Run names: `<family>-<script stem>-s<seed>`, e.g. `git-feature-branch-s1`. The same scenario and seed twice in a batch gives `...-s1-2`, `...-s1-3`.

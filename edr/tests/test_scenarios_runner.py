@@ -13,6 +13,7 @@ from sentinel_edr.events import ProcKey
 from tests.factories import exec_
 from tools.scenarios import (
     ScenarioMeta,
+    Step,
     execute,
     find_scenario_root,
     load_batch,
@@ -64,10 +65,24 @@ def _write_scenario(root: Path, rel_path: str, **header_kwargs) -> Path:
     return path
 
 
-def _write_batch(path: Path, entries: list[tuple[str, list[int]]]) -> Path:
-    blocks = [f'[[run]]\nscenario = "{scenario}"\nseeds = {seeds!r}\n' for scenario, seeds in entries]
+def _write_batch(
+    path: Path,
+    entries: list[tuple[str, list[int]] | tuple[str, list[int], str]],
+) -> Path:
+    blocks = []
+    for entry in entries:
+        scenario, seeds = entry[0], entry[1]
+        lines = ["[[run]]", f'scenario = "{scenario}"', f"seeds = {seeds!r}"]
+        if len(entry) == 3:
+            lines.append(f'net = "{entry[2]}"')
+        blocks.append("\n".join(lines) + "\n")
     path.write_text("\n".join(blocks), encoding="utf-8")
     return path
+
+
+def _step_meta(step: Step) -> dict:
+    arg = next(a for a in step.cmd if a.startswith("META_EXTRA="))
+    return json.loads(arg.split("=", 1)[1])
 
 
 def _seq_id(prefix: str = "run"):
@@ -290,3 +305,82 @@ def test_find_scenario_root_by_run_id():
         argv=["bash", "run-one.sh", "--run-id", run_id, "--user", "dev"],
     )
     assert find_scenario_root([other, target], run_id, uid=1000) == ProcKey(200, 20)
+
+
+def test_run_net_override_groups_by_effective_mode(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(tmp_path, rel, family="git", net="restricted")
+    batch = _write_batch(
+        tmp_path / "batch.toml",
+        [
+            (rel, [1]),
+            (rel, [2], "open"),
+        ],
+    )
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    net_indices = [i for i, s in enumerate(steps) if s.kind == "net"]
+    assert len(net_indices) == 1
+    split = net_indices[0]
+    assert steps[split].cmd[-1] == "open"
+
+    before = [(s.run_name, _step_meta(s)["net"]) for s in steps[:split] if s.kind == "record"]
+    after = [(s.run_name, _step_meta(s)["net"]) for s in steps[split + 1 :] if s.kind == "record"]
+    assert before == [("git-feature-branch-s1", "restricted")]
+    assert after == [("git-feature-branch-s2", "open")]
+
+
+def test_run_net_override_in_metadata(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    _write_scenario(tmp_path, rel, family="git", net="restricted")
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1], "open")])
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    record_steps = [s for s in steps if s.kind == "record"]
+    assert len(record_steps) == 1
+    assert _step_meta(record_steps[0])["net"] == "open"
+
+
+def test_run_without_net_uses_header(tmp_path):
+    _write_scenario(tmp_path, "benign/git/restr.sh", family="git", net="restricted")
+    _write_scenario(tmp_path, "benign/git/open.sh", family="git", net="open")
+    batch = _write_batch(
+        tmp_path / "batch.toml",
+        [
+            ("benign/git/restr.sh", [1]),
+            ("benign/git/open.sh", [2]),
+        ],
+    )
+    steps = plan(load_batch(batch), tmp_path, recorded=set(), new_id=_seq_id())
+
+    by_name = {s.run_name: _step_meta(s)["net"] for s in steps if s.kind == "record"}
+    assert by_name == {
+        "git-restr-s1": "restricted",
+        "git-open-s2": "open",
+    }
+
+
+def test_run_net_invalid_value(tmp_path):
+    rel = "benign/git/feature-branch.sh"
+    batch = _write_batch(tmp_path / "batch.toml", [(rel, [1], "wifi")])
+    with pytest.raises(ValueError) as exc_info:
+        load_batch(batch)
+    msg = str(exc_info.value)
+    assert rel in msg
+    assert "wifi" in msg
+
+
+def test_night_open_batches_parse():
+    batches_root = SCHEMA_PATH.parents[1] / "batches"
+    scenarios_root = SCHEMA_PATH.parent
+    for name in ("night-open-1.toml", "night-open-2.toml"):
+        batch_path = batches_root / name
+        assert batch_path.is_file(), f"missing {batch_path}"
+        runs = load_batch(batch_path)
+        assert runs, f"{name} has no runs"
+        steps = plan(runs, scenarios_root, recorded=set(), new_id=_seq_id())
+        record_nets = [_step_meta(s)["net"] for s in steps if s.kind == "record"]
+        assert record_nets and set(record_nets) == {"open"}, (
+            f"{name}: expected all runs open, got {set(record_nets)}"
+        )
+        assert not [s for s in steps if s.kind == "net"], f"{name}: unexpected network restart step"
