@@ -36,7 +36,7 @@ from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
 from sentinel_edr.config import config_path
 from sentinel_edr.enroll import read_file_head
 from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.pipeline import Pipeline, default_detectors
+from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
 from sentinel_edr.reader import ReadStats, replay
 from sentinel_edr.response import Freezer, ResponseConfig, SendSignal, load_response_config
@@ -111,7 +111,7 @@ def _replay_file(path: Path) -> dict:
     pipeline = Pipeline(
         agent_id=REPLAY_AGENT_ID,
         policy_version=lambda: REPLAY_POLICY_VERSION,
-        detectors=default_detectors(),
+        detectors=None,
     )
 
     next_tick_ns: int | None = None
@@ -331,7 +331,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 policy_version=lambda: 1,
                 config_dir=settings.config_dir,
                 manifest_path=manifest_path,
-                detectors=default_detectors(settings.config_dir),
+                detectors=None,
                 prune_grace_ns=settings.prune_grace_s * NS_PER_S,
                 read_file=live_reader,
                 responder=_freeze_agent if freezer is not None else None,

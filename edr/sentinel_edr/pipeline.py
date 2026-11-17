@@ -35,6 +35,11 @@ from sentinel_edr import report
 from sentinel_edr.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
 from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from sentinel_edr.detectors.base import Detector, Finding
+from sentinel_edr.detectors.lineage import (
+    LineageDetector,
+    load_lineage_config,
+    load_lineage_model,
+)
 from sentinel_edr.detectors.taint import (
     Flow,
     SensitiveRules,
@@ -68,14 +73,37 @@ DEFAULT_PRUNE_EVERY_NS = 10 * 10**9
 DEFAULT_PRUNE_GRACE_NS = 60 * 10**9
 
 
-def default_detectors(config_dir: Path | None = None) -> tuple[Detector, ...]:
-    """Return the default statistical detectors configured from ``config_dir`` (E90)."""
-    agent_loop_cfg = (
-        load_agent_loop_config(config_dir / "agent_loop.toml")
-        if config_dir is not None
-        else load_agent_loop_config()
-    )
-    return (AgentLoopDetector(agent_loop_cfg),)
+def default_detectors(
+    config_dir: Path | None = None,
+    *,
+    root_of: Callable[[ProcKey], ProcKey | None] | None = None,
+) -> tuple[Detector, ...]:
+    """Return the default detectors configured from ``config_dir`` (E90, E110, E116).
+
+    Always ``agent_loop``; plus ``lineage`` when ``<config_dir>/lineage_model.json`` exists.
+    The model is fitted offline (E135), so a fresh clone has none: then log ONE warning and run
+    without lineage rather than refuse to start. ``root_of`` lets lineage follow root merges.
+    """
+    if config_dir is not None:
+        agent_loop_cfg = load_agent_loop_config(config_dir / "agent_loop.toml")
+        lineage_cfg_path: Path | None = config_dir / "lineage.toml"
+        model_path: Path | None = config_dir / "lineage_model.json"
+    else:
+        agent_loop_cfg = load_agent_loop_config()
+        lineage_cfg_path = None
+        model_path = None
+    detectors: list[Detector] = [AgentLoopDetector(agent_loop_cfg)]
+    # None -> load_lineage_model()'s own default location (the shipped config/ directory).
+    if model_path is not None and not model_path.exists():
+        log.warning("lineage model %s not found: running without the lineage detector", model_path)
+        return tuple(detectors)
+    try:
+        model = load_lineage_model(model_path)
+    except FileNotFoundError:
+        log.warning("lineage model not found: running without the lineage detector")
+        return tuple(detectors)
+    detectors.append(LineageDetector(load_lineage_config(lineage_cfg_path), model, root_of=root_of))
+    return tuple(detectors)
 
 
 @dataclass
@@ -100,7 +128,7 @@ class Pipeline:
         policy_version: Callable[[], int],
         config_dir: Path | None = None,
         manifest_path: Path | None = None,
-        detectors: Sequence[Detector] = (),
+        detectors: Sequence[Detector] | None = (),
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
         read_file: FileReader | None = None,
@@ -161,7 +189,12 @@ class Pipeline:
             root_of=self._enroll.root_of,
         )
         self._ledger = Ledger(fusion_cfg)
-        self._detectors = tuple(detectors)
+        # E110: None = the defaults, built here because lineage needs enrollment's root_of.
+        self._detectors = (
+            default_detectors(config_dir, root_of=self._enroll.root_of)
+            if detectors is None
+            else tuple(detectors)
+        )
         self._enrolled_roots: set[ProcKey] = set()
         self._local_model_sent: set[ProcKey] = set()
         self._last_prune_ns: int | None = None
