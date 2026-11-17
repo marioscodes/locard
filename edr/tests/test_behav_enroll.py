@@ -23,6 +23,16 @@ Public interface required from ``tools/behav_enroll.py``:
   - ``Copilot CLI, no vendor knowledge: <enrolled>/<total> enrolled, agent_detected <det>/<total> (95% Wilson <lo>..<hi>)``
   - ``benign: false alarms <rate:.1f} per host-hour (E121 types), candidate trees <cand_rate:.1f} per host-hour``
   - A tuning-exclusion line naming ``excluded_from_tuning`` (E128).
+- ``Rule1Params(min_gaps: int = 2, gap_s: float = 1.0)``
+  Frozen dataclass holding the Rule 1 candidate-root thresholds.
+- ``rule1_candidate_roots(events: Iterable[AnyEvent], params: Rule1Params = Rule1Params()) -> dict[ProcKey, set[str]]``
+  Returns ``{root_key: {host, ...}}`` for processes that make >= 1 external TCP:443
+  ``Connect`` (not loopback, private, or link-local; merged upward if an ancestor also
+  connects externally on port 443) and whose subtree's child ``Exec`` events show >=
+  ``params.min_gaps`` inter-exec gaps >= ``params.gap_s`` seconds.
+- ``main(argv: Sequence[str] | None = None) -> int``
+  Supports ``--rule {b23,rule1}`` (default ``b23``); the printed report's first line
+  names the active rule and its thresholds (e.g. ``rule1``, ``min_gaps=2``, ``gap_s=1.0``).
 """
 
 from __future__ import annotations
@@ -31,11 +41,13 @@ import json
 import tomllib
 from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
+import tools.behav_enroll as behav_enroll
 from sentinel_edr.enroll import load_ai_signal_rules
-from sentinel_edr.events import ProcKey
+from sentinel_edr.events import AnyEvent, ProcKey
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tools.behav_enroll import (
     Params,
@@ -349,3 +361,160 @@ def test_host_hours_from_meta() -> None:
     res = run_recording("benign-1h", meta, events, Params())
 
     assert res.duration_s == 3600
+
+
+def _burst_children(
+    parent: ProcKey,
+    *,
+    bursts: int,
+    gap_ns: int = int(1.5 * SEC),
+    start_ns: int = 5 * SEC,
+    start_pid: int = 300,
+) -> list[AnyEvent]:
+    """Fork and exec two children per burst, separated by ``gap_ns`` between bursts."""
+    out: list[AnyEvent] = []
+    within_ns = 50_000_000  # 0.05 s inside a single burst
+    for b in range(bursts):
+        t0 = start_ns + b * (within_ns + gap_ns)
+        for j in range(2):
+            t = t0 + j * within_ns
+            child = ProcKey(start_pid + 2 * b + j, t)
+            out.append(fork(t=t, parent=parent, child=child))
+            out.append(exec_(t=t + 1, proc=child, path="/usr/bin/ls", argv=["ls"]))
+    return out
+
+
+def test_rule1_connecting_process_is_root() -> None:
+    bash = ProcKey(100, 1)
+    p = ProcKey(200, 2 * SEC)
+    events = [
+        exec_(t=1 * SEC, proc=bash, path="/usr/bin/bash", argv=["bash"]),
+        fork(t=2 * SEC, parent=bash, child=p),
+        exec_(t=2 * SEC + 1, proc=p, path="/usr/local/bin/agent", argv=["agent"]),
+        connect(t=3 * SEC, proc=p, addr="203.0.113.5", port=443),
+        *_burst_children(p, bursts=3),
+    ]
+
+    candidates = behav_enroll.rule1_candidate_roots(
+        events, behav_enroll.Rule1Params(min_gaps=2, gap_s=1.0)
+    )
+
+    assert set(candidates) == {p}
+    assert bash not in candidates
+    assert candidates[p] == {"203.0.113.5"}
+
+
+def test_rule1_needs_two_gaps() -> None:
+    bash = ProcKey(100, 1)
+    p = ProcKey(200, 2 * SEC)
+    events = [
+        exec_(t=1 * SEC, proc=bash, path="/usr/bin/bash", argv=["bash"]),
+        fork(t=2 * SEC, parent=bash, child=p),
+        exec_(t=2 * SEC + 1, proc=p, path="/usr/local/bin/agent", argv=["agent"]),
+        connect(t=3 * SEC, proc=p, addr="203.0.113.5", port=443),
+        *_burst_children(p, bursts=2),
+    ]
+
+    assert (
+        behav_enroll.rule1_candidate_roots(
+            events, behav_enroll.Rule1Params(min_gaps=2, gap_s=1.0)
+        )
+        == {}
+    )
+
+
+def test_rule1_continuous_spawns_not_candidate() -> None:
+    p = ProcKey(100, 1)
+    events: list[AnyEvent] = [
+        exec_(t=1 * SEC, proc=p, path="/usr/bin/make", argv=["make"]),
+        connect(t=2 * SEC, proc=p, addr="203.0.113.5", port=443),
+    ]
+    step_ns = 100_000_000  # 0.1 s apart
+    for i in range(20):
+        t = 3 * SEC + i * step_ns
+        child = ProcKey(200 + i, t)
+        events.append(fork(t=t, parent=p, child=child))
+        events.append(
+            exec_(t=t + 1, proc=child, path="/usr/bin/gcc", argv=["gcc", "-c", f"f{i}.c"])
+        )
+
+    assert (
+        behav_enroll.rule1_candidate_roots(
+            events, behav_enroll.Rule1Params(min_gaps=2, gap_s=1.0)
+        )
+        == {}
+    )
+
+
+def test_rule1_private_and_loopback_ignored() -> None:
+    p = ProcKey(100, 1)
+    events = [
+        exec_(t=1 * SEC, proc=p, path="/usr/local/bin/agent", argv=["agent"]),
+        connect(t=2 * SEC, proc=p, addr="10.0.0.5", port=443),
+        connect(t=3 * SEC, proc=p, addr="127.0.0.1", port=443),
+        *_burst_children(p, bursts=3),
+    ]
+
+    assert (
+        behav_enroll.rule1_candidate_roots(
+            events, behav_enroll.Rule1Params(min_gaps=2, gap_s=1.0)
+        )
+        == {}
+    )
+
+
+def test_rule1_merges_upward() -> None:
+    q = ProcKey(100, 1)
+    p = ProcKey(200, 2 * SEC)
+    events = [
+        exec_(t=1 * SEC, proc=q, path="/usr/local/bin/node", argv=["node", "cli.js"]),
+        connect(t=1 * SEC + 500_000_000, proc=q, addr="203.0.113.10", port=443),
+        fork(t=2 * SEC, parent=q, child=p),
+        exec_(t=2 * SEC + 1, proc=p, path="/usr/local/bin/worker", argv=["worker"]),
+        connect(t=3 * SEC, proc=p, addr="203.0.113.5", port=443),
+        *_burst_children(p, bursts=3),
+    ]
+
+    candidates = behav_enroll.rule1_candidate_roots(
+        events, behav_enroll.Rule1Params(min_gaps=2, gap_s=1.0)
+    )
+
+    assert set(candidates) == {q}
+    assert p not in candidates
+    assert "203.0.113.10" in candidates[q]
+
+
+def test_report_names_rule(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = ProcKey(100, 1)
+    events = [
+        exec_(t=1 * SEC, proc=root, path="/usr/local/bin/copilot", argv=["copilot"]),
+        dns_answer(2 * SEC, root, "unknown-llm.example", "203.0.113.5"),
+        connect(t=3 * SEC, proc=root, addr="203.0.113.5", port=443),
+        *_burst_children(root, bursts=3),
+    ]
+    (tmp_path / "small.meta.json").write_text(
+        json.dumps(
+            {
+                "name": "small",
+                "class": "agent",
+                "ai_agent": "copilot",
+                "started_at": "2026-11-17T10:00:00Z",
+                "ended_at": "2026-11-17T10:01:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "small.ndjson").write_text("", encoding="utf-8")
+    monkeypatch.setattr(behav_enroll, "replay", lambda _path: events)
+
+    rc = behav_enroll.main(["--rule", "rule1", "--recordings", str(tmp_path)])
+
+    assert rc == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines
+    first_line = lines[0]
+    assert "rule1" in first_line.lower()
+    assert "2" in first_line
+    assert "1.0" in first_line
