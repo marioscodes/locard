@@ -636,3 +636,113 @@ def test_new_scenarios_have_new_families():
             continue
     reused = existing & set(new_families)
     assert not reused, f"families already exist: {sorted(reused)}"
+
+
+# --- T56b: internet-heavy benign scenarios ----------------------------------------------------------
+
+NIGHT_WED_NET_BATCH = BATCHES_DIR / "night-wed-net.toml"
+NEW_T56B_SCENARIOS = (
+    "benign/crawler/fetch-many-hosts.sh",
+    "benign/download-manager/fetch-and-unpack.sh",
+    "benign/pkg-heavy/npm-pip-trees.sh",
+    "benign/git-heavy/clone-fetch-loop.sh",
+)
+# --plan-only format for T56b scripts (same as T56 for pauses: a line exactly `pause <seconds>`).
+# Every network request the script will make is also listed as one line `GET <url>` (an https URL;
+# also used for `git clone`/`git fetch`/package downloads: one line per remote request or clone).
+# Other lines are local child commands. The request budget counts `GET ` lines.
+_GET_LINE_RE = re.compile(r"^GET\s+(https?://\S+)$")
+_T56B_MAX_REQUESTS = 300
+
+
+def test_night_wed_net_batch_covers_t56b():
+    assert NIGHT_WED_NET_BATCH.is_file(), f"missing {NIGHT_WED_NET_BATCH}"
+    runs = load_batch(NIGHT_WED_NET_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    assert set(seeds_by_scenario) == set(NEW_T56B_SCENARIOS)
+    all_seeds: list[int] = []
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: {len(seeds)} seeds, expected 6"
+        all_seeds.extend(seeds)
+    assert len(set(all_seeds)) == len(all_seeds), "seeds repeat inside night-wed-net.toml"
+    assert all(10101 <= s <= 10506 for s in all_seeds), "seeds outside 10101-10506"
+    other_seeds: set[int] = set()
+    for path in sorted(BATCHES_DIR.glob("*.toml")):
+        if path != NIGHT_WED_NET_BATCH:
+            other_seeds.update(r.seed for r in load_batch(path))
+    clash = other_seeds & set(all_seeds)
+    assert not clash, f"seeds also used by other batches: {sorted(clash)}"
+
+
+def test_t56b_scenarios_have_think_gaps(tmp_path: Path):
+    for rel in NEW_T56B_SCENARIOS:
+        for seed in (1, 2):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            commands = [ln for ln in lines if not _PAUSE_LINE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} commands, need >= 3"
+            gaps = 0
+            seen_command = False
+            pending = 0.0
+            for ln in lines:
+                m = _PAUSE_LINE_RE.match(ln)
+                if m:
+                    pending = max(pending, float(m.group(1)))
+                else:
+                    if seen_command and pending >= _PAUSE_MIN_S:
+                        gaps += 1
+                    seen_command = True
+                    pending = 0.0
+            assert gaps >= 2, f"{rel} seed {seed}: {gaps} pauses >= {_PAUSE_MIN_S}s between commands, need >= 2"
+
+
+def test_t56b_scenarios_vary_by_seed(tmp_path: Path):
+    for rel in NEW_T56B_SCENARIOS:
+        plan1 = _t56_plan(rel, 1, tmp_path / f"{Path(rel).stem}-s1")
+        plan2 = _t56_plan(rel, 2, tmp_path / f"{Path(rel).stem}-s2")
+        assert plan1 != plan2, f"{rel}: seeds 1 and 2 give the same plan"
+
+
+def test_t56b_new_families():
+    schema = load_schema()
+    new_paths = {SCENARIOS_ROOT / rel for rel in NEW_T56B_SCENARIOS}
+    new_families: list[str] = []
+    for rel in NEW_T56B_SCENARIOS:
+        script = SCENARIOS_ROOT / rel
+        assert script.is_file(), f"missing {script}"
+        new_families.append(parse_header(script.read_text(encoding="utf-8"), schema).family)
+    assert len(set(new_families)) == 4, f"new families not distinct: {sorted(new_families)}"
+    existing: set[str] = set()
+    for path in SCENARIOS_ROOT.rglob("*.sh"):
+        if path in new_paths or path.parent == SCENARIOS_ROOT:
+            continue
+        if path.relative_to(SCENARIOS_ROOT).parts[0] not in ("benign", "ai-no-agent", "agent"):
+            continue
+        try:
+            existing.add(parse_header(path.read_text(encoding="utf-8"), schema).family)
+        except Exception:  # non-scenario helper scripts have no header
+            continue
+    reused = existing & set(new_families)
+    assert not reused, f"families already exist: {sorted(reused)}"
+
+
+def test_t56b_request_budget(tmp_path: Path):
+    from urllib.parse import urlsplit
+
+    domains = [d.lower() for d in tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"]]
+    for rel in NEW_T56B_SCENARIOS:
+        for seed in (1, 2, 3):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            urls = [m.group(1) for m in (_GET_LINE_RE.match(ln) for ln in lines) if m]
+            assert urls, f"{rel} seed {seed}: plan lists no `GET <url>` lines"
+            assert len(urls) <= _T56B_MAX_REQUESTS, (
+                f"{rel} seed {seed}: {len(urls)} requests, budget {_T56B_MAX_REQUESTS}"
+            )
+            for url in urls:
+                host = (urlsplit(url).hostname or "").lower()
+                assert host, f"{rel} seed {seed}: no host in {url!r}"
+                for domain in domains:
+                    assert host != domain and not host.endswith("." + domain), (
+                        f"{rel} seed {seed}: {url} is on AI domain {domain}"
+                    )
