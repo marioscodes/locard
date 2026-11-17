@@ -640,10 +640,16 @@ def test_rule1_grid_has_nine_points(
 def test_rule1_grid_picks_on_tune_only(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Tune split: 5 agy runs (agent rules put agy in tune) + 5 runs of the benign family "git"
+    # (tune, see _BENIGN). With tp=5/5, fp=0/5: wilson_weight(5, 5, 0, 5) = 0.38 > 0 (checked
+    # with tools.fit_lineage). A 1/1 tune set gives weight 0 at every point (all nine tie).
     tune_runs = [
         # gaps 1.5 s x 2: caught at min_gaps<=2, gap_s<=1 -> four tied points; tie -> (2, 1.0)
-        (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
-        (_BENIGN, _quiet_events()),
+        *[
+            ({**_AGY, "name": f"agy-{i}"}, _agent_events(bursts=3, gap_ns=int(1.5 * SEC)))
+            for i in range(1, 6)
+        ],
+        *[({**_BENIGN, "name": f"git-{i}"}, _quiet_events()) for i in range(1, 6)],
         (_BENIGN_FIT, _quiet_events()),
         (_BENIGN_REPORT, _quiet_events()),
     ]
