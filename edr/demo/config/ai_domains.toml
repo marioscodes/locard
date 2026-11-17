@@ -1,0 +1,62 @@
+# AI API domains -> fake address in the dev VM (T11c, E26).
+#
+# Read by edr/tools/fakeai.py (load_domains) and, through it, by dev/vm/fakeai-setup.sh, which
+# renders the dnsmasq config, the systemd-resolved drop-in and the certificate's names from it.
+# Also read by sentinel_edr/enroll.py (enrollment, taint destinations, ai_tool vendor).
+#
+# Rules, checked by load_domains():
+#   - every address is inside 127.10.0.0/16 (all of 127.0.0.0/8 is loopback on Linux, so these
+#     never leave the VM and are never a real IP; E26)
+#   - 127.10.0.53 is reserved: it is dnsmasq's listen address
+#   - each domain has its own address, so an IP in a recording names exactly one domain
+#   - each entry has a non-empty `source`: why this domain is an AI API endpoint
+#   - `vendor` (OpenAI, Anthropic, Google): the fallback for `ai_tool` (E70)
+#   - `address` is OPTIONAL (E51): present = faked in the VM; absent = a real AI domain that is
+#     never faked (load_domains and ai_endpoint skip it)
+#   - `enroll` is optional, default true. false = an AI destination for taint (E66) but not an
+#     enrollment signal, because its IPs are shared (E61)
+#
+# To add a domain: add an entry, then re-run `sudo ./dev/vm/fakeai-setup.sh` in the VM.
+
+[domains."api.openai.com"]
+vendor = "OpenAI"
+address = "127.10.0.1"
+source = "OpenAI API reference, base URL https://api.openai.com/v1 (platform.openai.com/docs/api-reference); used by the OpenAI SDKs and Codex CLI"
+
+[domains."api.anthropic.com"]
+vendor = "Anthropic"
+address = "127.10.0.2"
+source = "Anthropic API docs, base URL https://api.anthropic.com/v1/messages (docs.anthropic.com/en/api/messages); used by the Anthropic SDKs and Claude Code"
+
+[domains."generativelanguage.googleapis.com"]
+vendor = "Google"
+address = "127.10.0.3"
+source = "Gemini API reference, https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent (ai.google.dev/api/generate-content); used by the google-genai SDK and Gemini CLI"
+
+# Real agent domains: listed, never faked (no `address`, E51). Seen in recordings, so they are
+# real AI endpoints that taint (E66) and the realism report need to know about.
+
+[domains."mcp-proxy.anthropic.com"]
+vendor = "Anthropic"
+source = "Seen in the 2 Claude Code 2.1.325 probe recordings claude-probe-*-1 (E49 (1)), next to api.anthropic.com; Claude Code's MCP proxy. Enrolls like api.anthropic.com (its own IPs; checked by test_replay_claude_mcp_proxy)"
+
+[domains."daily-cloudcode-pa.googleapis.com"]
+vendor = "Google"
+enroll = false
+source = "Seen in the 5 agy runs agy-manual-*-1 (E47 (1)): agy's model requests. enroll = false (E61): on 16 shared Google anycast IPs that also carry www/play.googleapis.com, so a benign Google client would enroll. Still a taint destination (E66)"
+
+[domains."aicode.googleapis.com"]
+vendor = "Google"
+enroll = false
+source = "Seen in the 5 agy runs agy-manual-*-1 (E47 (1)). enroll = false (E61): shared Google IPs. Still a taint destination (E66)"
+
+[domains."cloudcode-pa.googleapis.com"]
+vendor = "Google"
+enroll = false
+source = "Named in E51 as an agy (Cloud Code) endpoint; the E47 recordings show its siblings daily-cloudcode-pa and aicode, this exact name is unverified in a recording. enroll = false (E61): shared Google IPs. Still a taint destination (E66)"
+
+# Demo Compose overlay (E74, E99, E123): edr-mock-ai service on the Compose network (plain HTTP on port 443).
+# Kept out of config/ai_domains.toml so real deployments never treat "edr-mock-ai" as an AI endpoint.
+[domains."edr-mock-ai"]
+vendor = "MockAI"
+source = "E74 / E99 / E123: Docker Compose mock AI service (plain HTTP on port 443 via tools/fakeai.py) for the demo stack"

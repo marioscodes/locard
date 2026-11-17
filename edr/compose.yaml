@@ -1,0 +1,114 @@
+# Sentinel EDR Docker Compose services (T25, E88, E97, E123, E124).
+#
+# Default stack (`docker compose up --build`) runs unprivileged with zero extra capabilities:
+# - `edr-mock-ai`: plain HTTP on port 443 (E99, E123) as non-root uid 1000, reusing tools.fakeai.make_server.
+# - `agent-sim`: plants canaries at start into shared volumes (E124) and loops scripted scenarios as uid 1000.
+# - `edr`: shares agent-sim's PID namespace and uid 1000 (S1-FINDINGS experiment A), waits for
+#   agent-sim's healthcheck (E124), and runs `--source auto` (E88: /proc polling with PID 1 comm
+#   `bash`, or Tracee when `--profile ebpf` is active).
+#
+# Opt-in eBPF profile (`docker compose --profile ebpf up --build`):
+# - `tracee`: pinned aquasec/tracee:0.24.1 with the 4 capabilities measured in S1-FINDINGS
+#   (docs/S1-FINDINGS.md), writing a regular file on the shared `tracee-out` volume.
+
+services:
+  edr-mock-ai:  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
+    image: sentinel-edr
+    build:
+      context: ..
+      dockerfile: edr/Dockerfile
+    # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
+    # allows non-root uid 1000 to bind port 443 (E99) without root or cap_add.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    networks: [panopticon-net]  # E123: shared network with agent-sim and root services
+    command:
+      - python3
+      - -c
+      - |
+        import logging, random, time
+        from tools.fakeai import make_server
+        logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
+        make_server("0.0.0.0", 443, "/app/tools/fakeai_responses", random.Random(), time.sleep).serve_forever()
+
+  agent-sim:
+    build:
+      context: ..
+      dockerfile: edr/demo/agent-sim/Dockerfile
+    user: "1000:1000"  # must match edr user for unprivileged /proc polling (S1-FINDINGS experiment A)
+    environment:
+      MOCK_AI_URL: http://edr-mock-ai:443       # E123: renamed mock service
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: shared canary state dir
+    volumes:
+      - agent-home:/home/agent                  # E124: shared decoy home
+      - canary-state:/var/lib/sentinel-edr      # E124: shared canary state dir
+    healthcheck:  # E124: passes once loop.sh finishes planting canaries at container start
+      test: ["CMD", "test", "-f", "/tmp/canaries-planted"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+      start_period: 1s
+    depends_on:
+      - edr-mock-ai
+    networks: [panopticon-net]  # E123: resolve edr-mock-ai on shared network
+
+  edr:
+    image: sentinel-edr
+    build:
+      context: ..
+      dockerfile: edr/Dockerfile
+    pid: "service:agent-sim"  # unprivileged default (E88): no cap_add, no privileged
+    user: "1000:1000"         # must match agent-sim user (S1-FINDINGS experiment A)
+    environment:
+      SENTINEL_EDR_CONFIG: /app/demo/config
+      SENTINEL_OS_USER: sentinel
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: matches agent-sim state dir
+    volumes:
+      - tracee-out:/out:ro                      # used when --profile ebpf is active (S1-FINDINGS experiment C)
+      - agent-home:/home/agent:ro               # E124: read-only view of agent-sim's planted decoys
+      - canary-state:/var/lib/sentinel-edr:ro   # E124: read-only view of canary state dir
+    depends_on:
+      agent-sim:
+        condition: service_healthy  # E124: wait until start-time canary planting finishes
+    networks: [panopticon-net]      # E123: resolve server:8080 on root compose network
+    command:
+      - python3
+      - -m
+      - sentinel_edr
+      - run
+      - --source
+      - auto                  # E88, E124: tracee if /out/tracee.ndjson exists, else /proc
+      - --input-path
+      - /out/tracee.ndjson    # S1-FINDINGS experiment C: Tracee shared file path
+      - --proc-pid1-comm
+      - bash                  # agent-sim CMD /opt/agent-sim/loop.sh (#!/usr/bin/env bash) -> PID 1 comm is bash
+      - --server-url
+      - http://server:8080
+
+  tracee:
+    image: aquasec/tracee:0.24.1
+    profiles: ["ebpf"]
+    pid: host
+    cgroup: host
+    cap_add: [SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG]
+    volumes:
+      - /etc/os-release:/etc/os-release-host:ro
+      - ./tracee:/policies:ro
+      - tracee-out:/out
+    command:
+      - --capabilities
+      - bypass=true
+      - --policy
+      - /policies/policy.yaml
+      - --output
+      - json:/out/tracee.ndjson
+      - --output
+      - option:parse-arguments,exec-hash=dev-inode
+
+networks:
+  panopticon-net:  # E123: matches root docker-compose.yaml declaration
+
+volumes:
+  tracee-out:
+  agent-home:    # E124: shared agent-sim home (read-only in edr)
+  canary-state:  # E124: shared SENTINEL_EDR_STATE_DIR (read-only in edr)
