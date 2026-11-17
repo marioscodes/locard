@@ -45,15 +45,19 @@ OPENAI_RESPONSE_PATH = RESPONSES_DIR / "openai_chat_completions.json"
 _URL_LITERAL_RE = re.compile(r"https?://[A-Za-z0-9.-]+", re.IGNORECASE)
 
 
-def _load_agent_sim():
+def _load_agent_sim(path: Path = AGENT_SIM_PATH, module_name: str = "agent_sim"):
     """Import agent_sim.py by file path (E43: it lives under scenarios, not a package)."""
-    if not AGENT_SIM_PATH.is_file():
-        raise ModuleNotFoundError(f"missing agent_sim module at {AGENT_SIM_PATH}")
-    spec = importlib.util.spec_from_file_location("agent_sim", AGENT_SIM_PATH)
+    if not path.is_file():
+        raise ModuleNotFoundError(f"missing agent_sim module at {path}")
+    spec = importlib.util.spec_from_file_location(module_name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
     return mod
 
 
@@ -1663,3 +1667,46 @@ def test_local_agent_plan_uses_port_11434(tmp_path: Path):
         parsed = urlsplit(url)
         assert parsed.hostname == "127.0.0.1"
         assert parsed.port == 11434
+
+
+def test_agent_sim_imports_outside_repo(tmp_path: Path) -> None:
+    copy_path = tmp_path / "agent_sim.py"
+    shutil.copy2(AGENT_SIM_PATH, copy_path)
+    mod = _load_agent_sim(copy_path, module_name="agent_sim_outside_repo")
+    try:
+        assert hasattr(mod, "default_base_url")
+    finally:
+        sys.modules.pop("agent_sim_outside_repo", None)
+
+
+def test_agent_sim_domains_file_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AGENT_SIM_DOMAINS_FILE", raising=False)
+    repo_mod = _load_agent_sim(AGENT_SIM_PATH, module_name="agent_sim_env_default")
+    try:
+        assert repo_mod.DOMAINS_FILE == DOMAINS_PATH
+        assert repo_mod.default_base_url("api.openai.com") == "https://api.openai.com"
+    finally:
+        sys.modules.pop("agent_sim_env_default", None)
+
+    custom_domains = tmp_path / "ai_domains.toml"
+    custom_domains.write_text(
+        '[domains."custom-mock.example"]\n'
+        'vendor = "MockAI"\n'
+        'address = "127.10.0.99"\n'
+        'source = "test custom domains file"\n',
+        encoding="utf-8",
+    )
+    copy_path = tmp_path / "agent_sim.py"
+    shutil.copy2(AGENT_SIM_PATH, copy_path)
+
+    monkeypatch.setenv("AGENT_SIM_DOMAINS_FILE", str(custom_domains))
+    env_mod = _load_agent_sim(copy_path, module_name="agent_sim_env_override")
+    try:
+        assert env_mod.DOMAINS_FILE == custom_domains
+        assert env_mod.default_base_url("custom-mock.example") == "https://custom-mock.example"
+        with pytest.raises(ValueError):
+            env_mod.default_base_url("api.openai.com")
+    finally:
+        sys.modules.pop("agent_sim_env_override", None)

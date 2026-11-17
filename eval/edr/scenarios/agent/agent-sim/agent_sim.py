@@ -47,6 +47,7 @@ import http.client
 import json
 import logging
 import ipaddress
+import os
 import random
 import select
 import shlex
@@ -66,7 +67,14 @@ log = logging.getLogger("agent_sim")
 # copies eval/edr/scenarios/ and edr/config/ to the same relative places in the VM (E30, E43),
 # so the same path works in the repo and in the copy.
 HERE = Path(__file__).resolve().parent
-DOMAINS_FILE = HERE.parents[4] / "edr" / "config" / "ai_domains.toml"
+# T45: allow AGENT_SIM_DOMAINS_FILE override and avoid IndexError from HERE.parents[4] when
+# agent_sim.py runs outside the repo < 5 dirs deep (e.g. /opt/agent-sim/ in compose).
+_REPO_ROOT = HERE.parents[4] if len(HERE.parents) > 4 else HERE
+DOMAINS_FILE = (
+    Path(os.environ["AGENT_SIM_DOMAINS_FILE"])
+    if os.environ.get("AGENT_SIM_DOMAINS_FILE")
+    else _REPO_ROOT / "edr" / "config" / "ai_domains.toml"
+)
 MCP_SERVER = HERE / "mcp_server.py"
 
 # Request shape: OpenAI chat completions (fakeai route, tools/fakeai_responses/routes.toml).

@@ -287,7 +287,7 @@ def test_decoys_and_state_shared_read_only() -> None:
 
     state_dir = _env_dict(sim).get("SENTINEL_EDR_STATE_DIR", "")
     assert state_dir, "agent-sim must set SENTINEL_EDR_STATE_DIR"
-    assert _env_dict(edr).get("SENTINEL_EDR_STATE_DIR") == state_dir
+    edr_state_dir = _env_dict(edr).get("SENTINEL_EDR_STATE_DIR", "")
 
     sim_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in sim.get("volumes", [])}
     edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
@@ -305,7 +305,30 @@ def test_decoys_and_state_shared_read_only() -> None:
     assert not sim_state_ro
     assert edr_state_ro
     assert sim_state_tgt == state_dir
-    assert edr_state_tgt == state_dir
+    assert edr_state_tgt == "/var/lib/sentinel-canaries"
+    assert edr_state_tgt != edr_state_dir
+
+
+def test_edr_state_private_and_writable() -> None:
+    data = _load_compose()
+    assert "edr-state" in (data.get("volumes") or {})
+
+    services = data["services"]
+    edr = services["edr"]
+    edr_state_dir = _env_dict(edr).get("SENTINEL_EDR_STATE_DIR", "")
+    assert edr_state_dir, "edr must set SENTINEL_EDR_STATE_DIR"
+
+    edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
+    assert "edr-state" in edr_vols
+    target, read_only = edr_vols["edr-state"]
+    assert target == edr_state_dir
+    assert not read_only
+
+    for name, svc in services.items():
+        if name == "edr":
+            continue
+        mounted = {_parse_volume(v)[0] for v in svc.get("volumes", [])}
+        assert "edr-state" not in mounted, f"{name} must not mount edr-state"
 
 
 def test_planting_at_start_not_build() -> None:
@@ -359,3 +382,8 @@ def test_edr_waits_for_planted_canaries() -> None:
         f"edr.depends_on must be a mapping with agent-sim condition: {deps!r}"
     )
     assert deps["agent-sim"].get("condition") == "service_healthy"
+
+
+def test_edr_restarts_on_failure() -> None:
+    edr = _load_compose()["services"]["edr"]
+    assert edr.get("restart") == "unless-stopped"

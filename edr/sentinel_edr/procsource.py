@@ -959,7 +959,17 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
             else [Path(pattern)]
         )
         for cand in candidates:
-            if cand not in seen and cand.exists():
+            if cand in seen:
+                continue
+            try:
+                # T45: Python 3.11 Path.exists() only swallows ENOENT/ENOTDIR/EBADF/ELOOP
+                # (_IGNORED_ERRNOS in CPython 3.11 pathlib.py, verified); /root/... raises
+                # PermissionError as uid 1000, so skip unreadable candidates without crashing.
+                exists = cand.exists()
+            except OSError as exc:
+                log.debug("resolve_canary_paths(%s) skipped: %s", cand, exc)
+                continue
+            if exists:
                 seen.add(cand)
                 resolved.append(cand)
     return resolved

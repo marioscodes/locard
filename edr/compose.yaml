@@ -57,6 +57,7 @@ services:
     build:
       context: ..
       dockerfile: edr/Dockerfile
+    restart: unless-stopped  # T45: a crash must not leave the demo silent
     pid: "service:agent-sim"  # unprivileged default (E88): no cap_add, no privileged
     user: "1000:1000"         # must match agent-sim user (S1-FINDINGS experiment A)
     environment:
@@ -66,7 +67,8 @@ services:
     volumes:
       - tracee-out:/out:ro                      # used when --profile ebpf is active (S1-FINDINGS experiment C)
       - agent-home:/home/agent:ro               # E124: read-only view of agent-sim's planted decoys
-      - canary-state:/var/lib/sentinel-edr:ro   # E124: read-only view of canary state dir
+      - edr-state:/var/lib/sentinel-edr         # E127: private writable state dir (state.json); mounted in no other service
+      - canary-state:/var/lib/sentinel-canaries:ro  # E124/E127: read-only canaries, path T44 will use; was shadowing the state dir read-only
     depends_on:
       agent-sim:
         condition: service_healthy  # E124: wait until start-time canary planting finishes
@@ -111,4 +113,5 @@ networks:
 volumes:
   tracee-out:
   agent-home:    # E124: shared agent-sim home (read-only in edr)
-  canary-state:  # E124: shared SENTINEL_EDR_STATE_DIR (read-only in edr)
+  canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr, at /var/lib/sentinel-canaries, E127)
+  edr-state:     # E127: edr's own writable state dir (fresh volume copies image dir chowned 1000)

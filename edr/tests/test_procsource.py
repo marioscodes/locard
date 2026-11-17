@@ -1368,3 +1368,31 @@ def test_min_gap_from_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert rc == 0
     assert len(calls) == 1
     assert calls[0][1].get("min_gap_s") == 0.25
+
+
+def test_resolve_canary_paths_skips_unreadable(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("running as root ignores chmod 000")
+
+    from sentinel_edr.canary import CanaryRules
+    from sentinel_edr.procsource import resolve_canary_paths
+
+    locked_dir = tmp_path / "locked"
+    locked_dir.mkdir()
+    unreadable = locked_dir / "credentials.old"
+    unreadable.write_text("secret", encoding="utf-8")
+    readable = tmp_path / "readable.txt"
+    readable.write_text("ok", encoding="utf-8")
+
+    rules = CanaryRules(
+        bits=1.0,
+        dedupe_s=60,
+        by_path={str(unreadable): "unreadable", str(readable): "readable"},
+        allow=frozenset(),
+    )
+
+    locked_dir.chmod(0o000)
+    try:
+        assert resolve_canary_paths(rules) == [readable]
+    finally:
+        locked_dir.chmod(0o700)
