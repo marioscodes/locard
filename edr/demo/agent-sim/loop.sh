@@ -33,7 +33,8 @@ fi
 
 seed=1
 while true; do
-  for plan in coding taint taint-via-tool canary mcp; do
+  # E137 (c): taint-canary reads the export and a canary in one run (live agent_detected).
+  for plan in coding taint taint-via-tool canary taint-canary mcp; do
     python3 /opt/agent-sim/agent_sim.py \
       --plan "/opt/agent-sim/plans/${plan}.toml" \
       --workdir "$WORKDIR" \

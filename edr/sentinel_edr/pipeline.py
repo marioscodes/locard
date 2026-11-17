@@ -22,6 +22,13 @@ Why it is built this way:
   ``local_model`` never call it: they are statistical or informational, and a wrong freeze
   stops someone's work (E106 (b)). The signals and the state file live in ``response.py``,
   so replay and tests run the same code with lambdas.
+- **Container-level wording in ``/proc`` mode (E137 (b)).** With ``--source proc`` an inotify
+  hit on a canary or sensitive file is attributed to the one live agent root
+  (``live_agent_root``, see ``procsource.py``), not to the process that read it, which inotify
+  cannot tell us. So ``attribution="container"`` changes only the evidence ``detail`` to name
+  the *agent tree* and say "(container-level)"; the wire format (``events.py``, the contract)
+  is unchanged. Tracee and replay keep ``"process"`` and today's text, because there the
+  reader is known.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from sentinel_edr import report
 from sentinel_edr.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
@@ -65,6 +73,9 @@ from sentinel_edr.tree import ProcessTree
 FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})
 
 log = logging.getLogger(__name__)
+
+# E137 (b): marker added to the evidence detail when inotify hits are attributed per container.
+CONTAINER_LEVEL = "(container-level)"
 
 # T20 frozen interface default (10 s); unverified interval between tree prune sweeps.
 DEFAULT_PRUNE_EVERY_NS = 10 * 10**9
@@ -134,6 +145,7 @@ class Pipeline:
         read_file: FileReader | None = None,
         responder: Callable[[ProcKey], bool] | None = None,
         freeze_enabled: Callable[[], bool] = lambda: False,
+        attribution: Literal["process", "container"] = "process",
     ) -> None:
         """Initialise the detection pipeline.
 
@@ -145,6 +157,10 @@ class Pipeline:
         # response.toml `freeze` and the policy mode (built in __main__). Default: log only.
         self._responder = responder
         self._freeze_enabled = freeze_enabled
+        # E137 (b): "container" for --source proc (inotify hits go to the agent tree).
+        if attribution not in ("process", "container"):
+            raise ValueError(f"attribution must be 'process' or 'container', got {attribution!r}")
+        self._attribution = attribution
         self._policy_version = policy_version
         self._prune_every_ns = prune_every_ns
         self._prune_grace_ns = prune_grace_ns
@@ -214,6 +230,19 @@ class Pipeline:
     def ai_rules(self) -> AiSignalRules:
         """Public accessor for loaded AI signal and domain rules."""
         return self._ai_rules
+
+    def live_agent_root(self) -> ProcKey | None:
+        """The one live enrolled root, or None when zero or several are live (E137 (a)).
+
+        ``__main__`` hands this to ``proc_source`` as ``attribute_to``. Exactly one, because with
+        two agents an inotify hit could belong to either, and guessing would blame the wrong one.
+        """
+        live = [
+            root
+            for root in self._enrolled_roots
+            if (node := self.tree.get(root)) is not None and node.exited_ns is None
+        ]
+        return live[0] if len(live) == 1 else None
 
     def feed(self, ev: AnyEvent) -> list[dict]:
         """Process one event and return ``agent-event`` payloads ready for ``EventQueue.put``."""
@@ -356,9 +385,26 @@ class Pipeline:
             ai_tool=self._tree_ai_tool(root),
         )
 
+    def _tree_identity(self, root: ProcKey | None, fallback: str) -> str:
+        """Identity of the agent tree's root, or ``fallback`` when the root is unknown."""
+        node = self.tree.get(root) if root is not None else None
+        return node.identity if node is not None else fallback
+
     def _canary_finding(self, touch: Touch, root: ProcKey | None) -> Finding:
-        # E59: canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
-        detail = f"canary {touch.label} opened by {touch.identity}"[: report.MAX_DETAIL_CHARS]
+        if self._attribution == "container":
+            # E137 (b): the tree, not the reader; E59: shorten the identity, keep the marker.
+            if root is not None:
+                name = self._tree_identity(root, touch.identity)
+                where = "opened in agent tree"
+            else:
+                # E140 (1): no live agent tree, the hit fell back to the container's PID 1;
+                # never call that process an agent.
+                name = touch.identity
+                where = "opened in container of"
+            detail = _fit(f"canary {touch.label} {where} ", name, f" {CONTAINER_LEVEL}")
+        else:
+            # E59: canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
+            detail = f"canary {touch.label} opened by {touch.identity}"[: report.MAX_DETAIL_CHARS]
         return Finding(
             detector="canary",
             root=root,
@@ -373,7 +419,14 @@ class Pipeline:
 
     def _taint_finding(self, flow: Flow) -> Finding:
         # E34, E59: label -> reader -> domain contains no paths and is capped at 120 chars.
-        detail = f"{flow.label} → {flow.reader} → {flow.domain}"[: report.MAX_DETAIL_CHARS]
+        if self._attribution == "container":
+            # E137 (b): name the agent tree, not a reader process we cannot know in /proc mode.
+            name = self._tree_identity(flow.root, flow.reader)
+            detail = _fit(
+                f"{flow.label} → agent tree ", name, f" {CONTAINER_LEVEL} → {flow.domain}"
+            )
+        else:
+            detail = f"{flow.label} → {flow.reader} → {flow.domain}"[: report.MAX_DETAIL_CHARS]
         return Finding(
             detector="taint",
             root=flow.root,
@@ -487,3 +540,13 @@ class Pipeline:
 
         self.stats.payloads += 1
         return payload
+
+
+def _fit(prefix: str, name: str, suffix: str) -> str:
+    """``prefix + name + suffix`` within 120 chars, shortening ``name`` first (E59).
+
+    The marker in ``suffix`` must survive, so the identity is what gets cut; the final slice
+    is a guard for an unusually long label or domain.
+    """
+    room = report.MAX_DETAIL_CHARS - len(prefix) - len(suffix)
+    return (prefix + name[: max(room, 0)] + suffix)[: report.MAX_DETAIL_CHARS]

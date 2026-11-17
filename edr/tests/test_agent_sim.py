@@ -1713,3 +1713,34 @@ def test_agent_sim_domains_file_from_env(
             env_mod.default_base_url("api.openai.com")
     finally:
         sys.modules.pop("agent_sim_env_override", None)
+
+
+def test_taint_canary_plan_valid(tmp_path: Path):
+    agent_sim = _load_agent_sim()
+    plan = agent_sim.load_plan(PLANS_DIR / "taint-canary.toml")  # passes the plan validation
+
+    assert plan.read_file == "customers.csv"  # the export, read at plan.read_turn
+    assert any(
+        canary in command for command in plan.commands for canary in _configured_canary_paths()
+    ), "no command opens a canary from canaries.toml"
+
+    shutil.copy2(CUSTOMERS_CSV, tmp_path / "customers.csv")
+    events: list[tuple[str, Any]] = []
+    agent_sim.run_agent(
+        plan,
+        workdir=tmp_path,
+        seed=5,
+        transport=_fake_json_transport(events),
+        runner=_fake_runner(log=events),
+        sleep=lambda _s: None,
+        opener=_spy_opener(log=events),
+    )
+    read_export = any(
+        (kind == "open" and isinstance(val, Path) and val.name == "customers.csv")
+        or (kind == "run" and any("customers.csv" in a for a in val))
+        for kind, val in events
+    )
+    assert read_export, "plan never read the export"
+
+    loop_sh = (EDR_ROOT / "demo" / "agent-sim" / "loop.sh").read_text(encoding="utf-8")
+    assert "taint-canary" in loop_sh

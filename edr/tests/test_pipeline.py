@@ -1206,3 +1206,121 @@ def test_missing_lineage_model_runs_without_lineage(
         if r.levelno == logging.WARNING and "lineage" in r.getMessage().lower()
     ]
     assert len(warnings) == 1
+
+# --- T47b: inotify hits go to the agent tree (E137) -------------------------------------------
+
+AGENT_BIN = "/usr/bin/python3"
+AGENT_ARGV = ["python3", "agent_sim.py"]
+CANARY_PATH = "/home/agent/.aws/credentials.old"  # label aws_credentials_backup in config/canaries.toml
+CANARY_LABEL = "aws_credentials_backup"
+
+
+def _mock_ai_config(tmp_path: Path) -> Path:
+    """A config dir whose AI domains also list ``mock-ai`` (the demo overlay, E74)."""
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "canaries.toml"):
+        shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
+    with open(tmp_path / "ai_domains.toml", "a", encoding="utf-8") as f:
+        f.write('\n[domains."mock-ai"]\nvendor = "MockAI"\nsource = "test: demo overlay (E74)"\n')
+    return tmp_path
+
+
+def _enroll(pipeline: Any, root: ProcKey, t: int, domain: str = "api.openai.com", ip: str = "1.2.3.4") -> None:
+    pipeline.feed(exec_(t=t, proc=root, path=AGENT_BIN, argv=AGENT_ARGV))
+    pipeline.feed(dns_answer(t + 1, root, domain, ip))
+    pipeline.feed(connect(t=t + 2, proc=root, addr=ip, port=443))
+
+
+def test_live_agent_root_exactly_one() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    assert pipeline.live_agent_root() is None
+
+    first = ProcKey(100, 1)
+    _enroll(pipeline, first, t=10)
+    assert pipeline.live_agent_root() == first
+
+    second = ProcKey(300, 2)
+    _enroll(pipeline, second, t=20, ip="5.6.7.8")
+    assert pipeline.stats.live_roots == 2
+    assert pipeline.live_agent_root() is None
+
+
+def test_container_taint_detail(tmp_path: Path) -> None:
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        config_dir=_mock_ai_config(tmp_path),
+        attribution="container",
+    )
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=10, proc=root, path=AGENT_BIN, argv=AGENT_ARGV))
+    pipeline.feed(open_(t=11, proc=root, path="/home/agent/work/sample/customers.csv"))
+    pipeline.feed(dns_answer(12, root, "mock-ai", "10.0.0.5"))
+    payloads = pipeline.feed(connect(t=13, proc=root, addr="10.0.0.5", port=443))
+
+    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    assert len(taint) == 1
+    assert taint[0]["evidence"][0]["detail"] == (
+        "customer export → agent tree python3:agent_sim (container-level) → mock-ai"
+    )
+    VALIDATOR.validate(taint[0])
+    wire = json.dumps(taint[0])
+    assert "customers.csv" not in wire
+    assert "/home/agent" not in wire
+
+
+def test_container_canary_detail() -> None:
+    root = ProcKey(100, 1)
+    texts = {}
+    for mode in ("container", "process"):
+        pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, attribution=mode)
+        _enroll(pipeline, root, t=10)
+        payloads = pipeline.feed(open_(t=20, proc=root, path=CANARY_PATH))
+        assert len(payloads) == 1
+        assert payloads[0]["event_type"] == "canary_touch"
+        VALIDATOR.validate(payloads[0])
+        texts[mode] = payloads[0]["evidence"][0]["detail"]
+
+    assert texts["container"] == (
+        f"canary {CANARY_LABEL} opened in agent tree python3:agent_sim (container-level)"
+    )
+    assert texts["process"] == f"canary {CANARY_LABEL} opened by python3:agent_sim"
+
+
+def test_container_canary_no_agent_wording() -> None:
+    # E140 (1): no enrolled tree, so the hit falls back to PID 1; never call it an agent tree.
+    pid1 = ProcKey(1, 1)
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, attribution="container")
+    pipeline.feed(exec_(t=10, proc=pid1, path="/usr/bin/bash", argv=["bash", "loop.sh"]))
+
+    payloads = pipeline.feed(open_(t=20, proc=pid1, path=CANARY_PATH))
+
+    canary = [p for p in payloads if p["event_type"] == "canary_touch"]
+    assert len(canary) == 1
+    VALIDATOR.validate(canary[0])
+    detail = canary[0]["evidence"][0]["detail"]
+    assert detail == f"canary {CANARY_LABEL} opened in container of bash:loop (container-level)"
+    assert "agent tree" not in detail
+
+
+def test_attributed_canary_reaches_responder() -> None:
+    calls: list[ProcKey] = []
+
+    def responder(key: ProcKey) -> bool:
+        calls.append(key)
+        return True
+
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        attribution="container",
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    root = ProcKey(100, 1)
+    _enroll(pipeline, root, t=10)
+
+    payloads = pipeline.feed(open_(t=20, proc=root, path=CANARY_PATH))
+
+    assert [p["event_type"] for p in payloads] == ["canary_touch"]
+    assert calls == [root]

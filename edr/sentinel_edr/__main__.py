@@ -14,6 +14,12 @@ Why it is built this way:
   ``run`` builds a ``Freezer`` only when ``response.toml`` says ``freeze = true``;
   ``freeze_enabled`` is that setting AND the runner's current policy mode being
   ``block``, so the default sensor stays log-only. ``replay`` never freezes.
+- ``--source proc`` attributes inotify hits to the agent tree (E137): the source is built
+  before the pipeline, so ``proc_source`` gets ``attribute_to``, a closure over a holder that
+  ``_build_pipeline`` fills with the pipeline; until then (or with zero or several live agents)
+  it returns None and hits go to the container root as before. The same mode builds the
+  pipeline with ``attribution="container"`` so the evidence says so, and watches sensitive
+  files as well as canaries.
 """
 
 from __future__ import annotations
@@ -224,6 +230,11 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     opened_stream: IO[bytes] | None = None
     canary_watch = None
+    # E137: late-bound pipeline for proc_source's attribute_to; _build_pipeline fills it.
+    pipeline_holder: list[Pipeline] = []
+
+    def _attribute_to() -> ProcKey | None:
+        return pipeline_holder[-1].live_agent_root() if pipeline_holder else None
     try:
         replay_paths: list[Path] = list(getattr(args, "replay", ()))
         if settings.source == "auto":
@@ -264,7 +275,9 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 speed=1.0,
             )
         elif chosen_source == "proc":
-            canary_watch = build_canary_watch(settings.config_dir, manifest_path=manifest_path)
+            canary_watch = build_canary_watch(
+                settings.config_dir, manifest_path=manifest_path, sensitive=True
+            )
             raw_source = proc_source(
                 min_gap_s=settings.proc_min_gap_s,
                 max_gap_s=max(settings.tick_s, settings.proc_min_gap_s),
@@ -272,6 +285,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 canary_watch=canary_watch,
                 own_pid=own_pid,
                 config_dir=settings.config_dir,
+                attribute_to=_attribute_to,
             )
         else:
             if settings.input_path is not None:
@@ -336,9 +350,11 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 read_file=live_reader,
                 responder=_freeze_agent if freezer is not None else None,
                 freeze_enabled=_freeze_enabled,
+                attribution="container" if chosen_source == "proc" else "process",
             )
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
+            pipeline_holder[:] = [pipeline]
             return pipeline
 
         stop_requested = False

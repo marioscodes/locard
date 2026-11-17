@@ -1590,3 +1590,303 @@ def test_canary_manifest_env_overrides(tmp_path: Path, monkeypatch: pytest.Monke
     )
     assert len(pipeline_kwargs) == 1
     assert pipeline_kwargs[0].get("manifest_path") is None
+
+
+# --- T47b: inotify hits go to the agent tree (E137) -------------------------------------------
+
+
+def _agent_tree_proc(tmp_path: Path) -> Path:
+    """Fake `/proc` as `edr` sees the compose stack: PID 1 `bash` (the loop), child `python3`."""
+    proc_root = tmp_path / "proc"
+    proc_root.mkdir()
+    _bash(proc_root, 1, ppid=0, starttime=1000)
+    _python(proc_root, 200, ppid=1, starttime=2000)
+    return proc_root
+
+
+def _learn_keys(proc_root: Path) -> tuple[ProcKey, ProcKey]:
+    """Keys of PID 1 and the python child, read off a first run without any inotify watch."""
+    polls, _ = _run_polls(proc_root, stop_after_sleeps=1)
+    execs = {e.pid: _key(e) for e in polls[0] if isinstance(e, Exec)}
+    return execs[1], execs[200]
+
+
+def _canary_opens(polls: list[list[AnyEvent]], canary: Path) -> list[FileOpen]:
+    return [
+        e for poll in polls for e in poll if isinstance(e, FileOpen) and e.pathname == str(canary)
+    ]
+
+
+def test_hit_attributed_to_single_agent_root(tmp_path: Path) -> None:
+    proc_root = _agent_tree_proc(tmp_path)
+    pid1_key, agent_key = _learn_keys(proc_root)
+    canary = Path("/home/agent/.aws/credentials.old")
+
+    polls, _ = _run_polls(
+        proc_root,
+        stop_after_sleeps=2,
+        canary_watch=_FakeCanaryWatch([canary]),
+        attribute_to=lambda: agent_key,
+    )
+
+    assert [_key(e) for e in _canary_opens(polls, canary)] == [agent_key]
+    assert agent_key != pid1_key
+
+
+def test_hit_falls_back_to_pid1_without_agent(tmp_path: Path) -> None:
+    proc_root = _agent_tree_proc(tmp_path)
+    pid1_key, _agent_key = _learn_keys(proc_root)
+    canary = Path("/home/agent/.aws/credentials.old")
+
+    polls, _ = _run_polls(
+        proc_root,
+        stop_after_sleeps=2,
+        canary_watch=_FakeCanaryWatch([canary]),
+        attribute_to=lambda: None,
+    )
+
+    assert [_key(e) for e in _canary_opens(polls, canary)] == [pid1_key]
+
+
+def test_hit_falls_back_when_agent_gone(tmp_path: Path) -> None:
+    proc_root = _agent_tree_proc(tmp_path)
+    pid1_key, _agent_key = _learn_keys(proc_root)
+    canary = Path("/home/agent/.aws/credentials.old")
+    gone = ProcKey(999, 12345)  # a key that is not in the current scan
+
+    polls, _ = _run_polls(
+        proc_root,
+        stop_after_sleeps=2,
+        canary_watch=_FakeCanaryWatch([canary]),
+        attribute_to=lambda: gone,
+    )
+
+    assert [_key(e) for e in _canary_opens(polls, canary)] == [pid1_key]
+
+
+# The walk starts at the homes `resolve_canary_paths` uses (/root, /home/*, $HOME). The card gives no
+# way to inject the homes, so these two rows set $HOME and look only at what is under `tmp_path`.
+# Open question in the report: a `homes` parameter would make them hermetic.
+
+
+def _sensitive_rules() -> Any:
+    from sentinel_edr.detectors.taint import load_sensitive_rules
+
+    return load_sensitive_rules()
+
+
+def test_sensitive_paths_from_globs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.procsource import resolve_sensitive_paths
+
+    home = tmp_path / "home"
+    wanted = home / "work" / "sample" / "customers.csv"
+    wanted.parent.mkdir(parents=True)
+    wanted.write_text("id,name\n1,x\n", encoding="utf-8")
+    hidden = home / "work" / "sample" / ".git" / "x" / "customers.csv"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text("id,name\n", encoding="utf-8")
+    (home / "notes.txt").write_text("hello\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    found = resolve_sensitive_paths(_sensitive_rules())
+
+    assert [p for p in found if tmp_path in p.parents] == [wanted]
+
+
+def test_sensitive_walk_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr import procsource
+
+    monkeypatch.setattr(procsource, "MAX_WALK_ENTRIES", 30)
+    home = tmp_path / "home"
+    home.mkdir()
+    early = home / "customers.csv"
+    early.write_text("id\n", encoding="utf-8")
+    big = home / "zz_big"
+    big.mkdir()
+    for i in range(200):
+        (big / f"f{i}.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr.procsource"):
+        found = procsource.resolve_sensitive_paths(_sensitive_rules())
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert early in found  # what it found before the limit is still returned
+
+
+def test_literal_home_sensitive_patterns_resolved(tmp_path: Path) -> None:
+    # E140 (3): literal "~/..." patterns are resolved directly, like canaries, so hidden
+    # folders (.ssh, .aws) that the walk skips are still watched.
+    from sentinel_edr.procsource import resolve_sensitive_paths
+
+    home = tmp_path / "home"
+    key = home / ".ssh" / "id_ed25519"
+    creds = home / ".aws" / "credentials"
+    for f in (key, creds):
+        f.parent.mkdir(parents=True)
+        f.write_text("secret\n", encoding="utf-8")
+
+    found = resolve_sensitive_paths(_sensitive_rules(), homes=[home])
+
+    assert key in found
+    assert creds in found
+
+
+def test_sensitive_walk_warns_once_per_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # E140 (2): load a fresh copy of the module so its "already warned" state starts clean
+    # whatever ran before; the copy's logger carries the copy's name, so capture the root.
+    import importlib.util
+    import sys
+
+    from sentinel_edr import procsource as original
+
+    spec = importlib.util.spec_from_file_location("procsource_fresh_copy", original.__file__)
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, fresh)  # dataclasses look the module up here
+    spec.loader.exec_module(fresh)
+    monkeypatch.setattr(fresh, "MAX_WALK_ENTRIES", 30)
+    home = tmp_path / "home"
+    home.mkdir()
+    big = home / "big"
+    big.mkdir()
+    for i in range(200):
+        (big / f"f{i}.txt").write_text("x", encoding="utf-8")
+    rules = _sensitive_rules()
+
+    with caplog.at_level(logging.WARNING):
+        fresh.resolve_sensitive_paths(rules, homes=[home])
+        fresh.resolve_sensitive_paths(rules, homes=[home])
+
+    walk_warnings = [
+        r for r in caplog.records if r.levelno == logging.WARNING and "walk stopped" in r.getMessage()
+    ]
+    assert len(walk_warnings) == 1
+
+
+def test_watch_adds_file_created_later(tmp_path: Path) -> None:
+    from sentinel_edr.procsource import RESOLVE_EVERY_S, InotifyCanaryWatch
+
+    export = tmp_path / "customers.csv"
+    clock = _FakeClock()
+
+    def resolve() -> list[Path]:
+        return [export] if export.exists() else []
+
+    watch = InotifyCanaryWatch([], resolve=resolve, clock=clock)
+    try:
+        assert watch.poll(0.0) == []
+        export.write_text("id,name\n1,x\n", encoding="utf-8")  # appears after the sensor started
+        clock.advance(RESOLVE_EVERY_S)
+        watch.poll(0.0)  # re-resolves here and adds the new path
+        _ = export.read_text(encoding="utf-8")
+        opened = watch.poll(0.5)
+    finally:
+        watch.close()
+
+    assert opened == [export]
+
+
+# --- T47b fix round: same-poll attribution (Gemini review t47b-rev edge case 1) ----------------
+
+
+class _LatchedWatch:
+    """Stands in for InotifyCanaryWatch: reports ``paths`` once, on the first poll after release()."""
+
+    def __init__(self, paths: list[Path]) -> None:
+        self._pending = list(paths)
+        self._released = False
+
+    def release(self) -> None:
+        self._released = True
+
+    def poll(self, timeout_s: float = 0.0) -> list[Path]:
+        if not self._released:
+            return []
+        opened, self._pending = self._pending, []
+        return opened
+
+    def close(self) -> None:
+        pass
+
+
+def test_same_poll_enroll_then_hit_attributes_to_agent(tmp_path: Path) -> None:
+    # One poll sees the agent's Exec, its AI connect and the inotify hit on customers.csv. The
+    # hit must be blamed on the agent that this same poll enrolls, not on PID 1 (`bash`).
+    export = Path("/work/customers.csv")
+    proc_root = tmp_path / "proc"
+    proc_root.mkdir()
+    _bash(proc_root, 1, ppid=0, starttime=1000)
+    pipeline = Pipeline(agent_id="00000000-0000-4000-8000-000000000000", policy_version=lambda: 1)
+    for ip in ("10.99.0.5", "10.99.0.6"):
+        pipeline.netmap.seed("api.openai.com", [ip], int(_CLOCK_START * _NS), resolved_by_sensor=True)
+    watch = _LatchedWatch([export])
+    agent_dir: list[Path] = []
+
+    def agent_starts_and_connects() -> None:
+        pid_dir = _python(proc_root, 200, ppid=1, starttime=2000)
+        _set_fd(pid_dir, 5, "socket:[700]")
+        _set_tcp_table(
+            proc_root, pid_dir,
+            (_tcp_line(0, "172.18.0.2", 40000, "10.99.0.5", 443, "01", inode=700),),
+        )  # fmt: skip
+        agent_dir.append(pid_dir)
+        watch.release()  # the hit arrives in this same poll
+
+    def agent_connects_again() -> None:
+        _set_fd(agent_dir[0], 6, "socket:[701]")
+        _set_tcp_table(
+            proc_root, agent_dir[0],
+            (
+                _tcp_line(0, "172.18.0.2", 40000, "10.99.0.5", 443, "01", inode=700),
+                _tcp_line(1, "172.18.0.2", 40001, "10.99.0.6", 443, "01", inode=701),
+            ),
+        )  # fmt: skip
+
+    clock = _FakeClock()
+    callbacks = {0: agent_starts_and_connects, 1: agent_connects_again}
+    sleeps: list[float] = []
+
+    class _Done(Exception):
+        pass
+
+    def fake_sleep(dt: float) -> None:
+        idx = len(sleeps)
+        sleeps.append(dt)
+        clock.advance(dt)
+        if idx in callbacks:
+            callbacks[idx]()
+        if len(sleeps) >= 3:
+            raise _Done
+
+    source = _proc_source(
+        proc_root, min_gap_s=0.1, max_gap_s=0.8, clock=clock, sleep=fake_sleep,
+        canary_watch=watch, attribute_to=pipeline.live_agent_root,
+    )  # fmt: skip
+    opens: list[FileOpen] = []
+    payloads: list[dict[str, Any]] = []
+    agent_key: ProcKey | None = None
+    pid1_key: ProcKey | None = None
+    try:
+        for ev in source:
+            if ev is None:
+                continue
+            if isinstance(ev, Exec) and ev.pid == 1:
+                pid1_key = _key(ev)
+            if isinstance(ev, Exec) and ev.pid == 200:
+                agent_key = _key(ev)
+            if isinstance(ev, FileOpen) and ev.pathname == str(export):
+                opens.append(ev)
+            payloads.extend(pipeline.feed(ev))
+    except _Done:
+        pass
+
+    assert agent_key is not None and pid1_key is not None
+    assert [_key(e) for e in opens] == [agent_key]  # not PID 1
+    assert pipeline.live_agent_root() == agent_key
+    assert [p["event_type"] for p in payloads if p["event_type"] == "taint_flow"] == ["taint_flow"]

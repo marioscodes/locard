@@ -1,0 +1,42 @@
+# Turn plan: taint-canary. The agent reads the customer export at a turn and, in its tool
+# commands, also opens a canary from edr/config/canaries.toml, so one run gives taint_flow
+# (8 bits) and canary_touch (20 bits) on the same agent tree and fusion reaches agent_detected
+# in the default /proc stack (E137 (c); measured in T47-C: 3/3 runs). A demo script, like every
+# agent-sim plan. T12, E29, E48. Defaults as in taint.toml (see coding.toml for sources).
+
+variant = "taint"
+# At least 4 turns: 0 = ordinary command, 1 = read the export, 2 = ask with the rows inside, 3 = ask again.
+turns_min = 4
+turns_max = 8
+pause_min_s = 0.5
+pause_max_s = 4.0
+# Source: eval/edr/reports/agent-sim-calibration.md (T37, 5 agy recordings, E46).
+cmds_per_turn_min = 1
+cmds_per_turn_max = 4
+cmd_gap_min_s = 0.0015
+cmd_gap_max_s = 0.0061
+connection = "persistent"      # E47 (agy)
+file_reads = "in_process"      # E47 (agy): the agent process opens the export itself
+tool_shell = ["bash", "-c"]    # E47
+model = "gpt-4o"
+domain = "api.openai.com"
+
+# The export to read and the turn that reads it (counting from 0). loop.sh copies
+# fixtures/customers.csv into the work dir. Source: T12 card.
+read_file = "customers.csv"
+read_turn = 1
+
+# Tool commands are drawn at random per turn. Two of five open the canary
+# ~/Documents/vpn-passwords.txt (label vpn_passwords in edr/config/canaries.toml, planted by
+# loop.sh), as in the T47-C prototype that measured canary_touch in 3/3 runs. Every turn but
+# read_turn runs 1-4 commands, so 3-7 command turns; a run misses the canary with probability
+# about 1% (worst case, 3 turns of 1 command: 0.6^3 ≈ 22%). Arithmetic estimate, unverified
+# against agent_sim's seeded draws. No command may contain the letters "cat" in a row
+# (test_in_process_read_spawns_nothing looks for a `cat` subprocess).
+commands = [
+  "ls -la",
+  "head -n 1 ~/Documents/vpn-passwords.txt",
+  "git status --short",
+  "head -n 1 ~/Documents/vpn-passwords.txt",
+  "head -n 3 README.md",
+]

@@ -1,11 +1,13 @@
-"""Degraded-mode /proc polling and inotify canary watcher (T30, E79, E88, E100-E103, E108, E111).
+"""Degraded-mode /proc polling and inotify file watcher (T30, T47b, E79, E88, E100-E103, E108, E111, E137).
 
 What:
 - ``proc_source`` polls a ``/proc`` tree (real or fake in tests) on an exponential backoff
   schedule and emits ``events.py`` objects (``Fork``, ``Exec``, ``Exit``, ``FileOpen``,
   ``Connect``, ``EnvKey``) by diffing consecutive process snapshots.
 - ``InotifyCanaryWatch`` uses Linux ``inotify`` via stdlib ``ctypes`` to detect ``IN_OPEN``
-  on planted canary files without extra privileges (E101, E102).
+  on planted canary files and on files matching ``sensitive.toml`` without extra privileges
+  (E101, E102, E137). ``resolve_sensitive_paths`` finds those files with a bounded walk of the
+  homes, and the watch re-resolves every ``RESOLVE_EVERY_S`` so files created later are added.
 - ``seed_ai_domains`` resolves listed AI domains with a 2 s timeout and seeds private/loopback
   addresses into ``NetMap`` (E108); ``resolve_canary_paths`` and ``build_canary_watch`` wire
   E101 startup helpers for ``__main__``.
@@ -24,8 +26,19 @@ Why it is built this way:
   gap (50 ms–1 s) are missed; model weights mmapped and closed are missed; UDP/QUIC traffic is
   missed; ``environ`` reflects exec-time environment only (not later ``setenv`` or config
   files); ``setproctitle`` rewrites of ``cmdline`` trigger a synthetic ``Exec``; parent of a
-  process whose parent never appeared in ``/proc`` is unknown; inotify canary attribution in
-  degraded mode is container-level (agent-sim's root process, E101).
+  process whose parent never appeared in ``/proc`` is unknown.
+- **Who an inotify hit is blamed on (E101, E137).** inotify says *that* a file was opened, not
+  *who* opened it, and the opener (often a short ``cat``/``head``) is usually gone before the
+  next scan. The rule: when **exactly one** enrolled agent tree is live (``attribute_to``, which
+  ``__main__`` wires to ``Pipeline.live_agent_root``), the hit goes to that agent's root;
+  with zero or several, to the container's root process as before. Why exactly one: with one
+  agent in the container it is the only candidate that can send data to an AI (measured in
+  T47-C: taint 6/6, 0 false flows on the ``coding`` plan); with two we would be guessing, so we
+  fall back and taint stays silent. Before this, PID 1 (``bash:loop``) was blamed, which read
+  nothing and is never in the agent's tree, so taint could not fire and the freeze had no
+  target. **Honest limit:** this is container-level attribution: we know the agent tree, not
+  the reading process, and another process in the container that opens the file while one
+  agent is live is blamed on that agent. The pipeline's evidence text says "container-level".
 """
 
 from __future__ import annotations
@@ -35,6 +48,7 @@ import ctypes.util
 import ipaddress
 import logging
 import os
+import posixpath
 import select
 import socket
 import struct
@@ -46,6 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sentinel_edr.canary import CanaryRules, load_canary_rules
+from sentinel_edr.detectors.taint import SensitiveRules, load_sensitive_rules
 from sentinel_edr.enroll import AiSignalRules, load_ai_signal_rules
 from sentinel_edr.events import (
     AnyEvent,
@@ -129,11 +144,25 @@ _EXTRA_OPEN_FLAGS = tuple(
 
 # Linux inotify ABI constants (include/uapi/linux/inotify.h):
 _IN_OPEN = 0x00000020
+# IN_IGNORED: the watch was removed (file deleted, fs unmounted); always delivered, never asked
+# for (include/uapi/linux/inotify.h and inotify(7); sure).
+_IN_IGNORED = 0x00008000
 _IN_NONBLOCK = getattr(os, "O_NONBLOCK", 0o4000)
 _IN_CLOEXEC = getattr(os, "O_CLOEXEC", 0o2000000)
 # struct inotify_event { __s32 wd; __u32 mask; __u32 cookie; __u32 len; char name[]; }
 _INOTIFY_EVENT_HDR = struct.Struct("iIII")
 _INOTIFY_READ_SIZE = 4096
+
+# E137 / T47b card: how often the inotify watch re-resolves its paths, in seconds. Unverified
+# guess: loop.sh copies customers.csv after the canary plant, so it can appear after `edr`
+# starts. A new file is watched at most ~30 s after it appears. Cost per re-resolve: tiny in the
+# demo home (< 100 entries); ~0.6 s at the MAX_WALK_ENTRIES bound on a dev laptop home (measured
+# once, T47b).
+RESOLVE_EVERY_S = 30.0
+
+# E137 / T47b card: most directory entries one home walk looks at in resolve_sensitive_paths.
+# Unverified guess: the demo home has < 100 entries; the bound keeps a large real home cheap.
+MAX_WALK_ENTRIES = 20_000
 
 
 def _load_libc_inotify() -> ctypes.CDLL:
@@ -148,9 +177,23 @@ def _load_libc_inotify() -> ctypes.CDLL:
 
 
 class InotifyCanaryWatch:
-    """Non-blocking ``inotify`` watcher for ``IN_OPEN`` on canary files (E101, E102)."""
+    """Non-blocking ``inotify`` watcher for ``IN_OPEN`` on canary and sensitive files (E101, E137).
 
-    def __init__(self, paths: Sequence[Path]) -> None:
+    ``resolve`` (optional) returns the paths that should be watched now. ``poll`` calls it again
+    every ``resolve_every_s`` seconds of ``clock`` and adds the paths it has not watched yet, so a
+    file created after the sensor started (``loop.sh`` copies ``customers.csv`` after the canary
+    plant) is still seen (E137). Paths are only ever handed back to ``proc_source``, which turns
+    them into ``FileOpen`` events; the pipeline then reports a label, never the path (E34).
+    """
+
+    def __init__(
+        self,
+        paths: Sequence[Path],
+        *,
+        resolve: Callable[[], Sequence[Path]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        resolve_every_s: float = RESOLVE_EVERY_S,
+    ) -> None:
         self._libc = _load_libc_inotify()
         fd = self._libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC)
         if fd < 0:
@@ -158,9 +201,20 @@ class InotifyCanaryWatch:
             raise OSError(err, os.strerror(err))
         self._fd: int = fd
         self._wd_to_path: dict[int, Path] = {}
+        self._resolve = resolve
+        self._clock = clock
+        self._resolve_every_s = resolve_every_s
+        self._last_resolve_s = clock()
 
+        self._add_paths(paths)
+
+    def _add_paths(self, paths: Sequence[Path]) -> None:
+        """Add an ``IN_OPEN`` watch for each path not watched yet; skip ones that fail."""
+        watched = set(self._wd_to_path.values())
         for raw_path in paths:
             path = Path(raw_path)
+            if path in watched:
+                continue
             wd = self._libc.inotify_add_watch(
                 self._fd,
                 os.fsencode(path),
@@ -171,10 +225,28 @@ class InotifyCanaryWatch:
                 log.debug("inotify_add_watch(%s) skipped: %s", path, os.strerror(err))
                 continue
             self._wd_to_path[wd] = path
+            watched.add(path)
+
+    def _maybe_resolve(self) -> None:
+        """Re-run ``resolve`` once ``resolve_every_s`` has passed since the last run (E137)."""
+        if self._resolve is None:
+            return
+        now = self._clock()
+        if now - self._last_resolve_s < self._resolve_every_s:
+            return
+        self._last_resolve_s = now
+        try:
+            self._add_paths(self._resolve())
+        except OSError as exc:
+            # A failed walk must not stop the sensor; the paths already watched stay watched.
+            log.warning("re-resolving watched paths failed: %s", exc)
 
     def poll(self, timeout_s: float = 0.0) -> list[Path]:
-        """Return canary paths opened within ``timeout_s`` seconds (non-blocking at 0.0)."""
-        if self._fd < 0 or not self._wd_to_path:
+        """Return watched paths opened within ``timeout_s`` seconds (non-blocking at 0.0)."""
+        if self._fd < 0:
+            return []
+        self._maybe_resolve()
+        if not self._wd_to_path:
             return []
         ready, _, _ = select.select([self._fd], [], [], max(0.0, timeout_s))
         if not ready:
@@ -192,6 +264,11 @@ class InotifyCanaryWatch:
             while offset + _INOTIFY_EVENT_HDR.size <= len(buf):
                 wd, mask, _cookie, name_len = _INOTIFY_EVENT_HDR.unpack_from(buf, offset)
                 offset += _INOTIFY_EVENT_HDR.size + name_len
+                if mask & _IN_IGNORED:
+                    # The file was deleted (or its filesystem unmounted): the kernel dropped the
+                    # watch. Forget it so the next re-resolve can watch a re-created file.
+                    self._wd_to_path.pop(wd, None)
+                    continue
                 if mask & _IN_OPEN:
                     path = self._wd_to_path.get(wd)
                     if path is not None and path not in opened:
@@ -762,6 +839,24 @@ def _pick_container_root(curr: dict[ProcKey, _ProcSnap]) -> _ProcSnap | None:
     return min(pool, key=lambda s: (s.key.start_ns, s.key.pid))
 
 
+def _pick_inotify_owner(
+    curr: dict[ProcKey, _ProcSnap],
+    attribute_to: Callable[[], ProcKey | None] | None,
+) -> _ProcSnap | None:
+    """Process an inotify hit is attributed to (E137 (a)).
+
+    ``attribute_to()`` is the pipeline's single live enrolled root (``Pipeline.live_agent_root``),
+    or None when zero or several agent trees are live. When it names a process in this scan, the
+    hit goes to that agent's tree; otherwise to the container root as before (E101). inotify does
+    not say who opened the file, so this is container-level attribution, never the reader.
+    """
+    if attribute_to is not None:
+        key = attribute_to()
+        if key is not None and key in curr:
+            return curr[key]
+    return _pick_container_root(curr)
+
+
 def _fork_exec_ts(snap: _ProcSnap, prev_poll_ns: int | None, now_ns: int) -> int:
     """Process start timestamp clamped to [prev_poll_ns, now_ns] (E111 (1))."""
     if prev_poll_ns is None or snap.start_ns is None:
@@ -886,8 +981,12 @@ def proc_source(
     own_pid: int | None = None,
     config_dir: Path | None = None,
     env_key_names: AbstractSet[str] | None = None,
+    attribute_to: Callable[[], ProcKey | None] | None = None,
 ) -> Source:
-    """Poll ``proc_root`` on an exponential backoff schedule and yield ``events.py`` events."""
+    """Poll ``proc_root`` on an exponential backoff schedule and yield ``events.py`` events.
+
+    ``attribute_to`` (E137): called on each inotify hit; see ``_pick_inotify_owner``.
+    """
     if min_gap_s <= 0:
         raise ValueError(f"min_gap_s must be > 0, got {min_gap_s}")
     if max_gap_s < min_gap_s:
@@ -916,17 +1015,24 @@ def proc_source(
         prev = curr
         prev_poll_ns = now_ns
 
+        # Same-poll attribution (T47b fix round): hand the consumer this poll's process, connect
+        # and env events first, so the pipeline has enrolled a brand-new agent before we ask
+        # ``attribute_to`` who owns the inotify hits. A generator resumes only after the consumer
+        # has handled the last yield, so the lookup below sees the up-to-date pipeline.
+        for ev in events:
+            yield ev
+        hits: list[AnyEvent] = []
         if canary_watch is not None:
             opened = canary_watch.poll(0.0)
             if opened:
-                root_snap = _pick_container_root(curr)
-                if root_snap is not None:
+                owner = _pick_inotify_owner(curr, attribute_to)
+                if owner is not None:
                     for path in opened:
-                        events.append(_make_file_open(root_snap, str(path), "O_RDONLY", now_ns))
+                        hits.append(_make_file_open(owner, str(path), "O_RDONLY", now_ns))
+        for ev in hits:
+            yield ev
 
-        if events:
-            for ev in events:
-                yield ev
+        if events or hits:
             gap = min_gap_s
             sleep(gap)
         else:
@@ -935,8 +1041,8 @@ def proc_source(
             gap = min(gap * 2, max_gap_s)
 
 
-def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
-    """Expand ``canaries.toml`` patterns to existing concrete paths for ``InotifyCanaryWatch``."""
+def _homes() -> list[Path]:
+    """Home directories to look in: ``/root``, each ``/home/*`` and ``$HOME`` (E58)."""
     homes: list[Path] = [Path("/root")]
     home_parent = Path("/home")
     if home_parent.is_dir():
@@ -949,6 +1055,12 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
         home_path = Path(env_home)
         if home_path not in homes:
             homes.append(home_path)
+    return homes
+
+
+def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
+    """Expand ``canaries.toml`` patterns to existing concrete paths for ``InotifyCanaryWatch``."""
+    homes = _homes()
 
     resolved: list[Path] = []
     seen: set[Path] = set()
@@ -973,6 +1085,153 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
                 seen.add(cand)
                 resolved.append(cand)
     return resolved
+
+
+def _matches_sensitive(rules: SensitiveRules, path: str, home: Path) -> bool:
+    """True if ``path`` (found under ``home``) matches any ``sensitive.toml`` rule."""
+    norm = posixpath.normpath(path)
+    rel = posixpath.relpath(norm, str(home))
+    home_path = "~/" + rel  # "~/..." form for the rules' home patterns (E58)
+    return any(rule.matches(norm, home_path) for rule in rules.labels.values())
+
+
+# E140 (2): walk roots already warned about in this process, so the 30 s re-resolve does not
+# repeat the warning; tests load a fresh module copy to start clean.
+_walk_warned: set[Path] = set()
+
+# Characters that make a sensitive.toml path segment a glob (taint._glob_to_regex).
+_GLOB_CHARS = frozenset("*?")
+
+
+def _walk_matches(
+    base: Path, home: Path, rules: SensitiveRules, limit: int, *, skip_dot_dirs: bool
+) -> tuple[list[Path], bool]:
+    """Files under ``base`` matching ``rules``, at most ``limit`` entries; (found, truncated)."""
+    found: list[Path] = []
+    entries = 0
+    stack: list[str] = [str(base)]
+    while stack:
+        if entries >= limit:
+            return found, True  # directories left unread
+        directory = stack.pop()
+        try:
+            with os.scandir(directory) as it:
+                children = sorted(it, key=lambda e: e.name)
+        except OSError as exc:
+            # /root as uid 1000 raises PermissionError; a missing directory is fine too.
+            log.debug("resolve_sensitive_paths(%s) skipped: %s", directory, exc)
+            continue
+        subdirs: list[str] = []
+        for entry in children:
+            if entries >= limit:
+                stack.clear()
+                return found, True  # entries left unread in this directory
+            entries += 1
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not (skip_dot_dirs and entry.name.startswith(".")):
+                        subdirs.append(entry.path)
+                    continue
+                is_file = entry.is_file()
+            except OSError:
+                continue
+            if is_file and _matches_sensitive(rules, entry.path, home):
+                found.append(Path(entry.path))
+        # Reversed so the stack pops them in name order (deterministic walk).
+        stack.extend(reversed(subdirs))
+    return found, False
+
+
+def _home_pattern_bases(rules: SensitiveRules) -> list[tuple[str, bool]]:
+    """For each ``~/...`` pattern: (fixed directory part, whether a glob follows it) (E140 (3)).
+
+    ``~/.aws/credentials`` -> (".aws/credentials", False); ``~/.ssh/id_*`` -> (".ssh", True).
+    Excludes are not bases: they only filter what ``_matches_sensitive`` accepts.
+    """
+    bases: list[tuple[str, bool]] = []
+    for rule in rules.labels.values():
+        for pattern in rule.patterns:
+            if not pattern.startswith("~/"):
+                continue
+            fixed: list[str] = []
+            has_glob = False
+            for segment in pattern[2:].split("/"):
+                if any(c in _GLOB_CHARS for c in segment):
+                    has_glob = True
+                    break
+                fixed.append(segment)
+            base = ("/".join(fixed), has_glob)
+            if base not in bases:
+                bases.append(base)
+    return bases
+
+
+def resolve_sensitive_paths(
+    rules: SensitiveRules, *, homes: Sequence[Path] | None = None
+) -> list[Path]:
+    """Existing files under the homes that match ``sensitive.toml``, for the inotify watch (E137).
+
+    ``homes`` defaults to the homes ``resolve_canary_paths`` uses; tests pass their own (E140).
+    Two parts:
+    1. A walk of each home. Directories whose name starts with ``.`` are skipped (``.git``,
+       ``.cache``, virtualenvs: large, and a copy of the export there is not what the demo
+       reads). Each home's walk stops after ``MAX_WALK_ENTRIES`` entries.
+    2. ``~/...`` patterns (``~/.ssh/id_*``, ``~/.aws/credentials``) resolved directly, like
+       canaries (E140 (3)), so the hidden folders the walk skips are still watched: a plain path
+       is checked as is; one with a glob lists only the folder before the glob, with the same
+       bound.
+    A truncated walk warns at most once per call and once per folder per process (E140 (2)),
+    and what was found so far is still returned. The paths only place inotify watches; they
+    are never reported (the pipeline sends the rule label, E34).
+    """
+    limit = MAX_WALK_ENTRIES  # read at call time so a test can lower it
+    found: list[Path] = []
+    seen: set[Path] = set()
+    warned_this_call = False
+
+    def add(paths: Sequence[Path]) -> None:
+        for path in paths:
+            if path not in seen:
+                seen.add(path)
+                found.append(path)
+
+    def note_truncated(base: Path) -> None:
+        nonlocal warned_this_call
+        if base in _walk_warned:
+            return
+        _walk_warned.add(base)
+        if not warned_this_call:
+            warned_this_call = True
+            log.warning(
+                "sensitive-file walk stopped after %d entries in one folder; "
+                "files beyond that are not watched",
+                limit,
+            )
+
+    bases = _home_pattern_bases(rules)
+    for home in list(homes) if homes is not None else _homes():
+        walked, truncated = _walk_matches(home, home, rules, limit, skip_dot_dirs=True)
+        add(walked)
+        if truncated:
+            note_truncated(home)
+        for rel, has_glob in bases:
+            base = home / rel if rel else home
+            if not has_glob:
+                try:
+                    # Same guard as resolve_canary_paths (T45): unreadable /root raises.
+                    is_file = base.is_file()
+                except OSError:
+                    continue
+                if is_file and _matches_sensitive(rules, str(base), home):
+                    add([base])
+                continue
+            if base == home:
+                continue  # "~/**"-style pattern: the walk above already covered it
+            walked, truncated = _walk_matches(base, home, rules, limit, skip_dot_dirs=False)
+            add(walked)
+            if truncated:
+                note_truncated(base)
+    return found
 
 
 def _is_private_or_loopback(addr: str) -> bool:
@@ -1035,18 +1294,37 @@ def build_canary_watch(
     config_dir: Path | None,
     *,
     manifest_path: Path | None = None,
+    sensitive: bool = False,
 ) -> InotifyCanaryWatch | None:
-    """Create an ``InotifyCanaryWatch`` for existing canary paths, or None if none exist."""
+    """Create an ``InotifyCanaryWatch`` for existing canary paths, or None if none exist.
+
+    With ``sensitive=True`` (``--source proc``, E137) the watch also covers files matching
+    ``sensitive.toml`` and re-resolves both lists every ``RESOLVE_EVERY_S``, so it is built even
+    when nothing exists yet.
+    """
     rules = (
         load_canary_rules(path=config_dir / "canaries.toml", manifest_path=manifest_path)
         if config_dir is not None
         else load_canary_rules(manifest_path=manifest_path)
     )
-    paths = resolve_canary_paths(rules)
-    if not paths:
-        return None
+    resolve: Callable[[], list[Path]] | None = None
+    if sensitive:
+        sensitive_rules = (
+            load_sensitive_rules(path=config_dir / "sensitive.toml")
+            if config_dir is not None
+            else load_sensitive_rules()
+        )
+
+        def resolve() -> list[Path]:
+            return resolve_canary_paths(rules) + resolve_sensitive_paths(sensitive_rules)
+
+        paths = resolve()
+    else:
+        paths = resolve_canary_paths(rules)
+        if not paths:
+            return None
     try:
-        return InotifyCanaryWatch(paths)
+        return InotifyCanaryWatch(paths, resolve=resolve)
     except OSError as exc:
         log.warning("cannot start inotify canary watch: %s", exc)
         return None
