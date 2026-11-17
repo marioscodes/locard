@@ -1324,3 +1324,217 @@ def test_attributed_canary_reaches_responder() -> None:
 
     assert [p["event_type"] for p in payloads] == ["canary_touch"]
     assert calls == [root]
+
+# --- T50: policy domains as taint destinations (E133) -------------------------------------------
+# Interface proposed by the test writer (the card does not name it):
+#   Pipeline.set_policy_domains(domains: Mapping[str, Sequence[str]]) -> None
+# It REPLACES the previous policy domains (so a domain removed in the dashboard goes away).
+
+POLICY_DOMAINS = {"X": ["x.example"]}
+
+
+def _enrolled_root_reads_then_connects(pipeline: Any, host: str) -> list[dict]:
+    """An agent (enrolled by api.openai.com) reads customers.csv, then connects to ``host``."""
+    root = ProcKey(100, 1)
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    pipeline.feed(dns_answer(13, root, host, "5.6.7.8"))
+    pipeline.feed(open_(t=14, proc=root, path="/home/dev/work/customers.csv"))
+    return pipeline.feed(connect(t=15, proc=root, addr="5.6.7.8", port=443))
+
+
+def test_policy_domain_is_taint_destination() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    pipeline.set_policy_domains(POLICY_DOMAINS)
+
+    payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
+
+    # The openai connection that enrolled the agent also yields a taint_flow; pick x.example.
+    taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
+    assert len(taint) == 1
+    VALIDATOR.validate(taint[0])
+
+
+def test_policy_domain_never_enrolls() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    pipeline.set_policy_domains(POLICY_DOMAINS)
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/firefox", argv=["firefox"]))
+    pipeline.feed(dns_answer(11, root, "x.example", "5.6.7.8"))
+    payloads = pipeline.feed(connect(t=12, proc=root, addr="5.6.7.8", port=443))
+
+    assert payloads == []
+    assert pipeline.enrollment.root_of(root) is None
+
+
+def test_local_toml_wins(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / "cfg"
+    shutil.copytree(EDR_ROOT / "config", cfg_dir)
+    (cfg_dir / "ai_domains.toml").write_text(
+        '[domains."x.example"]\nvendor = "Local"\nenroll = true\nsource = "test: local list wins"\n',
+        encoding="utf-8",
+    )
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=cfg_dir)
+    pipeline.set_policy_domains(POLICY_DOMAINS)
+    root = ProcKey(100, 1)
+
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    pipeline.feed(dns_answer(11, root, "x.example", "5.6.7.8"))
+    pipeline.feed(connect(t=12, proc=root, addr="5.6.7.8", port=443))
+
+    assert pipeline.enrollment.root_of(root) == root
+
+
+# --- T50 follow-up (E141): taint dedupe is per (root, label, destination domain) ----------------
+
+
+def test_second_destination_gets_own_flow() -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    pipeline.set_policy_domains(POLICY_DOMAINS)
+    root = ProcKey(100, 1)
+    payloads: list[dict] = []
+
+    payloads += pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    payloads += pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4"))
+    payloads += pipeline.feed(dns_answer(12, root, "x.example", "5.6.7.8"))
+    payloads += pipeline.feed(connect(t=13, proc=root, addr="1.2.3.4", port=443))
+    payloads += pipeline.feed(open_(t=14, proc=root, path="/home/dev/work/customers.csv"))
+    payloads += pipeline.feed(connect(t=15, proc=root, addr="5.6.7.8", port=443))
+    payloads += pipeline.feed(connect(t=16, proc=root, addr="1.2.3.4", port=443))
+
+    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    assert sorted(p["domain"] for p in taint) == ["api.openai.com", "x.example"]
+
+
+# --- T50 fix round: removed policy domains, never freeze what can't be reported -------------------
+
+
+def _gguf_enrolled_root(pipeline: Any) -> ProcKey:
+    """Enrol a root without any AI domain (a .gguf open), so only policy domains are destinations."""
+    root = ProcKey(100, 1)
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "serve.py"]))
+    pipeline.feed(open_(t=11, proc=root, path="/home/dev/models/model.gguf"))
+    return root
+
+
+def test_removed_policy_domain_stops_live_flows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.fusion import Ledger
+
+    added: list[Any] = []
+    real_add = Ledger.add
+
+    def spy(self: Any, f: Any) -> Any:
+        added.append(f)
+        return real_add(self, f)
+
+    monkeypatch.setattr(Ledger, "add", spy)
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    pipeline.set_policy_domains({"X": ["x.example"]})
+    root = _gguf_enrolled_root(pipeline)
+    pipeline.feed(dns_answer(12, root, "x.example", "5.6.7.8"))
+    pipeline.feed(connect(t=13, proc=root, addr="5.6.7.8", port=443))  # live connection
+
+    pipeline.set_policy_domains({})  # the dashboard removed the domain
+    child = ProcKey(200, 20)
+    pipeline.feed(fork(t=20, parent=root, child=child))
+    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "customers.csv"]))
+    payloads = pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
+
+    assert [p for p in payloads if p["event_type"] == "taint_flow"] == []
+    assert responder.calls == []
+    assert [f for f in added if f.event_type == "taint_flow"] == []
+
+
+def test_unbuildable_finding_neither_freezes_nor_counts(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr.fusion import Ledger
+
+    added: list[Any] = []
+    real_add = Ledger.add
+
+    def spy(self: Any, f: Any) -> Any:
+        added.append(f)
+        return real_add(self, f)
+
+    monkeypatch.setattr(Ledger, "add", spy)
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    # An empty tool key is a valid-looking domain entry whose payload cannot be built.
+    pipeline.set_policy_domains({"": ["x.example"]})
+    root = _gguf_enrolled_root(pipeline)
+    pipeline.feed(dns_answer(12, root, "x.example", "5.6.7.8"))
+    pipeline.feed(open_(t=13, proc=root, path="/home/dev/work/customers.csv"))
+    with caplog.at_level(logging.WARNING):
+        payloads = pipeline.feed(connect(t=14, proc=root, addr="5.6.7.8", port=443))
+
+    assert [p for p in payloads if p["event_type"] == "taint_flow"] == []
+    assert responder.calls == []
+    assert [f for f in added if f.event_type == "taint_flow"] == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_finding_whose_payload_cannot_be_built_does_not_call_responder(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr.fusion import Ledger
+
+    added: list[Any] = []
+    real_add = Ledger.add
+
+    def spy(self: Any, f: Any) -> Any:
+        added.append(f)
+        return real_add(self, f)
+
+    monkeypatch.setattr(Ledger, "add", spy)
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 0,  # the contract needs at least 1, so no payload can be built
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    pipeline.set_policy_domains(POLICY_DOMAINS)
+    root = _gguf_enrolled_root(pipeline)
+    pipeline.feed(dns_answer(12, root, "x.example", "5.6.7.8"))
+    pipeline.feed(open_(t=13, proc=root, path="/home/dev/work/customers.csv"))
+    caplog.clear()  # the .gguf enrolment above logs its own dropped local_model finding
+    with caplog.at_level(logging.WARNING):
+        payloads = pipeline.feed(connect(t=14, proc=root, addr="5.6.7.8", port=443))
+
+    assert payloads == []
+    assert responder.calls == []
+    assert [f for f in added if f.event_type == "taint_flow"] == []
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_malformed_policy_entries_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    with caplog.at_level(logging.WARNING):
+        pipeline.set_policy_domains(
+            {
+                "": ["empty-key.example"],
+                "K" * 65: ["long-key.example"],
+                "Str": "str.example",  # a string instead of a list
+                "X": ["x.example"],
+            }
+        )
+
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 3
+    payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
+    taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
+    assert len(taint) == 1

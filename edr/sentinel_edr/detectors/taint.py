@@ -296,8 +296,10 @@ class TaintWatch:
         self._live_conns: dict[ProcKey, _LiveConn] = {}
         # Sensitive reads kept up to read_first_window_ns for read-first / late-enrollment flows.
         self._reads: list[_PendingRead] = []
-        # (enrolled root, label) -> ts_ns of last emitted Flow, for dedupe.
-        self._last_flow_ns: dict[tuple[ProcKey, str], int] = {}
+        # E141: (enrolled root, label, destination domain) -> ts_ns of last emitted Flow, for
+        # dedupe. The domain is in the key so a second destination (e.g. a policy domain, E133)
+        # still gets its own flow after the first one fired.
+        self._last_flow_ns: dict[tuple[ProcKey, str, str], int] = {}
 
     def observe(self, ev: AnyEvent, node: Node) -> list[Flow]:
         """Process one event after ``tree.apply(ev)`` and ``enroll.observe(ev, node)``.
@@ -327,7 +329,7 @@ class TaintWatch:
         for key, ts_ns in [(k, v) for k, v in self._last_flow_ns.items() if k[0] == root]:
             self._last_flow_ns.pop(key, None)
             if is_merge:
-                moved = (new_root, key[1])
+                moved = (new_root, key[1], key[2])
                 prev = self._last_flow_ns.get(moved)
                 if prev is None or ts_ns > prev:
                     self._last_flow_ns[moved] = ts_ns
@@ -352,8 +354,8 @@ class TaintWatch:
         if self._reads and self._reads[0].ts_ns < cutoff:
             self._reads = [r for r in self._reads if r.ts_ns >= cutoff]
 
-    def _is_deduped(self, root: ProcKey, label: str, ts_ns: int) -> bool:
-        last = self._last_flow_ns.get((root, label))
+    def _is_deduped(self, root: ProcKey, label: str, domain: str, ts_ns: int) -> bool:
+        last = self._last_flow_ns.get((root, label, domain))
         return last is not None and ts_ns - last < self._dedupe_ns
 
     def _emit_flow(
@@ -368,7 +370,7 @@ class TaintWatch:
         chain: tuple[str, ...],
         ts_ns: int,
     ) -> Flow:
-        self._last_flow_ns[(root, label)] = ts_ns
+        self._last_flow_ns[(root, label, domain)] = ts_ns
         log.info("taint: %s -> %s -> %s (root %s)", label, reader, domain, root)
         return Flow(
             label=label,
@@ -391,6 +393,10 @@ class TaintWatch:
                 continue
             if self._root_of(conn_key) != root:
                 continue
+            # A policy refresh may have removed this domain since the connect: it is no longer
+            # an AI destination, so the live connection must not produce flows (T50 fix round).
+            if self._ai_destination_for(conn.domain) is None:
+                continue
             if conn_key == reader_key:
                 return conn_node, conn
             if best is None or conn.ts_ns > best[1].ts_ns:
@@ -409,13 +415,14 @@ class TaintWatch:
         chain = tuple(self._tree.chain(node.key, MAX_CHAIN_LENGTH))
         root = self._root_of(node.key)
 
+        flows: list[Flow] = []
         if root is not None:
-            if self._is_deduped(root, label, ev.ts_ns):
-                return []
             live = self._live_connector_for(root, node.key)
             if live is not None:
                 conn_node, conn = live
-                return [self._emit_flow(
+                if self._is_deduped(root, label, conn.domain, ev.ts_ns):
+                    return []  # unchanged: a deduped read is not remembered (T18)
+                flows.append(self._emit_flow(
                     label=label,
                     root=root,
                     reader=node.identity,
@@ -424,9 +431,10 @@ class TaintWatch:
                     domain=conn.domain,
                     chain=chain,
                     ts_ns=ev.ts_ns,
-                )]
+                ))
 
-        # Remember the read for read-first-connect-later (E67) or late enrollment (E63).
+        # Remember the read for read-first-connect-later (E67) or late enrollment (E63). E141:
+        # also after a live flow, so a later connection to a different destination still counts.
         self._reads.append(
             _PendingRead(
                 key=node.key,
@@ -436,7 +444,7 @@ class TaintWatch:
                 ts_ns=ev.ts_ns,
             )
         )
-        return []
+        return flows
 
     def _observe_connect(self, ev: Connect, node: Node) -> list[Flow]:
         if not ev.addr:
@@ -459,7 +467,8 @@ class TaintWatch:
 
         # One flow per label read in this tree within the window (T18 fix round). The first
         # matching read of a label wins (oldest, since reads are kept in time order); emitting
-        # it sets the (root, label) dedupe, so later reads of the same label are skipped.
+        # it sets the (root, label, domain) dedupe (E141), so later reads of the same label are
+        # skipped for that destination.
         self._prune_reads(ev.ts_ns)
         flows: list[Flow] = []
         for read in self._reads:
@@ -467,7 +476,7 @@ class TaintWatch:
                 continue
             if self._root_of(read.key) != root:
                 continue
-            if self._is_deduped(root, read.label, ev.ts_ns):
+            if self._is_deduped(root, read.label, domain, ev.ts_ns):
                 continue
             flows.append(self._emit_flow(
                 label=read.label,
