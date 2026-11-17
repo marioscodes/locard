@@ -419,7 +419,7 @@ def tune_recordings(recs: Sequence["_Recording"]) -> list["_Recording"]:
 def is_card_positive(meta: Mapping[str, Any]) -> bool:
     """The card's original tune positives: agy, and Claude Haiku with an odd seed (E132).
 
-    Only used for the scratch comparison grid; the real grid keeps every evaluation-tune agent.
+    E147: these are the Rule 1 grid's tuning positives; agent-sim runs never pick a point.
     """
     if meta.get("class") != "agent":
         return False
@@ -587,17 +587,17 @@ def run_grid(recs: Sequence[_Recording]) -> tuple[Params, list[tuple[Params, flo
 
 
 def run_grid_rule1(
-    recs: Sequence[_Recording], *, card_positives_only: bool = False
+    recs: Sequence[_Recording]
 ) -> tuple[Rule1Params, list[tuple[Rule1Params, float, int, int, int, int, float | None, float | None]]]:
     """Score the 3 x 3 Rule 1 grid on the tune split only (E143); return the best and all points.
 
     Pick: highest Wilson weight; a tie goes to the stricter point, higher ``min_gaps`` and then
     higher ``gap_s`` (like the lineage grid). Copilot is never read (E128).
-    ``card_positives_only`` drops the tune agents that are not agy / odd-seed Haiku (scratch use).
+    E147: tuning positives are the real agents only (agy and odd-seed Haiku); the other tune
+    agents (agent-sim) are left out of the score.
     """
     tune = tune_recordings(recs)
-    if card_positives_only:
-        tune = [r for r in tune if r.meta.get("class") in BENIGN_CLASSES or is_card_positive(r.meta)]
+    tune = [r for r in tune if r.meta.get("class") in BENIGN_CLASSES or is_card_positive(r.meta)]
     cache: dict = {}
     points = []
     for min_gaps, gap_s in itertools.product(GRID_MIN_GAPS, GRID_GAP_S):
@@ -647,6 +647,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"false alarms {_rate(alarms)} per host-hour ({fp}/{neg} benign tune runs alarmed)"
             )
         print(f"chosen: min_gaps={params.min_gaps} gap_s={params.gap_s:g}")
+        # E147: agent-sim runs are shown at the chosen point, never used to pick it.
+        sim = [
+            r
+            for r in tune_recordings(recs)
+            if r.meta.get("class") == "agent" and not is_card_positive(r.meta)
+        ]
+        if sim:
+            got = sum(_detected(x) for x in run_all(sim, params))
+            print(f"agent-sim and other tune agents (not used to pick): caught {got}/{len(sim)}")
         # E143: the chosen point is reported once, on the report split. Copilot runs are
         # added: they are never tuned on (E128), so reading them here is fair.
         splits = split_of(recs)
