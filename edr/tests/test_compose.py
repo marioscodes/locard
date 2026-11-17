@@ -387,3 +387,44 @@ def test_edr_waits_for_planted_canaries() -> None:
 def test_edr_restarts_on_failure() -> None:
     edr = _load_compose()["services"]["edr"]
     assert edr.get("restart") == "unless-stopped"
+
+
+def test_edr_reads_agent_sim_manifest() -> None:
+    """T44 / E125 / E127: edr's manifest path is inside its read-only mount of agent-sim's state volume."""
+    services = _load_compose()["services"]
+    sim, edr = services["agent-sim"], services["edr"]
+
+    manifest = _env_dict(edr).get("SENTINEL_EDR_CANARY_MANIFEST", "")
+    assert manifest, "edr must set SENTINEL_EDR_CANARY_MANIFEST"
+
+    edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
+    assert "canary-state" in edr_vols
+    edr_target, edr_ro = edr_vols["canary-state"]
+    assert edr_ro
+    assert manifest == f"{edr_target}/canaries.json"
+
+    sim_state_dir = _env_dict(sim).get("SENTINEL_EDR_STATE_DIR", "")
+    sim_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in sim.get("volumes", [])}
+    assert "canary-state" in sim_vols
+    sim_target, sim_ro = sim_vols["canary-state"]
+    assert not sim_ro
+    assert sim_target == sim_state_dir
+
+
+def test_agent_sim_image_can_plant() -> None:
+    """T44: plant-canaries.sh puts /opt/plant/edr on PYTHONPATH, so the image needs the package there."""
+    joined = AGENT_SIM_DOCKERFILE.read_text(encoding="utf-8").replace("\\\n", " ")
+    copies: list[tuple[list[str], str]] = []
+    for line in joined.splitlines():
+        if re.match(r"^\s*COPY\b", line):
+            parts = [p for p in shlex.split(line)[1:] if not p.startswith("--")]
+            copies.append((parts[:-1], parts[-1].rstrip("/")))
+
+    assert any(
+        "edr/sentinel_edr" in (s.rstrip("/") for s in sources) and dest == "/opt/plant/edr/sentinel_edr"
+        for sources, dest in copies
+    ), f"no COPY of edr/sentinel_edr to /opt/plant/edr/sentinel_edr: {copies!r}"
+    assert any(
+        "edr/config/canaries.toml" in sources and dest == "/opt/plant/edr/config/canaries.toml"
+        for sources, dest in copies
+    )

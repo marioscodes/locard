@@ -1031,12 +1031,16 @@ def seed_ai_domains(
     return seeded
 
 
-def build_canary_watch(config_dir: Path | None) -> InotifyCanaryWatch | None:
+def build_canary_watch(
+    config_dir: Path | None,
+    *,
+    manifest_path: Path | None = None,
+) -> InotifyCanaryWatch | None:
     """Create an ``InotifyCanaryWatch`` for existing canary paths, or None if none exist."""
     rules = (
-        load_canary_rules(path=config_dir / "canaries.toml")
+        load_canary_rules(path=config_dir / "canaries.toml", manifest_path=manifest_path)
         if config_dir is not None
-        else load_canary_rules()
+        else load_canary_rules(manifest_path=manifest_path)
     )
     paths = resolve_canary_paths(rules)
     if not paths:

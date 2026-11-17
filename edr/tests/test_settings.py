@@ -49,3 +49,11 @@ def test_settings_rejects_unknown_source(capsys: pytest.CaptureFixture[str]) -> 
     err = capsys.readouterr().err
     assert "tracee" in err
     assert "replay" in err
+
+
+def test_canary_manifest_defaults_to_state_dir(tmp_path: Path) -> None:
+    """T44 / E125: with no override the manifest sits in the state dir (VM behaviour unchanged)."""
+    state_dir = tmp_path / "state"
+    settings = _load_settings(["--state-dir", str(state_dir)], {}, None)
+
+    assert settings.canary_manifest == state_dir / "canaries.json"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import ast
 import http.client
 import importlib.util
@@ -203,6 +204,8 @@ def _run_plant_canaries(home_root: Path, *users: str) -> subprocess.CompletedPro
         capture_output=True,
         text=True,
         timeout=15,
+        # T42 fix round: planting needs a writable manifest dir (E112, E124); tests are not root (advisor)
+        env={**os.environ, "SENTINEL_EDR_STATE_DIR": str(home_root / ".state")},
     )
 
 

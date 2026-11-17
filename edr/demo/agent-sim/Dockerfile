@@ -17,6 +17,11 @@ RUN chmod +x /opt/agent-sim/loop.sh \
 # Keep plant-canaries.sh and canaries.toml in the image so loop.sh plants decoys at container
 # start into the agent-home volume (E124: build-time planting changes inodes on volume copy).
 # Use COPY --chmod so no RUN layer invokes or references the script at build time.
+# T44: plant-canaries.sh runs `python3 -m sentinel_edr canaries plant` (T42) and puts
+# /opt/plant/edr on PYTHONPATH when /opt/plant/edr/sentinel_edr exists, so the package goes
+# there. Standard library only (AGENTS.md), so no pip install. The package's default config dir
+# is <package>/../config (sentinel_edr/config.py DEFAULT_DIR), i.e. /opt/plant/edr/config.
+COPY edr/sentinel_edr /opt/plant/edr/sentinel_edr
 COPY edr/config/canaries.toml /opt/plant/edr/config/canaries.toml
 COPY --chmod=0755 dev/vm/plant-canaries.sh /opt/plant/dev/vm/plant-canaries.sh
 

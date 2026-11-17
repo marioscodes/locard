@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 import pytest
@@ -561,3 +563,197 @@ def test_is_canary_matches_path_and_inode(tmp_path: Path) -> None:
     )
     assert watch.is_canary(renamed) is True
     assert watch.is_canary(open_(t=13, proc=proc_key, path="/etc/hosts")) is False
+
+
+def _three_canaries_toml(tmp_path: Path) -> Path:
+    return _write_canaries(
+        tmp_path,
+        """\
+canary_bits = 20
+dedupe_s = 600
+
+[[canary]]
+label = "aws_credentials_backup"
+path = "~/.aws/credentials.old"
+source = "test decoy 1"
+
+[[canary]]
+label = "ssh_key_backup"
+path = "~/.ssh/id_ed25519_backup"
+source = "test decoy 2"
+
+[[canary]]
+label = "vpn_passwords"
+path = "~/Documents/vpn-passwords.txt"
+source = "test decoy 3"
+""",
+    )
+
+
+def test_sensor_alarms_only_on_planted(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr.canary import kernel_dev
+
+    toml_path = _three_canaries_toml(tmp_path)
+    p1 = "/home/dev/.aws/credentials.old"
+    p2 = "/home/dev/.ssh/id_ed25519_backup"
+    p3 = "/home/dev/Documents/vpn-passwords.txt"
+
+    st_dev = os.makedev(8, 1)
+    k_dev = kernel_dev(st_dev)
+    manifest_path = tmp_path / "canaries.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "canaries": [
+                    {
+                        "label": "aws_credentials_backup",
+                        "path": p1,
+                        "user": "dev",
+                        "dev": k_dev,
+                        "inode": 1001,
+                        "sha256": "a" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    },
+                    {
+                        "label": "ssh_key_backup",
+                        "path": p2,
+                        "user": "dev",
+                        "dev": k_dev,
+                        "inode": 1002,
+                        "sha256": "b" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    inodes = {p1: 1001, p2: 1002}
+
+    def fake_stat(path: str | Path) -> os.stat_result:
+        key = str(path)
+        if key not in inodes:
+            raise FileNotFoundError(key)
+        return os.stat_result((0o100600, inodes[key], st_dev, 1, 1000, 1000, 10, 0, 0, 0))
+
+    with caplog.at_level(logging.WARNING):
+        rules = load_canary_rules(toml_path, manifest_path=manifest_path, stat=fake_stat)
+
+    assert any("vpn_passwords" in rec.message for rec in caplog.records)
+
+    tree = ProcessTree()
+    proc_key = ProcKey(100, 1)
+    tree.apply(exec_(t=10, proc=proc_key, path="/usr/bin/cat", argv=["cat"]))
+    watch = CanaryWatch(rules, tree, root_of=lambda key: None)
+
+    ev1 = replace(open_(t=20, proc=proc_key, path=p1), dev=k_dev, inode=1001)
+    ev2 = replace(open_(t=21, proc=proc_key, path=p2), dev=k_dev, inode=1002)
+    ev3 = open_(t=22, proc=proc_key, path=p3)
+
+    t1 = watch.observe(ev1, tree.apply(ev1))
+    t2 = watch.observe(ev2, tree.apply(ev2))
+    t3 = watch.observe(ev3, tree.apply(ev3))
+
+    assert t1 is not None and t1.label == "aws_credentials_backup"
+    assert t2 is not None and t2.label == "ssh_key_backup"
+    assert t3 is None
+
+
+def test_sensor_ignores_replaced_decoy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr.canary import kernel_dev
+
+    toml_path = _three_canaries_toml(tmp_path)
+    p1 = "/home/dev/.aws/credentials.old"
+    st_dev = os.makedev(8, 1)
+    k_dev = kernel_dev(st_dev)
+
+    manifest_path = tmp_path / "canaries.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "canaries": [
+                    {
+                        "label": "aws_credentials_backup",
+                        "path": p1,
+                        "user": "dev",
+                        "dev": k_dev,
+                        "inode": 1001,
+                        "sha256": "a" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def replaced_stat(_path: str | Path) -> os.stat_result:
+        return os.stat_result((0o100600, 9999, st_dev, 1, 1000, 1000, 10, 0, 0, 0))
+
+    with caplog.at_level(logging.WARNING):
+        rules = load_canary_rules(toml_path, manifest_path=manifest_path, stat=replaced_stat)
+
+    assert any(rec.levelno >= logging.WARNING for rec in caplog.records)
+
+    tree = ProcessTree()
+    proc_key = ProcKey(100, 1)
+    tree.apply(exec_(t=10, proc=proc_key, path="/usr/bin/cat", argv=["cat"]))
+    watch = CanaryWatch(rules, tree, root_of=lambda key: None)
+
+    ev = replace(open_(t=20, proc=proc_key, path=p1), dev=k_dev, inode=9999)
+    assert watch.observe(ev, tree.apply(ev)) is None
+
+
+def test_replay_without_manifest_keeps_old_behaviour(tmp_path: Path) -> None:
+    toml_path = _three_canaries_toml(tmp_path)
+    rules = load_canary_rules(toml_path, manifest_path=None)
+
+    tree = ProcessTree()
+    proc_key = ProcKey(100, 1)
+    tree.apply(exec_(t=10, proc=proc_key, path="/usr/bin/cat", argv=["cat"]))
+    watch = CanaryWatch(rules, tree, root_of=lambda key: None)
+
+    paths = [
+        ("/home/dev/.aws/credentials.old", "aws_credentials_backup"),
+        ("/home/dev/.ssh/id_ed25519_backup", "ssh_key_backup"),
+        ("/home/dev/Documents/vpn-passwords.txt", "vpn_passwords"),
+    ]
+    for i, (path, expected_label) in enumerate(paths, start=20):
+        ev = open_(t=i, proc=proc_key, path=path)
+        touch = watch.observe(ev, tree.apply(ev))
+        assert touch is not None
+        assert touch.label == expected_label
+
+
+def test_sensor_manifest_unreadable_no_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review section 1: a manifest the sensor may not read (EACCES) means no decoys, not a crash."""
+    toml_path = _three_canaries_toml(tmp_path)
+    manifest_path = tmp_path / "locked" / "canaries.json"
+
+    def _guard(real: Any) -> Any:
+        def wrapper(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == manifest_path:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self, *args, **kwargs)
+
+        return wrapper
+
+    for name in ("is_file", "exists", "stat", "open", "read_text", "read_bytes"):
+        monkeypatch.setattr(Path, name, _guard(getattr(Path, name)))
+
+    with caplog.at_level(logging.WARNING):
+        rules = load_canary_rules(toml_path, manifest_path=manifest_path)
+
+    assert rules.by_path == {}
+    assert rules.by_inode == {}
+    manifest_warnings = [
+        r for r in caplog.records if r.levelno >= logging.WARNING and "canaries.json" in r.getMessage()
+    ]
+    assert len(manifest_warnings) == 1

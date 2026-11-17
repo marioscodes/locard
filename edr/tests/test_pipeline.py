@@ -905,3 +905,72 @@ def test_absolute_ollama_blob_path() -> None:
     local_payloads = [p for p in payloads if p["event_type"] == "local_model"]
     assert len(local_payloads) == 1
     VALIDATOR.validate(local_payloads[0])
+
+def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
+    from sentinel_edr.canary import kernel_dev
+
+    cfg_dir = tmp_path / "cfg"
+    shutil.copytree(EDR_ROOT / "config", cfg_dir)
+    (cfg_dir / "canaries.toml").write_text(
+        "\n".join(
+            [
+                "canary_bits = 20",
+                "dedupe_s = 600",
+                "",
+                "[[canary]]",
+                'label = "aws_credentials_backup"',
+                'path = "~/.aws/credentials.old"',
+                'source = "test decoy 1"',
+                "",
+                "[[canary]]",
+                'label = "ssh_key_backup"',
+                'path = "~/.ssh/id_ed25519_backup"',
+                'source = "test decoy 2"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    home = tmp_path / "home" / "dev"
+    planted = home / ".aws" / "credentials.old"
+    unlisted = home / ".ssh" / "id_ed25519_backup"
+    planted.parent.mkdir(parents=True)
+    unlisted.parent.mkdir(parents=True)
+    planted.write_text("FAKE_DECOY\n", encoding="utf-8")
+    unlisted.write_text("real user ssh key\n", encoding="utf-8")
+
+    st = planted.stat()
+    manifest_path = tmp_path / "canaries.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "canaries": [
+                    {
+                        "label": "aws_credentials_backup",
+                        "path": str(planted),
+                        "user": "dev",
+                        "dev": kernel_dev(st.st_dev),
+                        "inode": st.st_ino,
+                        "sha256": "a" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        config_dir=cfg_dir,
+        manifest_path=manifest_path,
+    )
+    proc = ProcKey(100, 1)
+    assert pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/cat", argv=["cat"])) == []
+    assert pipeline.feed(open_(t=20, proc=proc, path=str(unlisted))) == []
+
+    payloads = pipeline.feed(open_(t=21, proc=proc, path=str(planted)))
+    assert len(payloads) == 1
+    assert payloads[0]["event_type"] == "canary_touch"

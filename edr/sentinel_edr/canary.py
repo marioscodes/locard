@@ -27,6 +27,7 @@ Why it is built this way:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import posixpath
@@ -134,11 +135,103 @@ def _as_home_path(path: str) -> str | None:
     return None
 
 
-def load_canary_rules(path: Path | None = None) -> CanaryRules:
+def _load_manifest_entries(manifest_path: Path) -> list[tuple[str, str, int, int]]:
+    """Read and validate ``canaries.json``; warn once and return ``[]`` if missing or corrupt.
+
+    ``is_file()`` sits inside the ``try``: Python 3.11 swallows only ENOENT, ENOTDIR, EBADF and
+    ELOOP there, so an unreadable state dir (EACCES) would otherwise crash sensor start
+    (t42-rev2 review section 1; CPython pathlib ``_IGNORED_ERRNOS``, checked in 3.11 source).
+    """
+    try:
+        if not manifest_path.is_file():
+            log.warning("canary manifest %s not found; no decoys active", manifest_path)
+            return []
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
+        log.warning(
+            "canary manifest %s is unreadable or corrupt (%s); treating as empty",
+            manifest_path,
+            exc,
+        )
+        return []
+    if not isinstance(data, dict) or not isinstance(raw_entries := data.get("canaries", []), list):
+        log.warning("canary manifest %s is corrupt; treating as empty", manifest_path)
+        return []
+
+    entries: list[tuple[str, str, int, int]] = []
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            log.warning("canary manifest %s has non-object entry; treating as empty", manifest_path)
+            return []
+        label = entry.get("label")
+        entry_path = entry.get("path")
+        dev = entry.get("dev")
+        inode = entry.get("inode")
+        if (
+            not isinstance(label, str)
+            or not isinstance(entry_path, str)
+            or not isinstance(dev, int)
+            or isinstance(dev, bool)
+            or not isinstance(inode, int)
+            or isinstance(inode, bool)
+        ):
+            log.warning(
+                "canary manifest %s has invalid or incomplete entry; treating as empty",
+                manifest_path,
+            )
+            return []
+        entries.append((label, entry_path, dev, inode))
+    return entries
+
+
+def _apply_manifest(
+    configured_by_path: dict[str, str],
+    toml_path: Path,
+    manifest_path: Path,
+    stat: Callable[[str | Path], os.stat_result],
+) -> tuple[dict[str, str], dict[tuple[int, int], str]]:
+    """Filter ``configured_by_path`` to planted decoys whose inode still matches (E112)."""
+    configured_labels = set(configured_by_path.values())
+    planted_by_path: dict[str, str] = {}
+    planted_by_inode: dict[tuple[int, int], str] = {}
+    planted_labels: set[str] = set()
+
+    for label, entry_path, expected_dev, expected_inode in _load_manifest_entries(manifest_path):
+        if label not in configured_labels:
+            log.warning("manifest canary %s is not configured in %s; ignoring", label, toml_path)
+            continue
+        try:
+            st = stat(entry_path)
+        except OSError as exc:
+            log.warning("planted canary %s is inaccessible (%s); ignoring", label, exc)
+            continue
+        if kernel_dev(st.st_dev) != expected_dev or st.st_ino != expected_inode:
+            log.warning("planted canary %s was replaced (inode/dev mismatch); ignoring", label)
+            continue
+        planted_by_path[_normalize(entry_path)] = label
+        planted_by_inode[(expected_dev, expected_inode)] = label
+        planted_labels.add(label)
+
+    for label in configured_by_path.values():
+        if label not in planted_labels:
+            log.warning("configured canary %s is not planted; ignoring", label)
+
+    return planted_by_path, planted_by_inode
+
+
+def load_canary_rules(
+    path: Path | None = None,
+    manifest_path: Path | None = None,
+    stat: Callable[[str | Path], os.stat_result] = os.stat,
+) -> CanaryRules:
     """Read canaries.toml (default: ``config_path("canaries.toml")``).
 
     Uses ``config.config_path`` so one ``SENTINEL_EDR_CONFIG`` environment variable controls
-    every rule file (for example in the Docker image).
+    every rule file (for example in the Docker image). When ``manifest_path`` is given (live
+    sensor mode, E112), only decoys recorded in the manifest whose ``(dev, inode)`` still
+    match ``stat`` are watched; if the manifest is missing or corrupt, a warning is logged
+    and no decoys are active (never falls back to configured paths). ``manifest_path=None``
+    keeps replay behaviour (all configured paths).
     """
     if path is None:
         path = config_path("canaries.toml")
@@ -174,11 +267,16 @@ def load_canary_rules(path: Path | None = None) -> CanaryRules:
         by_path[key] = label
 
     allow = frozenset(entry["identity"] for entry in data.get("allow", []))
+    by_inode: dict[tuple[int, int], str] = {}
+    if manifest_path is not None:
+        by_path, by_inode = _apply_manifest(by_path, path, manifest_path, stat)
+
     return CanaryRules(
         bits=float(data["canary_bits"]),
         dedupe_s=int(data["dedupe_s"]),
         by_path=by_path,
         allow=allow,
+        by_inode=by_inode,
     )
 
 

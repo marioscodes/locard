@@ -37,6 +37,8 @@ DEFAULT_PRUNE_GRACE_S = 60  # E16 draft (unverified) / pipeline.py DEFAULT_PRUNE
 DEFAULT_DRY_RUN = False  # T22 card
 DEFAULT_PROC_MIN_GAP_S = 0.05  # T30 card / procsource.DEFAULT_MIN_GAP_S (unverified floor)
 DEFAULT_PROC_PID1_COMM: str | None = None  # E111 (2), E114 (2): unset refuses host /proc
+# E112 / T42 card: the planter writes the canary manifest as <state_dir>/canaries.json.
+CANARY_MANIFEST_FILENAME = "canaries.json"
 
 ENV_PREFIX = "SENTINEL_EDR_"
 
@@ -58,6 +60,7 @@ _VALID_TOML_KEYS = frozenset(
         "dry_run",
         "proc_min_gap_s",
         "proc_pid1_comm",
+        "canary_manifest",
     }
 )
 
@@ -79,6 +82,10 @@ class Settings:
     dry_run: bool = DEFAULT_DRY_RUN
     proc_min_gap_s: float = DEFAULT_PROC_MIN_GAP_S
     proc_pid1_comm: str | None = DEFAULT_PROC_PID1_COMM
+    # E125: separate path so compose can read agent-sim's manifest from a read-only volume while
+    # state.json stays in edr's private state dir. Unset -> <state_dir>/canaries.json (resolved
+    # in resolve_settings, so the VM and T42 behaviour are unchanged).
+    canary_manifest: Path = DEFAULT_STATE_DIR / CANARY_MANIFEST_FILENAME
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
@@ -161,6 +168,12 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
         "--proc-pid1-comm",
         default=None,
         help="Expected /proc/1/comm when --source=auto selects /proc (E111)",
+    )
+    parser.add_argument(
+        "--canary-manifest",
+        type=Path,
+        default=None,
+        help=f"Canary manifest read in live modes (E125; default: <state-dir>/{CANARY_MANIFEST_FILENAME})",
     )
 
 
@@ -258,9 +271,10 @@ def resolve_settings(
     """Merge already-parsed CLI ``args``, ``env``, and TOML ``file`` into ``Settings``."""
     try:
         toml_data = _read_toml(file)
+        state_dir = _pick("state_dir", args, env, toml_data, DEFAULT_STATE_DIR, _parse_path)
         settings = Settings(
             server_url=_pick("server_url", args, env, toml_data, DEFAULT_SERVER_URL, _parse_str),
-            state_dir=_pick("state_dir", args, env, toml_data, DEFAULT_STATE_DIR, _parse_path),
+            state_dir=state_dir,
             config_dir=_pick(
                 "config_dir",
                 args,
@@ -300,6 +314,15 @@ def resolve_settings(
                 toml_data,
                 DEFAULT_PROC_PID1_COMM,
                 lambda v, n: None if v is None else _parse_str(v, n),
+            ),
+            # E125: SENTINEL_EDR_CANARY_MANIFEST overrides; default follows the resolved state dir.
+            canary_manifest=_pick(
+                "canary_manifest",
+                args,
+                env,
+                toml_data,
+                state_dir / CANARY_MANIFEST_FILENAME,
+                _parse_path,
             ),
         )
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:

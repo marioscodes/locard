@@ -1396,3 +1396,197 @@ def test_resolve_canary_paths_skips_unreadable(tmp_path: Path) -> None:
         assert resolve_canary_paths(rules) == [readable]
     finally:
         locked_dir.chmod(0o700)
+
+
+def test_proc_canary_watch_uses_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sentinel_edr.canary import kernel_dev
+    from sentinel_edr.procsource import build_canary_watch
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "canaries.toml").write_text(
+        "\n".join(
+            [
+                "canary_bits = 20",
+                "dedupe_s = 600",
+                "",
+                "[[canary]]",
+                'label = "aws_credentials_backup"',
+                'path = "~/.aws/credentials.old"',
+                'source = "test decoy 1"',
+                "",
+                "[[canary]]",
+                'label = "ssh_key_backup"',
+                'path = "~/.ssh/id_ed25519_backup"',
+                'source = "test decoy 2"',
+                "",
+                "[[canary]]",
+                'label = "vpn_passwords"',
+                'path = "~/Documents/vpn-passwords.txt"',
+                'source = "test decoy 3"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    home = tmp_path / "home" / "dev"
+    monkeypatch.setenv("HOME", str(home))
+    intact = home / ".aws" / "credentials.old"
+    replaced = home / ".ssh" / "id_ed25519_backup"
+    unlisted = home / "Documents" / "vpn-passwords.txt"
+    for p in (intact, replaced, unlisted):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("content\n", encoding="utf-8")
+
+    st_intact = intact.stat()
+    st_replaced = replaced.stat()
+    manifest_path = tmp_path / "canaries.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "canaries": [
+                    {
+                        "label": "aws_credentials_backup",
+                        "path": str(intact),
+                        "user": "dev",
+                        "dev": kernel_dev(st_intact.st_dev),
+                        "inode": st_intact.st_ino,
+                        "sha256": "a" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    },
+                    {
+                        "label": "ssh_key_backup",
+                        "path": str(replaced),
+                        "user": "dev",
+                        "dev": kernel_dev(st_replaced.st_dev),
+                        "inode": st_replaced.st_ino + 99999,
+                        "sha256": "b" * 64,
+                        "planted_at": "2026-11-16T00:00:00Z",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    watch = build_canary_watch(cfg_dir, manifest_path=manifest_path)
+    assert watch is not None
+    try:
+        unlisted.read_bytes()
+        replaced.read_bytes()
+        intact.read_bytes()
+        opened = watch.poll(timeout_s=0.05)
+        assert opened == [intact]
+    finally:
+        watch.close()
+
+
+def test_run_live_reads_state_dir_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sentinel_edr.__main__ as main_mod
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    monkeypatch.setenv("SENTINEL_EDR_STATE_DIR", str(state_dir))
+
+    pipeline_kwargs: list[dict[str, Any]] = []
+    watch_kwargs: list[dict[str, Any]] = []
+
+    def spy_pipeline(*args: Any, **kwargs: Any) -> Any:
+        pipeline_kwargs.append(kwargs)
+        return Pipeline(*args, **kwargs)
+
+    def spy_build_watch(*args: Any, **kwargs: Any) -> None:
+        watch_kwargs.append(kwargs)
+        return None
+
+    def fake_run(
+        settings: Any,
+        source: Any,
+        build_pipeline: Callable[[str], Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> int:
+        build_pipeline("agent-test")
+        return 0
+
+    monkeypatch.setattr(main_mod, "Pipeline", spy_pipeline)
+    monkeypatch.setattr(main_mod, "build_canary_watch", spy_build_watch, raising=False)
+    monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]))
+    monkeypatch.setattr(main_mod, "seed_ai_domains", lambda *a, **k: 0)
+    monkeypatch.setattr(main_mod.runner, "run", fake_run)
+
+    rc = main_mod.main(["run", "--source", "proc", "--dry-run"])
+    assert rc == 0
+    expected_manifest = state_dir / "canaries.json"
+    assert len(pipeline_kwargs) == 1
+    assert pipeline_kwargs[0].get("manifest_path") == expected_manifest
+    assert len(watch_kwargs) == 1
+    assert watch_kwargs[0].get("manifest_path") == expected_manifest
+
+    pipeline_kwargs.clear()
+    replay_file = tmp_path / "empty.ndjson"
+    replay_file.write_text("", encoding="utf-8")
+    rc_replay = main_mod.main(
+        ["run", "--source", "replay", "--replay", str(replay_file), "--dry-run"]
+    )
+    assert rc_replay == 0
+    assert len(pipeline_kwargs) == 1
+    assert pipeline_kwargs[0].get("manifest_path") is None
+
+
+def test_canary_manifest_env_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T44 / E125: SENTINEL_EDR_CANARY_MANIFEST reaches the pipeline and canary watch in live mode."""
+    import sentinel_edr.__main__ as main_mod
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    override = tmp_path / "elsewhere" / "c.json"
+    monkeypatch.setenv("SENTINEL_EDR_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("SENTINEL_EDR_CANARY_MANIFEST", str(override))
+
+    pipeline_kwargs: list[dict[str, Any]] = []
+    watch_kwargs: list[dict[str, Any]] = []
+
+    def spy_pipeline(*args: Any, **kwargs: Any) -> Any:
+        pipeline_kwargs.append(kwargs)
+        return Pipeline(*args, **kwargs)
+
+    def spy_build_watch(*args: Any, **kwargs: Any) -> None:
+        watch_kwargs.append(kwargs)
+        return None
+
+    def fake_run(
+        settings: Any,
+        source: Any,
+        build_pipeline: Callable[[str], Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> int:
+        build_pipeline("agent-test")
+        return 0
+
+    monkeypatch.setattr(main_mod, "Pipeline", spy_pipeline)
+    monkeypatch.setattr(main_mod, "build_canary_watch", spy_build_watch, raising=False)
+    monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]))
+    monkeypatch.setattr(main_mod, "seed_ai_domains", lambda *a, **k: 0)
+    monkeypatch.setattr(main_mod.runner, "run", fake_run)
+
+    assert main_mod.main(["run", "--source", "proc", "--dry-run"]) == 0
+    assert len(pipeline_kwargs) == 1
+    assert pipeline_kwargs[0].get("manifest_path") == override
+    assert len(watch_kwargs) == 1
+    assert watch_kwargs[0].get("manifest_path") == override
+
+    pipeline_kwargs.clear()
+    replay_file = tmp_path / "empty.ndjson"
+    replay_file.write_text("", encoding="utf-8")
+    assert (
+        main_mod.main(["run", "--source", "replay", "--replay", str(replay_file), "--dry-run"]) == 0
+    )
+    assert len(pipeline_kwargs) == 1
+    assert pipeline_kwargs[0].get("manifest_path") is None

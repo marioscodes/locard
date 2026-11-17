@@ -38,7 +38,7 @@ services:
     user: "1000:1000"  # must match edr user for unprivileged /proc polling (S1-FINDINGS experiment A)
     environment:
       MOCK_AI_URL: http://edr-mock-ai:443       # E123: renamed mock service
-      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: shared canary state dir
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: planter writes canaries.json here (canary-state volume)
     volumes:
       - agent-home:/home/agent                  # E124: shared decoy home
       - canary-state:/var/lib/sentinel-edr      # E124: shared canary state dir
@@ -63,12 +63,13 @@ services:
     environment:
       SENTINEL_EDR_CONFIG: /app/demo/config
       SENTINEL_OS_USER: sentinel
-      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: matches agent-sim state dir
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
+      SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
     volumes:
       - tracee-out:/out:ro                      # used when --profile ebpf is active (S1-FINDINGS experiment C)
       - agent-home:/home/agent:ro               # E124: read-only view of agent-sim's planted decoys
       - edr-state:/var/lib/sentinel-edr         # E127: private writable state dir (state.json); mounted in no other service
-      - canary-state:/var/lib/sentinel-canaries:ro  # E124/E127: read-only canaries, path T44 will use; was shadowing the state dir read-only
+      - canary-state:/var/lib/sentinel-canaries:ro  # E124/E125/E127: agent-sim's state dir, read-only; SENTINEL_EDR_CANARY_MANIFEST points inside it
     depends_on:
       agent-sim:
         condition: service_healthy  # E124: wait until start-time canary planting finishes
@@ -113,5 +114,5 @@ networks:
 volumes:
   tracee-out:
   agent-home:    # E124: shared agent-sim home (read-only in edr)
-  canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr, at /var/lib/sentinel-canaries, E127)
+  canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr at /var/lib/sentinel-canaries; edr reads the manifest there, E125)
   edr-state:     # E127: edr's own writable state dir (fresh volume copies image dir chowned 1000)

@@ -88,6 +88,7 @@ class Pipeline:
         agent_id: str,
         policy_version: Callable[[], int],
         config_dir: Path | None = None,
+        manifest_path: Path | None = None,
         detectors: Sequence[Detector] = (),
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
@@ -108,12 +109,15 @@ class Pipeline:
                 path=config_dir / "ai_signals.toml",
                 domains_path=config_dir / "ai_domains.toml",
             )
-            canary_rules = load_canary_rules(path=config_dir / "canaries.toml")
+            canary_rules = load_canary_rules(
+                path=config_dir / "canaries.toml",
+                manifest_path=manifest_path,
+            )
             sensitive_rules = load_sensitive_rules(path=config_dir / "sensitive.toml")
             fusion_cfg = load_fusion_config(path=config_dir / "fusion.toml")
         else:
             ai_rules = load_ai_signal_rules()
-            canary_rules = load_canary_rules()
+            canary_rules = load_canary_rules(manifest_path=manifest_path)
             sensitive_rules = load_sensitive_rules()
             fusion_cfg = load_fusion_config()
 

@@ -250,12 +250,24 @@ def net_step(net: str) -> Step:
     return Step("net", (SCENARIOS_SH, "net", net), "")
 
 
+def _manifest_canaries(manifest_path: str | Path | None) -> list[str] | None:
+    """Return unique canary labels from ``canaries.json``, or None if no manifest is given."""
+    if manifest_path is None:
+        return None
+    p = Path(manifest_path)
+    if not p.is_file():
+        return None
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return list(dict.fromkeys(str(e["label"]) for e in data.get("canaries", [])))
+
+
 def plan(
     runs: Iterable[RunSpec],
     scenarios_root: str | Path,
     recorded: set[str],
     new_id: Callable[[], str],
     runner_commit: str = "unknown",
+    manifest_path: str | Path | None = None,
 ) -> list[Step]:
     """Decide every command of a batch. No VM, subprocess or network: only scenario files are read.
 
@@ -294,6 +306,8 @@ def plan(
         if effective_net not in group_order:
             group_order.append(effective_net)
 
+    canary_labels = _manifest_canaries(manifest_path)
+
     steps: list[Step] = []
     for g, net in enumerate(group_order):
         if g > 0:
@@ -313,6 +327,8 @@ def plan(
                 "run_id": run_id,
                 "runner_commit": runner_commit,
             }
+            if canary_labels is not None:
+                labels["canaries"] = canary_labels
             steps.append(Step("record", _vm("env", _meta_extra(labels), TRACEE_SH, "record", name), name))
             steps.append(
                 Step(
