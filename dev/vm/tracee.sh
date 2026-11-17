@@ -83,7 +83,7 @@ cmd_record() {
   # Session metadata: needed later to split recordings by whole session (60/20/20) and to
   # know which Tracee and kernel produced them. Fill in "label" and "notes" by hand.
   jq -n --arg name "$name" --arg started "$(date -u +%FT%TZ)" --arg kernel "$(uname -r)" \
-        --arg image "$TRACEE_IMAGE" --arg host "$(hostname)" --arg opts "$opts" \
+        --arg image "$TRACEE_IMAGE" --arg host "$(uname -n)" --arg opts "$opts" \
     '{name:$name, started_at:$started, ended_at:null, kernel:$kernel, tracee_image:$image,
       host:$host, output_options:$opts, label:"FILL IN: benign or attack", notes:""}' > "$meta"
   merge_meta_extra "$meta"
