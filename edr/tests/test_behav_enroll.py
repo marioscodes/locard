@@ -38,6 +38,7 @@ Public interface required from ``tools/behav_enroll.py``:
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -518,3 +519,163 @@ def test_report_names_rule(
     assert "rule1" in first_line.lower()
     assert "2" in first_line
     assert "1.0" in first_line
+
+
+# --- T49 grid (E143): Rule 1 tune-split grid, driven through main() ------------------------
+
+
+def _agent_events(*, bursts: int, gap_ns: int) -> list[AnyEvent]:
+    """A root that resolves + connects to an unknown host, then spawns children in bursts."""
+    root = ProcKey(100, 1)
+    return [
+        exec_(t=1 * SEC, proc=root, path="/usr/local/bin/agent", argv=["agent"]),
+        dns_answer(2 * SEC, root, "unknown-llm.example", "203.0.113.5"),
+        connect(t=3 * SEC, proc=root, addr="203.0.113.5", port=443),
+        *_burst_children(root, bursts=bursts, gap_ns=gap_ns),
+        # Evidence that crosses the fusion threshold once the tree is enrolled
+        # (taint 8 bits + canary 4 bits >= 10, see sentinel_edr/fusion.py docstring).
+        open_(t=60 * SEC, proc=root, path="/home/dev/customers.csv"),
+        open_(t=61 * SEC, proc=root, path="/home/dev/.aws/credentials.old"),
+        connect(t=62 * SEC, proc=root, addr="203.0.113.5", port=443),
+    ]
+
+
+def _quiet_events() -> list[AnyEvent]:
+    root = ProcKey(100, 1)
+    return [exec_(t=1 * SEC, proc=root, path="/usr/bin/true", argv=["true"])]
+
+
+def _write_recordings(
+    tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runs: list[tuple[dict, list[AnyEvent]]],
+) -> None:
+    """Write meta + empty ndjson per run; make ``replay`` return that run's events by file stem."""
+    by_stem: dict[str, list[AnyEvent]] = {}
+    for meta, events in runs:
+        meta = {
+            "started_at": "2026-11-17T10:00:00Z",
+            "ended_at": "2026-11-17T11:00:00Z",
+            **meta,
+        }
+        name = meta["name"]
+        (tmp / f"{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (tmp / f"{name}.ndjson").write_text("", encoding="utf-8")
+        by_stem[name] = events
+    monkeypatch.setattr(behav_enroll, "replay", lambda path: by_stem[Path(path).name.split(".")[0]])
+
+
+def _run_grid(capsys: pytest.CaptureFixture[str], tmp: Path) -> str:
+    rc = behav_enroll.main(["--rule", "rule1", "--grid", "--recordings", str(tmp)])
+    assert rc == 0
+    return capsys.readouterr().out
+
+
+_POINT = re.compile(r"min_gaps=(\d+)\D+gap_s=([\d.]+)")
+
+
+def _grid_rows(out: str) -> dict[tuple[int, float], str]:
+    rows: dict[tuple[int, float], str] = {}
+    for line in out.splitlines():
+        m = _POINT.search(line)
+        if m and "weight" in line.lower():
+            rows[(int(m.group(1)), float(m.group(2)))] = line
+    return rows
+
+
+def _chosen_line(out: str) -> str:
+    lines = [ln for ln in out.splitlines() if ln.strip().lower().startswith("chosen")]
+    assert len(lines) == 1
+    return lines[0]
+
+
+_AGY = {"name": "agy-1", "class": "agent", "family": "agy", "ai_agent": "agy"}
+_BENIGN = {"name": "git-1", "class": "benign", "family": "git", "ai_agent": "none"}
+_SONNET = {
+    "name": "claude-sonnet-s2",
+    "class": "agent",
+    "family": "claude",
+    "ai_agent": "claude",
+    "seed": 2,
+}
+_COPILOT = {"name": "copilot-1", "class": "agent", "family": "copilot", "ai_agent": "copilot"}
+
+
+def test_rule1_grid_has_nine_points(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_recordings(
+        tmp_path,
+        monkeypatch,
+        [
+            (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
+            (_BENIGN, _quiet_events()),
+        ],
+    )
+
+    out = _run_grid(capsys, tmp_path)
+
+    rows = _grid_rows(out)
+    expected = {(m, g) for m in (1, 2, 3) for g in (0.5, 1.0, 2.0)}
+    assert set(rows) == expected
+    for line in rows.values():
+        assert re.search(r"\d+/\d+", line), line  # catches/positives
+        assert "candidate" in line.lower(), line  # candidate trees per host-hour
+        assert line.lower().count("host-hour") >= 2, line  # + false alarms per host-hour
+        assert "alarm" in line.lower(), line
+        assert "weight" in line.lower(), line
+    # The agy run has gaps of 1.5 s x 2: caught at (2, 1.0), not at (3, 1.0) or (2, 2.0).
+    assert "1/1" in rows[(2, 1.0)]
+    assert "0/1" in rows[(3, 1.0)]
+    assert "0/1" in rows[(2, 2.0)]
+
+
+def test_rule1_grid_picks_on_tune_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tune_runs = [
+        # gaps 1.5 s x 2: caught at min_gaps<=2, gap_s<=1 -> four tied points; tie -> (2, 1.0)
+        (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
+        (_BENIGN, _quiet_events()),
+    ]
+    # A report-split run (Sonnet, not tuned on, E132) with gaps 0.7 s x 4: caught only at
+    # gap_s 0.5. Read by the grid, it would make (2, 0.5) beat (2, 1.0).
+    report_run = (_SONNET, _agent_events(bursts=5, gap_ns=int(0.7 * SEC)))
+
+    only_tune = tmp_path / "only_tune"
+    with_report = tmp_path / "with_report"
+    only_tune.mkdir()
+    with_report.mkdir()
+
+    _write_recordings(only_tune, monkeypatch, tune_runs)
+    chosen_a = _chosen_line(_run_grid(capsys, only_tune))
+    _write_recordings(with_report, monkeypatch, [*tune_runs, report_run])
+    chosen_b = _chosen_line(_run_grid(capsys, with_report))
+
+    assert chosen_a == chosen_b
+    assert re.search(r"min_gaps=2\b", chosen_a)
+    assert re.search(r"gap_s=1(\.0)?\b", chosen_a)
+
+
+def test_rule1_grid_never_reads_copilot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_recordings(
+        tmp_path,
+        monkeypatch,
+        [
+            (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
+            (_BENIGN, _quiet_events()),
+            (_COPILOT, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
+        ],
+    )
+
+    out = _run_grid(capsys, tmp_path)
+
+    rows = _grid_rows(out)
+    assert len(rows) == 9
+    # Copilot would add a second caught positive at (2, 1.0): the grid sees only agy.
+    assert "1/1" in rows[(2, 1.0)]
+    assert "2/2" not in rows[(2, 1.0)]
+    exclusion = [ln for ln in out.splitlines() if "copilot-1" in ln]
+    assert any("exclud" in ln.lower() and "tun" in ln.lower() for ln in exclusion)
