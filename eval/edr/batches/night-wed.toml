@@ -1,0 +1,51 @@
+# night-wed.toml: overnight batch of busy hard negatives (T56).
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/night-wed.toml   (dev/vm/SCENARIOS.md)
+#
+# Structure:
+#  - 6 ai-no-agent scenarios (net: restricted, fake AI endpoint) + 4 benign scenarios (net: open,
+#    real :443 traffic), each its own new family, x 6 seeds = 60 runs. `user` and `net` come from
+#    the script headers. The runner groups open and restricted runs itself (one VM restart).
+#  - Time (estimate, UNVERIFIED): about 3-4 min per run => 3-4 h plus recording overhead.
+#
+# Seeds: 9601-10006, a block of 6 per scenario, 40 apart (9601.., 9641.., ... 9961..9966), disjoint from every
+# earlier batch.
+
+[[run]]
+scenario = "ai-no-agent/ai-build/make-test.sh"
+seeds = [9601, 9602, 9603, 9604, 9605, 9606]
+
+[[run]]
+scenario = "ai-no-agent/testgen/pytest-batches.sh"
+seeds = [9641, 9642, 9643, 9644, 9645, 9646]
+
+[[run]]
+scenario = "ai-no-agent/log-triage/grep-awk-loops.sh"
+seeds = [9681, 9682, 9683, 9684, 9685, 9686]
+
+[[run]]
+scenario = "ai-no-agent/lint-fix/format-per-file.sh"
+seeds = [9721, 9722, 9723, 9724, 9725, 9726]
+
+[[run]]
+scenario = "ai-no-agent/translate/convert-batch.sh"
+seeds = [9761, 9762, 9763, 9764, 9765, 9766]
+
+[[run]]
+scenario = "ai-no-agent/release-notes/git-tar-sha.sh"
+seeds = [9801, 9802, 9803, 9804, 9805, 9806]
+
+[[run]]
+scenario = "benign/pip-build/sdist-install.sh"
+seeds = [9841, 9842, 9843, 9844, 9845, 9846]
+
+[[run]]
+scenario = "benign/npm-postinstall/install-test.sh"
+seeds = [9881, 9882, 9883, 9884, 9885, 9886]
+
+[[run]]
+scenario = "benign/git-make/clone-build.sh"
+seeds = [9921, 9922, 9923, 9924, 9925, 9926]
+
+[[run]]
+scenario = "benign/ci-loop/fetch-test-sleep.sh"
+seeds = [9961, 9962, 9963, 9964, 9965, 9966]
