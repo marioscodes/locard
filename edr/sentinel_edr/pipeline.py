@@ -267,6 +267,10 @@ class Pipeline:
 
         return payloads
 
+    def root_of(self, key: ProcKey) -> ProcKey | None:
+        """Return the enrolled root for ``key``, or ``None`` if it is not enrolled (E90)."""
+        return self._enroll.root_of(key)
+
     # --- internals ---------------------------------------------------------------------------
 
     def _sync_enrolled_roots(self, key: ProcKey) -> None:

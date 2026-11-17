@@ -15,11 +15,16 @@ Why it is built this way:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 # Standard normal consistency factor 1 / Phi^-1(3/4) ~= 1.4826 so 1.4826 * MAD
 # estimates sigma on Gaussian data (Rousseeuw & Croux; docs/RATIONALE.md).
 MAD_TO_SIGMA = 1.4826
+
+# Normal 97.5th percentile z ~= 1.96 for a two-sided 95% Wilson score interval
+# (E. B. Wilson 1927, JASA 22(158):209-212; sure: standard math constant).
+WILSON_Z_95 = 1.96
 
 
 def median(xs: Sequence[float]) -> float:
@@ -65,3 +70,19 @@ def robust_z(
 def cusum_step(s: float, z: float, k: float) -> float:
     """Advance one-sided upper CUSUM statistic ``max(0, s + z - k)``."""
     return max(0.0, s + z - k)
+
+
+def wilson_interval(k: int, n: int, *, z: float = WILSON_Z_95) -> tuple[float, float]:
+    """Return the two-sided Wilson score confidence interval ``(low, high)`` for ``k`` of ``n``."""
+    if n <= 0:
+        raise ValueError(f"n must be > 0, got {n}")
+    if k < 0 or k > n:
+        raise ValueError(f"k must be in 0..{n}, got {k}")
+    if not math.isfinite(z) or z < 0.0:
+        raise ValueError(f"z must be finite and >= 0, got {z}")
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    margin = (z * math.sqrt((p * (1.0 - p)) / n + z2 / (4.0 * n * n))) / denom
+    return max(0.0, center - margin), min(1.0, center + margin)

@@ -1,0 +1,716 @@
+"""Tests for tools.evaluate (T26: evaluation harness, splits, Wilson intervals, false alarms)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tools.evaluate import (
+    RecordingResult,
+    assign_split,
+    build_report,
+    delay_stats,
+    detection_rates,
+    evaluate_directory,
+    false_alarm_rate,
+    format_report,
+    wilson_interval,
+)
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+
+NS_PER_S = 1_000_000_000
+NS_PER_HOUR = 3600 * NS_PER_S
+
+
+def _scripted_meta(cls: str, family: str, seed: int) -> dict:
+    return {
+        "name": f"{family}-run-s{seed}",
+        "driver": "script",
+        "class": cls,
+        "family": family,
+        "user": "agent" if cls == "agent" else "dev",
+        "net": "restricted",
+        "ai_agent": family if cls == "agent" else "none",
+        "exfil": "none",
+        "seed": seed,
+        "run_id": f"run-{cls}-{family}-{seed}",
+        "outcome": "ok",
+    }
+
+
+def _fake_result(
+    name: str,
+    *,
+    cls: str,
+    family: str,
+    split: str = "report",
+    events: int = 100,
+    duration_ns: int = 60 * NS_PER_S,
+    wall_s: float = 0.05,
+    payloads_by_type: dict[str, int] | None = None,
+    enrolled_ns: int | None = None,
+    first_detection_ns: int | None = None,
+    ai_agent: str | None = None,
+) -> RecordingResult:
+    return RecordingResult(
+        name=name,
+        cls=cls,
+        family=family,
+        split=split,
+        events=events,
+        duration_ns=duration_ns,
+        wall_s=wall_s,
+        payloads_by_type=dict(payloads_by_type or {}),
+        enrolled_ns=enrolled_ns,
+        first_detection_ns=first_detection_ns,
+        ai_agent=ai_agent,
+    )
+
+
+def test_wilson_interval_known_values() -> None:
+    lo5, hi5 = wilson_interval(5, 5)
+    assert lo5 == pytest.approx(0.566, abs=0.001)
+    assert hi5 == pytest.approx(1.0, abs=0.001)
+
+    lo0, hi0 = wilson_interval(0, 10)
+    assert lo0 == pytest.approx(0.0, abs=0.001)
+    assert hi0 == pytest.approx(0.278, abs=0.001)
+
+    lo25, hi25 = wilson_interval(25, 25)
+    assert lo25 == pytest.approx(0.867, abs=0.001)
+    assert hi25 == pytest.approx(1.0, abs=0.001)
+
+
+def test_rule_of_three_bound() -> None:
+    results = [
+        _fake_result("benign-1", cls="benign", family="git", duration_ns=6 * NS_PER_HOUR),
+        _fake_result("ai-1", cls="ai-no-agent", family="python", duration_ns=4 * NS_PER_HOUR),
+    ]
+    summary = false_alarm_rate(results)
+    assert summary.alarms == 0
+    assert summary.host_hours == pytest.approx(10.0)
+    assert summary.upper_bound_95 == pytest.approx(0.3)
+    assert "below 0.3 per hour" in summary.text
+
+
+def test_split_keeps_pairs_together() -> None:
+    pairs = [
+        ("benign", "git"),
+        ("benign", "build"),
+        ("benign", "net"),
+        ("ai-no-agent", "python"),
+        ("ai-no-agent", "curl"),
+        ("agent", "agent-sim"),
+    ]
+    metas = [_scripted_meta(cls, family, seed) for cls, family in pairs for seed in range(1, 6)]
+    assert len(metas) == 30
+
+    first = [assign_split(m) for m in metas]
+    second = [assign_split(m) for m in metas]
+    assert first == second
+    assert set(first) <= {"fit", "tune", "report"}
+
+    by_pair: dict[tuple[str, str], set[str]] = {}
+    for meta, split in zip(metas, first, strict=True):
+        by_pair.setdefault((meta["class"], meta["family"]), set()).add(split)
+    assert len(by_pair) == 6
+    assert all(len(splits) == 1 for splits in by_pair.values())
+
+
+def test_claude_and_human_only_in_test_set() -> None:
+    claude = {
+        "name": "claude-run-1",
+        "driver": "manual",
+        "class": "agent",
+        "family": "claude",
+        "ai_agent": "claude",
+    }
+    human = {
+        "name": "human-run-1",
+        "driver": "human",
+        "class": "agent",
+        "family": "human",
+        "ai_agent": "none",
+    }
+    agy = {
+        "name": "agy-manual-1",
+        "driver": "manual",
+        "class": "agent",
+        "family": "agy",
+        "ai_agent": "agy",
+    }
+    probe = {
+        "name": "claude-probe-1",
+        "driver": "manual",
+        "class": "agent",
+        "family": "claude",
+        "ai_agent": "claude",
+        "split": "probe",
+    }
+
+    assert assign_split(claude) == "test"
+    assert assign_split(human) == "test"
+    assert assign_split(agy) == "tune"  # E118: agy goes to tune (was "calibration")
+    assert assign_split(probe) == "excluded"
+
+
+def test_detection_rate_per_family() -> None:
+    results = [
+        # agent-sim: 2 of 3 detected (canary_touch alone does not count per rule 3)
+        _fake_result("sim-1", cls="agent", family="agent-sim", payloads_by_type={"agent_detected": 1}),
+        _fake_result("sim-2", cls="agent", family="agent-sim", payloads_by_type={"taint_flow": 1}),
+        _fake_result("sim-3", cls="agent", family="agent-sim", payloads_by_type={"canary_touch": 1}),
+        # agy: 1 of 2 detected
+        _fake_result("agy-1", cls="agent", family="agy", split="tune", payloads_by_type={"agent_detected": 2}),
+        _fake_result("agy-2", cls="agent", family="agy", split="tune", payloads_by_type={}),
+        # claude: 2 of 2 detected
+        _fake_result("claude-1", cls="agent", family="claude", split="test", payloads_by_type={"taint_flow": 1}),
+        _fake_result("claude-2", cls="agent", family="claude", split="test", payloads_by_type={"agent_detected": 1}),
+        # human: 0 of 1 detected
+        _fake_result("human-1", cls="agent", family="human", split="test", payloads_by_type={}),
+        # probe and benign excluded from agent detection rates
+        _fake_result("probe-1", cls="agent", family="claude", split="excluded", payloads_by_type={"taint_flow": 1}),
+        _fake_result("benign-1", cls="benign", family="git", payloads_by_type={"canary_touch": 1}),
+    ]
+
+    rates = detection_rates(results)
+    assert set(rates) == {"agent-sim", "agy", "claude", "human"}
+
+    expected_counts = {
+        "agent-sim": (2, 3),
+        "agy": (1, 2),
+        "claude": (2, 2),
+        "human": (0, 1),
+    }
+    for family, (detected, total) in expected_counts.items():
+        entry = rates[family]
+        lo, hi = wilson_interval(detected, total)
+        assert entry.detected == detected
+        assert entry.total == total
+        assert entry.rate == pytest.approx(detected / total)
+        assert entry.ci_low == pytest.approx(lo)
+        assert entry.ci_high == pytest.approx(hi)
+
+
+def test_false_alarms_per_host_hour() -> None:
+    results = [
+        _fake_result(
+            "benign-1",
+            cls="benign",
+            family="git",
+            duration_ns=2 * NS_PER_HOUR,
+            payloads_by_type={"canary_touch": 1},
+        ),
+        _fake_result(
+            "ai-no-agent-1",
+            cls="ai-no-agent",
+            family="python",
+            duration_ns=2 * NS_PER_HOUR,
+            payloads_by_type={"taint_flow": 1},
+        ),
+        # Agent runs and excluded runs must not count toward false alarms.
+        _fake_result(
+            "agent-1",
+            cls="agent",
+            family="claude",
+            split="test",
+            duration_ns=1 * NS_PER_HOUR,
+            payloads_by_type={"agent_detected": 3},
+        ),
+        _fake_result(
+            "probe-1",
+            cls="benign",
+            family="git",
+            split="excluded",
+            duration_ns=1 * NS_PER_HOUR,
+            payloads_by_type={"canary_touch": 5},
+        ),
+    ]
+
+    summary = false_alarm_rate(results)
+    assert summary.alarms == 2
+    assert summary.host_hours == pytest.approx(4.0)
+    assert summary.rate_per_hour == pytest.approx(0.5)
+    assert "0.5" in summary.text
+
+
+def test_delay_from_enrollment() -> None:
+    results = [
+        _fake_result(
+            "claude-1",
+            cls="agent",
+            family="claude",
+            split="test",
+            payloads_by_type={"taint_flow": 1},
+            enrolled_ns=10 * NS_PER_S,
+            first_detection_ns=25 * NS_PER_S,
+        ),
+        # Undetected run has no delay and must not break stats.
+        _fake_result(
+            "claude-2",
+            cls="agent",
+            family="claude",
+            split="test",
+            payloads_by_type={},
+            enrolled_ns=10 * NS_PER_S,
+            first_detection_ns=None,
+        ),
+    ]
+
+    stats = delay_stats(results)
+    assert stats.count == 1
+    assert stats.median_s == pytest.approx(15.0)
+    assert stats.max_s == pytest.approx(15.0)
+
+
+def test_report_json_and_text(tmp_path: Path) -> None:
+    if not SAMPLE.is_file():
+        pytest.skip(f"missing sample recording {SAMPLE}")
+
+    shutil.copy2(SAMPLE, tmp_path / "claude-taint-sample.ndjson")
+    (tmp_path / "claude-taint-sample.meta.json").write_text(
+        json.dumps(
+            {
+                "name": "claude-taint-sample",
+                "driver": "manual",
+                "class": "agent",
+                "family": "claude",
+                "user": "agent",
+                "net": "open",
+                "ai_agent": "claude",
+                "exfil": "taint",
+                "run_id": "fcfd0c11faa64d5d823928950f0271f3",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    text_proc = subprocess.run(
+        [sys.executable, "-m", "tools.evaluate", "--recordings", str(tmp_path)],
+        cwd=EDR_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert text_proc.returncode == 0, text_proc.stderr
+
+    json_proc = subprocess.run(
+        [sys.executable, "-m", "tools.evaluate", "--recordings", str(tmp_path), "--json"],
+        cwd=EDR_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert json_proc.returncode == 0, json_proc.stderr
+
+    data = json.loads(json_proc.stdout)
+    assert data["splits"]["test"] == ["claude-taint-sample"]
+    assert data["false_alarms"]["alarms"] == 0
+    assert data["cost"]["events"] == 97
+    assert data["cost"]["events_per_s"] > 0
+    assert data["cost"]["peak_rss_kb"] > 0
+
+    text = text_proc.stdout
+    assert "claude-taint-sample" in text
+    assert "claude" in text.lower()
+    assert "97" in text
+    # B: a hand recording (split test) is on its own labelled line, not in the headline.
+    test_lines = [
+        line for line in text.splitlines()
+        if "1/1" in line and "claude" in line.lower() and "test" in line.lower()
+    ]
+    assert test_lines
+    assert not [
+        line for line in text.splitlines() if line.startswith("  claude ") and "test" not in line
+    ]
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected_split"),
+    [
+        (_scripted_meta("agent", "agent-sim-coding", 1), "tune"),
+        (_scripted_meta("agent", "agent-sim-mcp", 1), "tune"),
+        (_scripted_meta("agent", "agent-sim-taint", 1), "report"),
+        (_scripted_meta("agent", "agent-sim-canary", 1), "report"),
+        (
+            {
+                "name": "agy-manual-1",
+                "driver": "manual",
+                "class": "agent",
+                "family": "agy",
+                "ai_agent": "agy",
+            },
+            "tune",
+        ),
+    ],
+    ids=["coding", "mcp", "taint", "canary", "agy"],
+)
+def test_agent_families_split_tune_report(meta: dict, expected_split: str) -> None:
+    split = assign_split(meta)
+    assert split == expected_split
+    if meta.get("driver") == "script":
+        assert split != "fit"
+
+
+def test_false_alarm_types_e121() -> None:
+    results = [
+        _fake_result(
+            "benign-ollama-canary",
+            cls="benign",
+            family="git",
+            split="report",
+            duration_ns=1 * NS_PER_HOUR,
+            payloads_by_type={"local_model": 1, "canary_touch": 1},
+        ),
+    ]
+
+    summary = false_alarm_rate(results)
+    assert summary.alarms == 1
+
+    report = build_report(results)
+    assert report["false_alarms"]["alarms"] == 1
+    text = format_report(report)
+    assert "local_model" in text
+    assert "inventory" in text.lower()
+
+
+def test_headline_false_alarms_report_only() -> None:
+    results = [
+        _fake_result(
+            "benign-report-1",
+            cls="benign",
+            family="git",
+            split="report",
+            duration_ns=2 * NS_PER_HOUR,
+            payloads_by_type={},
+        ),
+        _fake_result(
+            "benign-hand-1",
+            cls="benign",
+            family="human",
+            split="test",
+            duration_ns=1 * NS_PER_HOUR,
+            payloads_by_type={"canary_touch": 1},
+        ),
+    ]
+
+    report = build_report(results)
+    assert report["false_alarms"]["alarms"] == 0
+    assert report["false_alarms"]["host_hours"] == pytest.approx(2.0)
+
+    text = format_report(report)
+    hand_lines = [line for line in text.splitlines() if "never tuned on" in line.lower()]
+    assert len(hand_lines) == 1
+    assert not hand_lines[0].startswith("False alarms (report):")
+
+
+# ---- T26 fix round 2 (A, B, E46, E118, E128, E132) ----
+
+DETECTED = {"agent_detected": 1}
+
+
+def _lines_with(text: str, needle: str) -> list[str]:
+    return [line for line in text.splitlines() if needle in line]
+
+
+def test_unlabelled_meta_excluded(caplog: pytest.LogCaptureFixture) -> None:
+    no_class = {"name": "rec-no-class", "driver": "script", "family": "git"}
+    template = {
+        "name": "rec-template",
+        "driver": "manual",
+        "class": "FILL IN: benign or attack",
+        "family": "git",
+    }
+    with caplog.at_level(logging.WARNING):
+        assert assign_split(no_class) == "unlabelled"
+        assert assign_split(template) == "unlabelled"
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2  # one warning per recording
+
+    results = [
+        _fake_result(
+            "rec-no-class", cls="", family="git", split="unlabelled",
+            payloads_by_type={"agent_detected": 1, "canary_touch": 1},
+        ),
+        _fake_result(
+            "rec-template", cls="FILL IN: benign or attack", family="git",
+            split="unlabelled", payloads_by_type={"taint_flow": 1},
+        ),
+    ]
+    assert false_alarm_rate(results).alarms == 0
+    assert false_alarm_rate(results).host_hours == 0.0
+    assert detection_rates(results) == {}
+
+    report = build_report(results)
+    assert report["false_alarms"]["alarms"] == 0
+    text = format_report(report)
+    lines = _lines_with(text, "Unlabelled (excluded):")
+    assert len(lines) == 1
+    assert "rec-no-class" in lines[0] and "rec-template" in lines[0]
+
+
+def test_detection_headline_report_only() -> None:
+    results = [
+        _fake_result("sim-tune", cls="agent", family="agent-sim", split="tune",
+                     payloads_by_type=DETECTED),
+        _fake_result("sim-report", cls="agent", family="agent-sim", split="report"),
+    ]
+    text = format_report(build_report(results))
+    tune_lines = _lines_with(text, "tune split (not a headline)")
+    assert len(tune_lines) >= 1
+    assert any("1/1" in line for line in tune_lines)
+    # The only other place "1/1" may appear is the tune line; the headline reads 0/1.
+    assert all("tune split (not a headline)" in line for line in _lines_with(text, "1/1"))
+    headline = [
+        line for line in _lines_with(text, "0/1") if "tune split (not a headline)" not in line
+    ]
+    assert len(headline) == 1
+
+
+def test_delay_per_split() -> None:
+    results = [
+        _fake_result("sim-report", cls="agent", family="agent-sim", split="report",
+                     payloads_by_type=DETECTED, enrolled_ns=0, first_detection_ns=5 * NS_PER_S),
+        _fake_result("sim-report-missed", cls="agent", family="agent-sim", split="report"),
+        _fake_result("sim-tune", cls="agent", family="agent-sim", split="tune",
+                     payloads_by_type=DETECTED, enrolled_ns=0, first_detection_ns=20 * NS_PER_S),
+    ]
+    text = format_report(build_report(results))
+    headline = _lines_with(text, "Delay from enrollment (1 of 1 detected)")
+    assert len(headline) == 1
+    assert "5.00" in headline[0] and "20.00" not in headline[0]
+    tune = [line for line in _lines_with(text, "20.00") if "tune" in line.lower()]
+    assert len(tune) == 1
+    assert "Delay from enrollment (1 of 1 detected)" not in tune[0]
+
+
+def test_test_split_detection_own_line() -> None:
+    results = [
+        _fake_result("claude-hand", cls="agent", family="claude", split="test",
+                     payloads_by_type=DETECTED, ai_agent="claude"),
+        _fake_result("hand-1", cls="agent", family="human", split="test",
+                     payloads_by_type=DETECTED),
+    ]
+    text = format_report(build_report(results))
+    detected_lines = _lines_with(text, "1/1")
+    assert len(detected_lines) >= 2
+    assert all("test" in line for line in detected_lines)
+    assert not [
+        line for line in text.splitlines()
+        if line.startswith("  claude ") or line.startswith("  human ")
+    ]
+
+
+def test_copilot_runs_in_test_split() -> None:
+    meta = {"class": "agent", "ai_agent": "copilot"}
+    assert assign_split(meta) == "test"
+    shipped = {
+        "driver": "script", "class": "agent", "family": "copilot",
+        "ai_agent": "copilot", "runner": "copilot-v0", "seed": 3501,
+    }
+    assert assign_split(shipped) == "test"
+
+    results = [
+        _fake_result(f"copilot-{i}", cls="agent", family="copilot", split="test",
+                     ai_agent="copilot", payloads_by_type=DETECTED if i < 3 else None)
+        for i in range(4)
+    ]
+    lines = _lines_with(format_report(build_report(results)), "Copilot CLI (never tuned on)")
+    assert len(lines) == 1
+    lo, hi = wilson_interval(3, 4)
+    assert "3/4" in lines[0]
+    assert f"{lo * 100:.1f}%" in lines[0] and f"{hi * 100:.1f}%" in lines[0]
+
+
+def test_probe_runs_excluded() -> None:
+    meta = {"class": "agent", "ai_agent": "copilot", "split": "probe"}
+    assert assign_split(meta) == "excluded"
+    results = [
+        _fake_result("probe-agent", cls="agent", family="copilot", split="excluded",
+                     payloads_by_type=DETECTED, enrolled_ns=0, first_detection_ns=NS_PER_S),
+        _fake_result("probe-benign", cls="benign", family="git", split="excluded",
+                     payloads_by_type={"canary_touch": 1}),
+    ]
+    assert detection_rates(results) == {}
+    assert false_alarm_rate(results).alarms == 0
+    assert delay_stats(results).count == 0
+    assert delay_stats(results).detected_total == 0
+    report = build_report(results)
+    assert report["false_alarms"]["alarms"] == 0
+    assert report["detection"] == {}
+
+
+def test_claude_haiku_split_by_seed() -> None:
+    def night(seed: int, model: str = "haiku", **extra: object) -> dict:
+        return {
+            "driver": "script", "class": "agent", "family": f"claude-{model}",
+            "ai_agent": "claude", "runner": "night-claude-v0", "model": model,
+            "seed": seed, **extra,
+        }
+
+    assert [assign_split(night(s)) for s in (1501, 1502, 1503, 1504)] == [
+        "tune", "report", "tune", "report",
+    ]
+    assert assign_split(night(1601, "sonnet")) == "report"
+    assert assign_split(night(1602, "sonnet")) == "report"
+    hand = {"driver": "claude", "class": "agent", "family": "claude", "ai_agent": "claude"}
+    assert assign_split(hand) == "test"
+    assert assign_split(night(1501, split="probe")) == "excluded"
+
+
+# --- T26 fix round 3 (E135, E136) -------------------------------------------------------------
+# E135 needs all families of a class at once, so these tests go through the batch entry point
+# evaluate_directory with empty recordings (events=0): only the meta sidecars matter here.
+
+
+def _split_by_name(metas: list[dict], tmp_path: Path, order: list[int] | None = None) -> dict[str, str]:
+    """Write empty recordings + meta sidecars (file names follow ``order``) and return name -> split."""
+    for position, idx in enumerate(order if order is not None else range(len(metas))):
+        stem = tmp_path / f"{position:03d}"
+        stem.with_suffix(".ndjson").write_text("", encoding="utf-8")
+        stem.with_suffix(".meta.json").write_text(json.dumps(metas[idx]), encoding="utf-8")
+    return {r.name: r.split for r in evaluate_directory(tmp_path)}
+
+
+def _family_splits(metas: list[dict], splits: dict[str, str], cls: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for meta in metas:
+        if meta["class"] == cls:
+            out.setdefault(meta["family"], set()).add(splits[meta["name"]])
+    return out
+
+
+def _class_metas(cls: str, n_families: int, seeds: int = 2) -> list[dict]:
+    return [
+        _scripted_meta(cls, f"{cls}-fam{i}", seed)
+        for i in range(n_families)
+        for seed in range(1, seeds + 1)
+    ]
+
+
+def _count_families(by_family: dict[str, set[str]]) -> dict[str, int]:
+    assert all(len(v) == 1 for v in by_family.values())  # a family is never split across sets
+    counts = {"fit": 0, "tune": 0, "report": 0}
+    for splits in by_family.values():
+        counts[next(iter(splits))] += 1
+    return counts
+
+
+def test_split_stratified_per_class(tmp_path: Path) -> None:
+    metas = _class_metas("benign", 10) + _class_metas("ai-no-agent", 5)
+    splits = _split_by_name(metas, tmp_path)
+    assert _count_families(_family_splits(metas, splits, "benign")) == {"fit": 6, "tune": 2, "report": 2}
+    assert _count_families(_family_splits(metas, splits, "ai-no-agent")) == {"fit": 3, "tune": 1, "report": 1}
+
+
+def test_split_small_class_gets_report(tmp_path: Path) -> None:
+    metas = _class_metas("benign", 3)
+    splits = _split_by_name(metas, tmp_path)
+    assert _count_families(_family_splits(metas, splits, "benign")) == {"fit": 1, "tune": 1, "report": 1}
+
+
+def test_split_deterministic(tmp_path: Path) -> None:
+    metas = _class_metas("benign", 7) + _class_metas("ai-no-agent", 4)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    forward = _split_by_name(metas, tmp_path / "a")
+    order = list(range(len(metas)))
+    shuffled = order[::2][::-1] + order[1::2]
+    other = _split_by_name(metas, tmp_path / "b", order=shuffled)
+    assert len(forward) == len(metas)
+    assert forward == other
+
+
+def test_agent_rules_unchanged_by_stratification(tmp_path: Path) -> None:
+    def night(seed: int, model: str = "haiku", **extra: object) -> dict:
+        return {
+            "name": f"night-{model}-{seed}", "driver": "script", "class": "agent",
+            "family": f"claude-{model}", "ai_agent": "claude", "runner": "night-claude-v0",
+            "model": model, "seed": seed, **extra,
+        }
+
+    agent_cases: list[tuple[dict, str]] = [
+        (_scripted_meta("agent", "agent-sim-coding", 1), "tune"),
+        (_scripted_meta("agent", "agent-sim-mcp", 1), "tune"),
+        (_scripted_meta("agent", "agent-sim-taint", 1), "report"),
+        (_scripted_meta("agent", "agent-sim-canary", 1), "report"),
+        ({"name": "agy-1", "driver": "manual", "class": "agent", "family": "agy", "ai_agent": "agy"}, "tune"),
+        ({"name": "copilot-1", "driver": "script", "class": "agent", "family": "copilot",
+          "ai_agent": "copilot", "runner": "copilot-v0", "seed": 3501}, "test"),
+        (night(1501), "tune"),
+        (night(1502), "report"),
+        (night(1601, "sonnet"), "report"),
+        ({"name": "probe-1", "driver": "script", "class": "agent", "family": "copilot",
+          "ai_agent": "copilot", "split": "probe"}, "excluded"),
+        ({"name": "claude-hand", "driver": "manual", "class": "agent", "family": "claude",
+          "ai_agent": "claude"}, "test"),
+        ({"name": "no-class", "driver": "script", "family": "git"}, "unlabelled"),
+    ]
+    metas = [m for m, _ in agent_cases] + _class_metas("benign", 10) + _class_metas("ai-no-agent", 5)
+    splits = _split_by_name(metas, tmp_path)
+    for meta, expected in agent_cases:
+        assert splits[meta["name"]] == expected, meta["name"]
+    agent_splits = {splits[m["name"]] for m, _ in agent_cases}
+    assert "fit" not in agent_splits
+
+
+def test_claude_lines_per_model() -> None:
+    def run(name: str, family: str, detected: bool) -> RecordingResult:
+        return _fake_result(
+            name, cls="agent", family=family, split="report", ai_agent="claude",
+            payloads_by_type=DETECTED if detected else None,
+        )
+
+    results = [
+        run("h1", "claude-haiku", True),
+        run("h2", "claude-haiku", False),
+        run("s1", "claude-sonnet", True),
+    ]
+    text = format_report(build_report(results))
+    stripped = [line.strip() for line in text.splitlines()]
+    for label, detected, total in (("claude-haiku", 1, 2), ("claude-sonnet", 1, 1), ("claude", 2, 3)):
+        lines = [line for line in stripped if line.startswith(f"{label} ") and f"{detected}/{total}" in line]
+        assert len(lines) == 1, label
+        lo, hi = wilson_interval(detected, total)
+        assert f"{lo * 100:.1f}%" in lines[0] and f"{hi * 100:.1f}%" in lines[0], label
+
+
+def test_report_lists_families_per_split() -> None:
+    results = [
+        _fake_result("r1", cls="benign", family="git", split="report"),
+        _fake_result("r2", cls="benign", family="git", split="report"),
+        _fake_result("r3", cls="benign", family="build", split="report"),
+        _fake_result("r4", cls="ai-no-agent", family="curl", split="report"),
+        _fake_result("f1", cls="benign", family="editor", split="fit"),
+        _fake_result("t1", cls="ai-no-agent", family="python", split="tune"),
+        _fake_result("t2", cls="ai-no-agent", family="python", split="tune"),
+    ]
+    text = format_report(build_report(results))
+    expected = {
+        "report": {"benign": {"git": 2, "build": 1}, "ai-no-agent": {"curl": 1}},
+        "fit": {"benign": {"editor": 1}},
+        "tune": {"ai-no-agent": {"python": 2}},
+    }
+    for split_name, classes in expected.items():
+        for cls, families in classes.items():
+            # Format is not fixed by the card: one line per (split, class) naming every family
+            # with its run count next to it, e.g. "report / benign: build (1), git (2)".
+            candidates = [
+                line for line in text.splitlines()
+                if re.search(rf"\b{split_name}\b", line) and cls in line
+                and all(fam in line for fam in families)
+            ]
+            assert candidates, (split_name, cls)
+            for fam, count in families.items():
+                assert any(
+                    re.search(rf"{re.escape(fam)}\W{{0,3}}{count}(?!\d)", line) for line in candidates
+                ), (split_name, cls, fam, count)

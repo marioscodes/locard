@@ -484,17 +484,35 @@ def execute(
 # --------------------------------------------------------------------------- evaluation helper
 
 
-def find_scenario_root(events: Iterable[object], run_id: str, uid: int) -> ProcKey | None:
-    """The first Exec by `uid` whose argv has `run_id` as a whole argument, as a ProcKey.
+# E54: manual runs pass `env NAME=<run_id> ...`, where NAME is a POSIX shell variable name
+# (POSIX.1-2017 Base Definitions 3.235: [A-Za-z_][A-Za-z0-9_]*). Sure: documented standard.
+_RUN_ID_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-    Expects events sorted by time (E7, reader.replay). run-one.sh passes `--run-id ID` to the
-    scenario, so the first such Exec by the scenario's user is the top of its process tree:
-    for `user: dev` that is run-one.sh itself, for `user: agent` the first process sudo starts
-    as agent. A whole-argument match skips the ssh `bash -c "... --run-id ID ..."` line, where
-    the id is only part of one argument.
+
+def _argv_has_run_id(argv: tuple[str, ...], run_id: str) -> bool:
+    """True when an argv element is `run_id` or `NAME=run_id` (E54)."""
+    suffix = f"={run_id}"
+    for arg in argv:
+        if arg == run_id:
+            return True
+        if arg.endswith(suffix):
+            name = arg[: -len(suffix)]
+            if _RUN_ID_ENV_NAME.fullmatch(name) is not None:
+                return True
+    return False
+
+
+def find_scenario_root(events: Iterable[object], run_id: str, uid: int) -> ProcKey | None:
+    """The first Exec by `uid` whose argv has `run_id` or `NAME=run_id`, as a ProcKey (E54).
+
+    Expects events sorted by time (E7, reader.replay). Scripted runs pass `--run-id ID`, and
+    manual runs pass `env NAME=ID` (e.g. `AGY_RUN_ID`, `CLAUDE_RUN_ID`), so the first such Exec
+    by the scenario's user is the top of its process tree: for `user: dev` that is run-one.sh
+    itself, for `user: agent` the first process sudo starts as agent. Whole-argument matching
+    skips the ssh `bash -c "... --run-id ID ..."` line, where the id is only part of one argument.
     """
     for ev in events:
-        if isinstance(ev, Exec) and ev.uid == uid and run_id in ev.argv:
+        if isinstance(ev, Exec) and ev.uid == uid and _argv_has_run_id(ev.argv, run_id):
             return ProcKey(ev.pid, ev.thread_start_ns)
     return None
 
@@ -641,7 +659,7 @@ def cmd_verify(name: str) -> int:
     match = next(
         e for e in events
         if isinstance(e, Exec) and ProcKey(e.pid, e.thread_start_ns) == root
-        and e.uid == uid and meta["run_id"] in e.argv
+        and e.uid == uid and _argv_has_run_id(e.argv, meta["run_id"])
     )
     print(f"scenario root: pid {root.pid}, start_ns {root.start_ns}, uid {uid} ({meta['user']})")
     print(f"  exec: {match.pathname}  argv: {shlex.join(match.argv)}")
