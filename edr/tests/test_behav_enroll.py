@@ -764,3 +764,39 @@ def test_rule1_grid_report_has_only_report_split_runs(
     assert "benign: 1 runs" in report
     # No agent has split "report" (agy is tune, Sonnet is test): any agent line is a leak.
     assert "other agent runs" not in report
+
+
+# --- T49 grid, E147: tuning positives are real agents only ---------------------------------
+
+_AGENT_SIM = {
+    "name": "agent-sim-coding-1",
+    "class": "agent",
+    "family": "agent-sim-coding",  # stratified_splits puts this family in tune (checked)
+    "ai_agent": "agent-sim",
+}
+
+
+def test_rule1_grid_agent_sim_never_picks_a_point(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gaps 0.7 s x 4: caught only at gap_s 0.5. As a positive it would change (2, 0.5) to 6/6.
+    sim_run = (_AGENT_SIM, _agent_events(bursts=5, gap_ns=int(0.7 * SEC)))
+    without_sim = tmp_path / "without_sim"
+    with_sim = tmp_path / "with_sim"
+    without_sim.mkdir()
+    with_sim.mkdir()
+
+    _write_recordings(without_sim, monkeypatch, _tune_set())
+    out_a = _run_grid(capsys, without_sim)
+    _write_recordings(with_sim, monkeypatch, [*_tune_set(), sim_run])
+    out_b = _run_grid(capsys, with_sim)
+
+    def catches(out: str) -> dict[tuple[int, float], str]:
+        return {
+            k: re.search(r"catches \d+/\d+", v).group(0)  # type: ignore[union-attr]
+            for k, v in _grid_rows(out).items()
+        }
+
+    assert catches(out_a) == catches(out_b)
+    assert catches(out_b)[(2, 0.5)] == "catches 5/5"
+    assert _chosen_line(out_a) == _chosen_line(out_b)
