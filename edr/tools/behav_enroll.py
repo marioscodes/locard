@@ -32,10 +32,13 @@ import json
 import logging
 import shutil
 import sys
+import re
 import tempfile
+import tomllib
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +68,14 @@ BENIGN_CLASSES: frozenset[str] = frozenset({"benign", "ai-no-agent"})
 # constant there, so it is repeated here; 1 s is a guess that only affects window timing).
 TICK_NS = 1 * NS
 
+# E138 (advisor): the ai_tool name every candidate host gets, because a taint_flow payload
+# needs an ai_tool and the vendor is the fallback for it (E70).
+EXPERIMENT_VENDOR = "unknown agent (behavioural)"
+
+# E138: the sensor's contract needs policy_version >= 1 (report.MIN_POLICY_VERSION); 0 made
+# every finding get dropped in the first version of this tool.
+POLICY_VERSION = 1
+
 # Grid values: all unverified until the grid has run; chosen around the card's starting values.
 GRID_N_CONN: tuple[int, ...] = (2, 3, 4, 6)
 GRID_SPAN_S: tuple[float, ...] = (10.0, 20.0, 40.0)
@@ -91,6 +102,8 @@ class RunResult:
     candidate_trees: int
     enrolled: bool
     payloads_by_type: dict[str, int]
+    # The pass-2 payloads themselves (T49 fix round, E138), so tests can validate them.
+    payloads: tuple[dict[str, Any], ...] = field(default=(), repr=False, compare=False)
 
 
 # --- pass 1 ----------------------------------------------------------------------------------
@@ -163,9 +176,46 @@ def experiment_domains(candidates: Mapping[ProcKey, Collection[str]]) -> str:
     lines = ["# T49 experiment: candidate hosts only, no vendor entries."]
     for host in hosts:
         lines.append(f"[domains.{json.dumps(host)}]")
+        # E138: a vendor string is needed, or taint_flow payloads are dropped (no ai_tool).
+        lines.append(f'vendor = "{EXPERIMENT_VENDOR}"')
         lines.append('source = "behavioural candidate (T49)"')
         lines.append("enroll = true")
     return "\n".join(lines) + "\n"
+
+
+def _non_vendor_signals(text: str) -> str:
+    """Keep only the ``[model_file.*]`` sections of ai_signals.toml (E138).
+
+    ai_config, env_key and local_ai rules name vendors' files, variables or ports, which is
+    vendor knowledge; model_file rules (.gguf, .safetensors) name no vendor. The file is cut
+    by section header lines, which is enough for this file's plain layout; the result is
+    parsed again to be sure it is valid TOML.
+    """
+    kept: list[str] = []
+    keep = True  # comments before the first header are harmless
+    for line in text.splitlines():
+        header = re.match(r"\s*\[+\s*([A-Za-z_]+)", line)
+        if header:
+            keep = header.group(1) == "model_file"
+        if keep:
+            kept.append(line)
+    out = "\n".join(kept) + "\n"
+    tomllib.loads(out)
+    return out
+
+
+def _duration_s(meta: Mapping[str, Any], events: Sequence[AnyEvent]) -> float:
+    """Run length in seconds from meta started_at/ended_at; event span if meta lacks them.
+
+    Host-hours must be the machine's time, not the span between the first and last event
+    (idle head and tail would be cut off and the rates inflated; review of T49).
+    """
+    try:
+        start = datetime.fromisoformat(str(meta["started_at"]).replace("Z", "+00:00"))
+        end = datetime.fromisoformat(str(meta["ended_at"]).replace("Z", "+00:00"))
+        return (end - start).total_seconds()
+    except (KeyError, ValueError):
+        return (events[-1].ts_ns - events[0].ts_ns) / NS if events else 0.0
 
 
 def _replay_pipeline(
@@ -174,7 +224,7 @@ def _replay_pipeline(
     """Feed ``events`` through a fresh Pipeline using ``config_dir`` (same loop as __main__)."""
     pipeline = Pipeline(
         agent_id="00000000-0000-4000-8000-000000000000",
-        policy_version=lambda: 0,
+        policy_version=lambda: POLICY_VERSION,
         config_dir=config_dir,
         detectors=default_detectors(config_dir),
     )
@@ -198,12 +248,12 @@ def run_recording(
     events: Sequence[AnyEvent],
     params: Params,
     *,
-    cache: dict[tuple[str, frozenset[str]], tuple[bool, dict[str, int]]] | None = None,
+    cache: dict[tuple[str, frozenset[str]], tuple[bool, dict[str, int], tuple[dict[str, Any], ...]]] | None = None,
 ) -> RunResult:
     """Pass 1 then pass 2 for one recording. ``cache`` skips repeated pass 2 for equal hosts."""
     candidates = candidate_roots(events, params)
     hosts = frozenset(h for hs in candidates.values() for h in hs)
-    duration_s = (events[-1].ts_ns - events[0].ts_ns) / NS if events else 0.0
+    duration_s = _duration_s(meta, events)
 
     cached = cache.get((name, hosts)) if cache is not None else None
     if cached is None:
@@ -212,15 +262,20 @@ def run_recording(
             # Copy every real config file, then replace ai_domains.toml (no vendor entries).
             for f in DEFAULT_DIR.glob("*.toml"):
                 shutil.copy(f, config_dir / f.name)
+            # E138: no vendor entries from ai_signals.toml either.
+            (config_dir / "ai_signals.toml").write_text(
+                _non_vendor_signals((DEFAULT_DIR / "ai_signals.toml").read_text(encoding="utf-8")),
+                encoding="utf-8",
+            )
             (config_dir / "ai_domains.toml").write_text(
                 experiment_domains(candidates), encoding="utf-8"
             )
             pipeline, payloads = _replay_pipeline(events, config_dir)
         types = Counter(p["event_type"] for p in payloads)
-        cached = (pipeline.stats.enrolled_roots > 0, dict(types))
+        cached = (pipeline.stats.enrolled_roots > 0, dict(types), tuple(payloads))
         if cache is not None:
             cache[(name, hosts)] = cached
-    enrolled, types_by = cached
+    enrolled, types_by, kept_payloads = cached
     return RunResult(
         name=name,
         cls=str(meta.get("class", "")),
@@ -229,6 +284,7 @@ def run_recording(
         candidate_trees=len(candidates),
         enrolled=enrolled,
         payloads_by_type=dict(types_by),
+        payloads=kept_payloads,
     )
 
 
@@ -312,7 +368,8 @@ def format_report(
         cands = sum(r.candidate_trees for r in benign)
         lines.append(
             f"benign: false alarms {alarms / hours:.1f} per host-hour (E121 types), "
-            f"candidate trees {cands / hours:.1f} per host-hour"
+            f"candidate trees {cands / hours:.1f} per host-hour "
+            "(benign split not final: E135's per-class split is not on main yet)"
         )
         lines.append(
             f"benign: {len(benign)} runs, {hours:.2f} host-hours; local_model (inventory, "
@@ -324,6 +381,10 @@ def format_report(
     lines.append(
         "Honest limit: pass 2 enrolls every tree that talks to a candidate host, "
         "not only the candidate tree."
+    )
+    lines.append(
+        "Limits: a candidate host with no DNS answer is an IP literal and cannot enroll in pass 2; "
+        "the Haiku tune split is matched by 'haiku' in the run name."
     )
     if excluded_from_tuning:
         lines.append(
