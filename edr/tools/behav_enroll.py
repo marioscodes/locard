@@ -78,7 +78,7 @@ POLICY_VERSION = 1
 
 # Grid values: all unverified until the grid has run; chosen around the card's starting values.
 GRID_N_CONN: tuple[int, ...] = (2, 3, 4, 6)
-GRID_SPAN_S: tuple[float, ...] = (10.0, 20.0, 40.0)
+GRID_SPAN_S: tuple[float, ...] = (3.0, 5.0, 10.0, 20.0, 40.0)
 GRID_N_CHILDREN: tuple[int, ...] = (1, 2, 3)
 
 
