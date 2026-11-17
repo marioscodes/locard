@@ -590,7 +590,12 @@ def _chosen_line(out: str) -> str:
 
 
 _AGY = {"name": "agy-1", "class": "agent", "family": "agy", "ai_agent": "agy"}
+# E135 cuts benign families per class: n=3 gives fit/tune/report 1/1/1 by (hash bucket, name).
+# Among git/make/pytest, "git" lands in tune (checked with stratified_splits), make in fit,
+# pytest in report; the grid must tune on git only.
 _BENIGN = {"name": "git-1", "class": "benign", "family": "git", "ai_agent": "none"}
+_BENIGN_FIT = {"name": "make-1", "class": "benign", "family": "make", "ai_agent": "none"}
+_BENIGN_REPORT = {"name": "pytest-1", "class": "benign", "family": "pytest", "ai_agent": "none"}
 _SONNET = {
     "name": "claude-sonnet-s2",
     "class": "agent",
@@ -610,6 +615,8 @@ def test_rule1_grid_has_nine_points(
         [
             (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
             (_BENIGN, _quiet_events()),
+            (_BENIGN_FIT, _quiet_events()),
+            (_BENIGN_REPORT, _quiet_events()),
         ],
     )
 
@@ -637,6 +644,8 @@ def test_rule1_grid_picks_on_tune_only(
         # gaps 1.5 s x 2: caught at min_gaps<=2, gap_s<=1 -> four tied points; tie -> (2, 1.0)
         (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
         (_BENIGN, _quiet_events()),
+        (_BENIGN_FIT, _quiet_events()),
+        (_BENIGN_REPORT, _quiet_events()),
     ]
     # A report-split run (Sonnet, not tuned on, E132) with gaps 0.7 s x 4: caught only at
     # gap_s 0.5. Read by the grid, it would make (2, 0.5) beat (2, 1.0).
@@ -666,6 +675,8 @@ def test_rule1_grid_never_reads_copilot(
         [
             (_AGY, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
             (_BENIGN, _quiet_events()),
+            (_BENIGN_FIT, _quiet_events()),
+            (_BENIGN_REPORT, _quiet_events()),
             (_COPILOT, _agent_events(bursts=3, gap_ns=int(1.5 * SEC))),
         ],
     )
