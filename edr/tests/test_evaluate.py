@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import tools.evaluate as evaluate_mod
 from tools.evaluate import (
     RecordingResult,
     assign_split,
@@ -60,7 +61,9 @@ def _fake_result(
     enrolled_ns: int | None = None,
     first_detection_ns: int | None = None,
     ai_agent: str | None = None,
+    idle: bool | None = None,
 ) -> RecordingResult:
+    extra = {} if idle is None else {"idle": idle}  # T26b: field added by the implementer
     return RecordingResult(
         name=name,
         cls=cls,
@@ -73,6 +76,7 @@ def _fake_result(
         enrolled_ns=enrolled_ns,
         first_detection_ns=first_detection_ns,
         ai_agent=ai_agent,
+        **extra,
     )
 
 
@@ -714,3 +718,120 @@ def test_report_lists_families_per_split() -> None:
                 assert any(
                     re.search(rf"{re.escape(fam)}\W{{0,3}}{count}(?!\d)", line) for line in candidates
                 ), (split_name, cls, fam, count)
+
+
+# --- T26b: saved split table (E144), false alarms without idle ---------------------------------
+# New names are reached through the module (evaluate_mod.<name>), so a missing function fails
+# the one test with AttributeError instead of breaking the import of this whole file.
+
+
+def _six_benign_metas() -> list[dict]:
+    return [_scripted_meta("benign", f"benign-fam{i}", seed) for i in range(6) for seed in (1, 2)]
+
+
+def _seventh_family_that_shifts_ranks(known: list[dict]) -> list[dict]:
+    """Return metas of a 7th benign family whose rank-based insertion changes a known family's split."""
+    before = dict(zip((m["name"] for m in known), evaluate_mod.stratified_splits(known), strict=True))
+    for i in range(200):
+        extra = [_scripted_meta("benign", f"benign-new{i}", seed) for seed in (1, 2)]
+        after = dict(zip((m["name"] for m in known + extra), evaluate_mod.stratified_splits(known + extra), strict=True))
+        if any(after[n] != before[n] for n in before):
+            return extra
+    raise AssertionError("no candidate family shifts the rank-based split; test setup is useless")
+
+
+def test_split_table_keeps_known_families_when_one_is_added() -> None:
+    known = _six_benign_metas()
+    table = evaluate_mod.split_table(known)
+    extra = _seventh_family_that_shifts_ranks(known)
+    metas = known + extra
+    splits = dict(zip((m["name"] for m in metas), evaluate_mod.stratified_splits(metas, table=table), strict=True))
+    for meta, original in zip(known, evaluate_mod.stratified_splits(known), strict=True):
+        assert splits[meta["name"]] == original, meta["name"]
+
+
+def test_split_table_new_family_uses_hash_split(caplog: pytest.LogCaptureFixture) -> None:
+    known = _six_benign_metas()
+    table = evaluate_mod.split_table(known)
+    extra = _seventh_family_that_shifts_ranks(known)
+    metas = known + extra
+    with caplog.at_level(logging.WARNING):
+        result = evaluate_mod.stratified_splits(metas, table=table)
+    assert result[-1] == assign_split(extra[-1])
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and extra[0]["family"] in r.getMessage()]
+    assert len(warnings) == 1
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == warnings
+
+
+def test_stratified_splits_without_table_unchanged() -> None:
+    metas = (
+        _six_benign_metas()
+        + [_scripted_meta("ai-no-agent", f"ai-fam{i}", 1) for i in range(4)]
+        + [_scripted_meta("agent", "agent-sim-taint", 1)]
+    )
+    assert evaluate_mod.stratified_splits(metas, table=None) == evaluate_mod.stratified_splits(metas)
+
+
+def test_split_table_only_stratified_families() -> None:
+    metas = [
+        _scripted_meta("benign", "git", 1),
+        _scripted_meta("ai-no-agent", "python", 1),
+        _scripted_meta("agent", "agent-sim-taint", 1),
+        {"name": "human-1", "driver": "human", "class": "agent", "family": "human", "ai_agent": "none"},
+        {"name": "copilot-1", "driver": "script", "class": "agent", "family": "copilot",
+         "ai_agent": "copilot", "runner": "copilot-v0", "seed": 3501},
+        {"name": "probe-1", "driver": "script", "class": "benign", "family": "git", "split": "probe"},
+    ]
+    table = evaluate_mod.split_table(metas)
+    assert set(table) == {"benign/git", "ai-no-agent/python"}
+    assert set(table.values()) <= {"fit", "tune", "report"}
+
+
+def test_split_table_roundtrip(tmp_path: Path) -> None:
+    table = {"benign/zeta": "report", "ai-no-agent/alpha": "fit", "benign/beta": "tune"}
+    path = tmp_path / "split-table.json"
+    evaluate_mod.save_split_table(path, table)
+    assert evaluate_mod.load_split_table(path) == table
+    text = path.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    data = json.loads(text)
+    assert data["version"] == 1
+    assert list(data["families"]) == sorted(table)
+    assert list(data) == sorted(data)
+
+
+def test_is_idle_from_scenario() -> None:
+    assert evaluate_mod.is_idle({"scenario": "benign/shell/idle.sh"}) is True
+    assert evaluate_mod.is_idle({"scenario": "benign/shell/explore-repo.sh"}) is False
+    assert evaluate_mod.is_idle({"name": "no-scenario"}) is False
+
+
+def _idle_and_active_results() -> list[RecordingResult]:
+    return [
+        _fake_result("idle-1", cls="benign", family="shell", duration_ns=NS_PER_HOUR, idle=True),
+        _fake_result(
+            "active-1", cls="benign", family="shell", duration_ns=NS_PER_HOUR,
+            payloads_by_type={"canary_touch": 1}, idle=False,
+        ),
+    ]
+
+
+def test_false_alarms_excluding_idle() -> None:
+    results = _idle_and_active_results()
+    everything = false_alarm_rate(results, splits=("report",))
+    assert everything.alarms == 1
+    assert everything.rate_per_hour == pytest.approx(0.5)
+    active_only = false_alarm_rate(results, splits=("report",), exclude_idle=True)
+    assert active_only.alarms == 1
+    assert active_only.host_hours == pytest.approx(1.0)
+    assert active_only.rate_per_hour == pytest.approx(1.0)
+
+
+def test_report_prints_both_false_alarm_lines() -> None:
+    report = build_report(_idle_and_active_results())
+    assert report["false_alarms_excluding_idle"]["host_hours"] == pytest.approx(1.0)
+    text = format_report(report)
+    assert _lines_with(text, "False alarms (report):")
+    excluding = [line for line in text.splitlines() if "excluding idle" in line.lower()]
+    assert len(excluding) == 1
+    assert "1 in 1 h" in excluding[0]

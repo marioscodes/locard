@@ -108,6 +108,7 @@ class RecordingResult:
     enrolled_ns: int | None = None
     first_detection_ns: int | None = None
     ai_agent: str | None = None
+    idle: bool = False  # E144: scenario is idle.sh (host-hours with ~no activity)
 
 
 @dataclass(frozen=True)
@@ -229,7 +230,11 @@ def _rule_split(meta: Mapping[str, Any]) -> str | None:
     return None  # E135: benign / ai-no-agent are split per class
 
 
-def stratified_splits(metas: Sequence[Mapping[str, Any]]) -> list[str]:
+def stratified_splits(
+    metas: Sequence[Mapping[str, Any]],
+    *,
+    table: Mapping[str, str] | None = None,
+) -> list[str]:
     """Split every recording; scripted benign/ai-no-agent families are stratified per class (E135).
 
     Agent rules (E118/E128/E132/E46/unlabelled) apply first and are unchanged. Then, inside each
@@ -237,6 +242,12 @@ def stratified_splits(metas: Sequence[Mapping[str, Any]]) -> list[str]:
     ``fit``, the next ``round(0.2 n)`` to ``tune``, the rest to ``report``. If that leaves
     ``report`` empty and n >= 3, the last fit family moves to ``report``. Deterministic and
     independent of input order. Why: see docs/RATIONALE.md (E135).
+
+    E144: with ``table`` (key ``"<class>/<family>"``), a family in the table keeps its saved split.
+    Why: the rank-based cut above moves every family ranked after a newly added family between
+    fit/tune/report, which would silently change the evaluation of record. A stratified family
+    missing from the table gets ``assign_split(meta)`` (a per-family hash that does not depend on
+    other families) and one warning naming it. ``table=None`` leaves the behaviour unchanged.
     """
     out: list[str | None] = [_rule_split(m) for m in metas]
     families: dict[str, set[str]] = {}
@@ -253,10 +264,61 @@ def stratified_splits(metas: Sequence[Mapping[str, Any]]) -> list[str]:
             n_fit = n - n_tune - 1  # E135: keep at least one family in report
         for i, fam in enumerate(ordered):
             assigned[(cls, fam)] = "fit" if i < n_fit else "tune" if i < n_fit + n_tune else "report"
-    return [
-        split if split is not None else assigned[(str(m.get("class")).strip(), str(m.get("family") or ""))]
-        for m, split in zip(metas, out)
-    ]
+    if table is None:
+        return [
+            split if split is not None else assigned[(str(m.get("class")).strip(), str(m.get("family") or ""))]
+            for m, split in zip(metas, out)
+        ]
+    warned: set[str] = set()
+    result: list[str] = []
+    for m, split in zip(metas, out):
+        if split is not None:
+            result.append(split)
+            continue
+        key = _table_key(str(m.get("class")).strip(), str(m.get("family") or ""))
+        if key in table:
+            result.append(table[key])
+        else:
+            if key not in warned:
+                warned.add(key)
+                log.warning("family %s is not in the split table; using its per-family hash split", key)
+            result.append(assign_split(m))
+    return result
+
+
+def _table_key(cls: str, family: str) -> str:
+    return f"{cls}/{family}"
+
+
+def split_table(metas: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """E144: the split of every family that ``stratified_splits`` decides (benign, ai-no-agent scripted).
+
+    Agent, human, Claude, Copilot, agy and probe runs are fixed by rules, so they are not in the table.
+    """
+    splits = stratified_splits(metas)
+    table: dict[str, str] = {}
+    for meta, split in zip(metas, splits):
+        if _rule_split(meta) is None:
+            table[_table_key(str(meta.get("class")).strip(), str(meta.get("family") or ""))] = split
+    return table
+
+
+def save_split_table(path: Path, table: Mapping[str, str]) -> None:
+    """E144: write ``{"version": 1, "families": {...}}`` with sorted keys and a trailing newline."""
+    data = {"version": 1, "families": dict(sorted(table.items()))}
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def load_split_table(path: Path) -> dict[str, str]:
+    """E144: read a table written by ``save_split_table``."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(k): str(v) for k, v in data["families"].items()}
+
+
+def is_idle(meta: Mapping[str, Any]) -> bool:
+    """E144: true when the scenario script is ``idle.sh`` (long runs with ~no activity)."""
+    scenario = meta.get("scenario")
+    return isinstance(scenario, str) and scenario.rsplit("/", 1)[-1] == "idle.sh"
 
 
 def _agent_group(result: RecordingResult) -> str:
@@ -313,11 +375,13 @@ def false_alarm_rate(
     results: Sequence[RecordingResult],
     *,
     splits: Collection[str] | None = None,
+    exclude_idle: bool = False,
 ) -> FalseAlarmSummary:
     """Compute false alarms per host-hour on non-agent recordings (T26 rule 4).
 
     When ``splits`` is ``None``, every non-excluded (not ``excluded``/``unlabelled``) non-agent
-    recording is included. With 0 alarms over ``H > 0`` hours, reports ``3 / H`` at 95%.
+    recording is included. ``exclude_idle`` (E144) drops idle runs: they add host-hours with ~no
+    activity, which flatters the rate. With 0 alarms over ``H > 0`` hours, reports ``3 / H`` at 95%.
     """
     included = [
         r
@@ -325,6 +389,7 @@ def false_alarm_rate(
         if r.cls != "agent"
         and r.split not in EXCLUDED_SPLITS
         and (splits is None or r.split in splits)
+        and not (exclude_idle and r.idle)
     ]
     alarms = sum(
         sum(r.payloads_by_type.get(etype, 0) for etype in FALSE_ALARM_EVENT_TYPES)
@@ -599,6 +664,7 @@ def evaluate_recording(
         enrolled_ns=enrolled_ns,
         first_detection_ns=first_detection_ns,
         ai_agent=ai_agent,
+        idle=is_idle(meta),
     )
 
 
@@ -606,6 +672,7 @@ def evaluate_directory(
     recordings_dir: Path,
     *,
     config_dir: Path | None = None,
+    split_table: Mapping[str, str] | None = None,
 ) -> list[RecordingResult]:
     """Replay every ``*.ndjson`` recording with a ``*.meta.json`` sidecar in ``recordings_dir``."""
     uid_map: dict[str, int] = load_schema()["uid"]
@@ -619,7 +686,7 @@ def evaluate_directory(
         paths.append(ndjson_path)
         metas.append(json.loads(meta_path.read_text(encoding="utf-8")))
     # E135: the per-class split needs every family of a class at once, so it is decided here.
-    splits = stratified_splits(metas)
+    splits = stratified_splits(metas, table=split_table)  # E144: optional frozen table
     return [
         replace(
             evaluate_recording(path, meta, uid_map=uid_map, config_dir=config_dir),
@@ -723,6 +790,8 @@ def build_report(results: Sequence[RecordingResult]) -> dict[str, Any]:
         "detection_by_split": detection_by_split,
         "false_alarms": _fa_dict(headline_fa),
         "false_alarms_by_split": fa_by_split,
+        # E144: same report-split rate without idle runs (they flatter false alarms per host-hour).
+        "false_alarms_excluding_idle": _fa_dict(false_alarm_rate(results, splits=("report",), exclude_idle=True)),
         "inventory": {"local_model": local_model_count},
         "delay": delay_by_split["report"],
         "delay_by_split": delay_by_split,
@@ -801,6 +870,8 @@ def format_report(data: Mapping[str, Any]) -> str:
     lines.append("")
     fa = data["false_alarms"]
     lines.append(f"False alarms (report): {fa['text']}")
+    if "false_alarms_excluding_idle" in data:  # E144
+        lines.append(f"False alarms (report, excluding idle): {data['false_alarms_excluding_idle']['text']}")
     lines.append("  rule: counts agent_detected, taint_flow, canary_touch only (E121)")
     for split_name in ("fit", "tune"):
         split_fa = data["false_alarms_by_split"][split_name]
@@ -853,13 +924,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="as_json",
         help="emit the evaluation report as JSON",
     )
+    parser.add_argument("--split-table", type=Path, default=None, help="E144: load a saved split table and use it")
+    parser.add_argument("--save-split-table", type=Path, default=None, help="E144: write the split table this run used")
     args = parser.parse_args(argv)
 
     if not args.recordings.is_dir():
         print(f"error: recordings directory not found: {args.recordings}", file=sys.stderr)
         return 2
 
-    results = evaluate_directory(args.recordings, config_dir=args.config_dir)
+    table = load_split_table(args.split_table) if args.split_table else None
+    if args.save_split_table:
+        # E144: the table this run used = the loaded one, plus hash splits for families it lacked.
+        metas = [
+            json.loads(p.with_suffix(".meta.json").read_text(encoding="utf-8"))
+            for p in sorted(args.recordings.glob("*.ndjson"))
+            if p.with_suffix(".meta.json").is_file()
+        ]
+        used_splits = stratified_splits(metas, table=table)
+        used_table = {
+            _table_key(str(m.get("class")).strip(), str(m.get("family") or "")): sp
+            for m, sp in zip(metas, used_splits)
+            if _rule_split(m) is None
+        }
+        save_split_table(args.save_split_table, used_table)
+    results = evaluate_directory(args.recordings, config_dir=args.config_dir, split_table=table)
     report_data = build_report(results)
     if args.as_json:
         print(json.dumps(report_data, indent=2))
