@@ -4,8 +4,10 @@ Public interface required from ``tools/behav_enroll.py``:
 
 - ``Params(n_conn: int = 3, span_s: float = 20.0, n_children: int = 2)``
   Frozen dataclass holding the candidate-root thresholds.
-- ``RunResult(name: str, cls: str, ai_agent: str, duration_s: float, candidate_trees: int, enrolled: bool, payloads_by_type: dict[str, int])``
+- ``RunResult(name: str, cls: str, ai_agent: str, duration_s: float, candidate_trees: int, enrolled: bool, payloads_by_type: dict[str, int], payloads: tuple[dict[str, Any], ...] = ())``
   Frozen dataclass summarising one recording's pass-1 + pass-2 replay result.
+- ``run_recording(name: str, meta: Mapping[str, Any], events: Sequence[AnyEvent], params: Params, *, cache: ... = None) -> RunResult``
+  Runs pass 1 and pass 2 for one recording, populating ``payloads`` and computing ``duration_s`` from meta ``started_at``/``ended_at``.
 - ``candidate_roots(events: Iterable[AnyEvent], params: Params = Params()) -> dict[ProcKey, set[str]]``
   Builds the ``ProcessTree`` from ``events`` and returns ``{root_key: {host, ...}}`` for each
   tree root whose own ``Connect`` events include >= ``params.n_conn`` outbound connects to one
@@ -25,26 +27,46 @@ Public interface required from ``tools/behav_enroll.py``:
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
 from sentinel_edr.enroll import load_ai_signal_rules
 from sentinel_edr.events import ProcKey
-from tests.factories import connect, exec_, fork
+from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tools.behav_enroll import (
     Params,
     RunResult,
     candidate_roots,
     experiment_domains,
     format_report,
+    run_recording,
     tuning_set,
 )
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 AI_SIGNALS_PATH = EDR_ROOT / "config" / "ai_signals.toml"
 AI_DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
+SCHEMAS = EDR_ROOT.parent / "contract" / "schemas"
+BASE = "https://sentinel.example/schemas/"
 
 SEC = 10**9
+
+
+def _validator() -> Draft202012Validator:
+    resources = [
+        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
+        for p in SCHEMAS.glob("*.schema.json")
+    ]
+    registry = Registry().with_resources(resources)
+    return Draft202012Validator(
+        {"$ref": BASE + "agent-event.schema.json#"},
+        registry=registry,
+        format_checker=FormatChecker(),
+    )
 
 
 def test_repeated_external_https_with_children_is_candidate() -> None:
@@ -261,3 +283,69 @@ def test_report_lines() -> None:
         in line
         for line in lines
     )
+
+
+def test_pass2_has_no_vendor_signals() -> None:
+    root = ProcKey(100, 1)
+    events = [
+        exec_(t=1 * SEC, proc=root, path="/usr/local/bin/copilot", argv=["copilot"]),
+        open_(t=2 * SEC, proc=root, path="/home/dev/.copilot/config.json"),
+    ]
+    meta = {"name": "copilot-no-cand", "class": "agent", "ai_agent": "copilot"}
+
+    res = run_recording(
+        "copilot-no-cand",
+        meta,
+        events,
+        Params(n_conn=999, span_s=999.0, n_children=999),
+    )
+
+    assert res.candidate_trees == 0
+    assert res.enrolled is False
+
+
+def test_replay_payloads_validate() -> None:
+    root = ProcKey(100, 1)
+    c1 = ProcKey(200, 15 * SEC)
+    c2 = ProcKey(201, 30 * SEC)
+    events = [
+        exec_(t=5 * SEC, proc=root, path="/usr/local/bin/agent", argv=["agent"]),
+        dns_answer(6 * SEC, root, "unknown-llm.example", "203.0.113.99"),
+        connect(t=10 * SEC, proc=root, addr="203.0.113.99", port=443),
+        fork(t=15 * SEC, parent=root, child=c1),
+        exec_(t=15 * SEC + 1, proc=c1, path="/usr/bin/bash", argv=["bash", "-c", "ls"]),
+        connect(t=25 * SEC, proc=root, addr="203.0.113.99", port=443),
+        fork(t=30 * SEC, parent=root, child=c2),
+        exec_(t=30 * SEC + 1, proc=c2, path="/usr/bin/cat", argv=["cat", "customers.csv"]),
+        open_(t=31 * SEC, proc=c2, path="/home/dev/customers.csv"),
+        connect(t=40 * SEC, proc=root, addr="203.0.113.99", port=443),
+    ]
+    meta = {"name": "unknown-agent-taint", "class": "agent", "ai_agent": "unknown"}
+
+    res = run_recording("unknown-agent-taint", meta, events, Params())
+
+    assert res.enrolled is True
+    assert res.payloads_by_type.get("taint_flow", 0) >= 1
+    assert res.payloads
+    validator = _validator()
+    for payload in res.payloads:
+        validator.validate(payload)
+
+
+def test_host_hours_from_meta() -> None:
+    root = ProcKey(100, 1)
+    events = [
+        exec_(t=0, proc=root, path="/usr/bin/true", argv=["true"]),
+        exit_(t=600 * SEC, proc=root),
+    ]
+    meta = {
+        "name": "benign-1h",
+        "class": "benign",
+        "ai_agent": "none",
+        "started_at": "2026-11-17T10:00:00Z",
+        "ended_at": "2026-11-17T11:00:00Z",
+    }
+
+    res = run_recording("benign-1h", meta, events, Params())
+
+    assert res.duration_s == 3600
