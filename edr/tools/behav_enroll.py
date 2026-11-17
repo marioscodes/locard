@@ -48,6 +48,7 @@ from sentinel_edr.netmap import NetMap
 from sentinel_edr.pipeline import Pipeline, default_detectors
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import ProcessTree
+from tools.evaluate import stratified_splits
 from tools.fit_lineage import wilson_interval, wilson_weight
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,10 @@ POLICY_VERSION = 1
 GRID_N_CONN: tuple[int, ...] = (2, 3, 4, 6)
 GRID_SPAN_S: tuple[float, ...] = (3.0, 5.0, 10.0, 20.0, 40.0)
 GRID_N_CHILDREN: tuple[int, ...] = (1, 2, 3)
+# E143 (Marios approved the rows): Rule 1 grid, 3 x 3 points. Values are the card's; unverified
+# until the grid has run on the real recordings.
+GRID_MIN_GAPS: tuple[int, ...] = (1, 2, 3)
+GRID_GAP_S: tuple[float, ...] = (0.5, 1.0, 2.0)
 
 
 @dataclass(frozen=True)
@@ -388,26 +393,24 @@ def tuning_set(metas: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]]
     return kept, excluded
 
 
-def in_tune_split(meta: Mapping[str, Any]) -> bool:
-    """True if this recording may be used by the grid (E132, E128, E46).
+def split_of(recs: Sequence["_Recording"]) -> dict[str, str]:
+    """Each recording's split from the evaluation's own ``stratified_splits`` (E135, E143).
 
-    Positives: agy runs, and Claude Haiku runs with an odd seed (E132). Everything else that
-    is an agent (Sonnet, agent-sim, Copilot, probes) is not tuned on. Negatives: all
-    benign and ai-no-agent runs (these metas carry no split field; the advisor decides if
-    they should be split, see the report's question). Probes are always out (E46).
+    E135/E143: tuning must never see report-split runs. The old rule took every benign and
+    ai-no-agent run as a tuning negative, so report-split families leaked into the
+    report-split false-alarm number. Now the grid uses exactly the evaluation's split, which
+    keeps agents (agy, Haiku odd seeds, E118/E132) and per-class benign families apart.
     """
-    if meta.get("split") == "probe":
-        return False
-    cls = meta.get("class")
-    if cls in BENIGN_CLASSES:
-        return True
-    if cls != "agent":
-        return False
-    if meta.get("ai_agent") == "agy":
-        return True
-    is_haiku = meta.get("ai_agent") == "claude" and "haiku" in str(meta.get("name", ""))
-    seed = meta.get("seed")
-    return is_haiku and isinstance(seed, int) and seed % 2 == 1
+    splits = stratified_splits([r.meta for r in recs])
+    return {r.name: sp for r, sp in zip(recs, splits)}
+
+
+def tune_recordings(recs: Sequence["_Recording"]) -> list["_Recording"]:
+    """Recordings whose evaluation split is ``tune``; Copilot is never among them (E128)."""
+    kept, _ = tuning_set([r.meta for r in recs])
+    kept_names = {m["name"] for m in kept}
+    splits = split_of(recs)
+    return [r for r in recs if r.name in kept_names and splits[r.name] == "tune"]
 
 
 # --- report ----------------------------------------------------------------------------------
@@ -515,29 +518,56 @@ def run_all(recs: Sequence[_Recording], params: Params | Rule1Params, cache: dic
     return [run_recording(r.name, r.meta, r.events, params, cache=cache) for r in recs]
 
 
-def run_grid(recs: Sequence[_Recording]) -> tuple[Params, list[tuple[Params, float, int, int, int, int]]]:
-    """Score every grid point on the tune split only; return the best and all points.
+def _score(
+    tune: Sequence[_Recording], params: Params | Rule1Params, cache: dict
+) -> tuple[float, int, int, int, int, float, float]:
+    """``(weight, tp, pos, fp, neg, candidates/host-hour, false alarms/host-hour)`` for one point.
 
-    Score = Wilson weight log2(TPR_lower / FPR_upper) (the same measure as T38, E122):
+    Weight = Wilson weight log2(TPR_lower / FPR_upper) (the same measure as T38, E122):
     TP = tune agent runs with agent_detected, FP = tune benign runs with an E121 alarm.
+    """
+    results = run_all(tune, params, cache)
+    pos = [r for r in results if r.cls == "agent"]
+    neg = [r for r in results if r.cls in BENIGN_CLASSES]
+    tp = sum(_detected(r) for r in pos)
+    fp = sum(_alarms(r) > 0 for r in neg)
+    hours = sum(r.duration_s for r in neg) / 3600.0
+    cands = sum(r.candidate_trees for r in neg) / hours if hours > 0 else 0.0
+    alarms = sum(_alarms(r) for r in neg) / hours if hours > 0 else 0.0
+    return wilson_weight(tp, len(pos), fp, len(neg)), tp, len(pos), fp, len(neg), cands, alarms
+
+
+def run_grid(recs: Sequence[_Recording]) -> tuple[Params, list[tuple[Params, float, int, int, int, int]]]:
+    """Score every b23 grid point on the tune split only; return the best and all points.
+
     Ties keep the first point in grid order (smallest thresholds). Copilot is never read (E128).
     """
-    metas = [r.meta for r in recs]
-    kept, _ = tuning_set(metas)
-    kept_names = {m["name"] for m in kept}
-    tune = [r for r in recs if r.name in kept_names and in_tune_split(r.meta)]
+    tune = tune_recordings(recs)
     cache: dict = {}
     points: list[tuple[Params, float, int, int, int, int]] = []
     for n_conn, span_s, n_children in itertools.product(GRID_N_CONN, GRID_SPAN_S, GRID_N_CHILDREN):
         p = Params(n_conn, span_s, n_children)
-        results = run_all(tune, p, cache)
-        pos = [r for r in results if r.cls == "agent"]
-        neg = [r for r in results if r.cls in BENIGN_CLASSES]
-        tp = sum(_detected(r) for r in pos)
-        fp = sum(_alarms(r) > 0 for r in neg)
-        w = wilson_weight(tp, len(pos), fp, len(neg))
-        points.append((p, w, tp, len(pos), fp, len(neg)))
+        w, tp, pos, fp, neg, _, _ = _score(tune, p, cache)
+        points.append((p, w, tp, pos, fp, neg))
     best = max(points, key=lambda x: x[1])  # max keeps the first of equal scores
+    return best[0], points
+
+
+def run_grid_rule1(
+    recs: Sequence[_Recording],
+) -> tuple[Rule1Params, list[tuple[Rule1Params, float, int, int, int, int, float, float]]]:
+    """Score the 3 x 3 Rule 1 grid on the tune split only (E143); return the best and all points.
+
+    Pick: highest Wilson weight; a tie goes to the stricter point, higher ``min_gaps`` and then
+    higher ``gap_s`` (like the lineage grid). Copilot is never read (E128).
+    """
+    tune = tune_recordings(recs)
+    cache: dict = {}
+    points = []
+    for min_gaps, gap_s in itertools.product(GRID_MIN_GAPS, GRID_GAP_S):
+        p = Rule1Params(min_gaps, gap_s)
+        points.append((p, *_score(tune, p, cache)))
+    best = max(points, key=lambda x: (x[1], x[0].min_gaps, x[0].gap_s))
     return best[0], points
 
 
@@ -555,8 +585,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
 
     recs = load_recordings(args.recordings)
-    if args.rule == "rule1" and args.grid:
-        ap.error("--grid is only for --rule b23 (Rule 1 keeps the brainstorm's thresholds)")
     params: Params | Rule1Params
     if args.rule == "rule1":
         params = Rule1Params(args.min_gaps, args.gap_s)
@@ -565,7 +593,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         params = Params(args.n_conn, args.span_s, args.n_children)
     _, excluded = tuning_set([r.meta for r in recs])
 
-    if args.grid:
+    report_recs: Sequence[_Recording] = recs
+    if args.grid and args.rule == "rule1":
+        params, points1 = run_grid_rule1(recs)
+        print("grid on the evaluation's tune split (E143, E135; never Copilot, E128):")
+        for p, w, tp, pos, fp, neg, cands, alarms in points1:
+            print(
+                f"  min_gaps={p.min_gaps} gap_s={p.gap_s:g}: weight={w:.2f} bits, "
+                f"catches {tp}/{pos}, candidate trees {cands:.1f} per host-hour, "
+                f"false alarms {alarms:.1f} per host-hour ({fp}/{neg} benign tune runs alarmed)"
+            )
+        print(f"chosen: min_gaps={params.min_gaps} gap_s={params.gap_s:g}")
+        # E143: the chosen point is reported once, on the report split. Copilot runs are
+        # added: they are never tuned on (E128), so reading them here is fair.
+        splits = split_of(recs)
+        report_recs = [
+            r for r in recs if splits[r.name] == "report" or r.meta.get("ai_agent") == "copilot"
+        ]
+        print("report split (chosen point, plus Copilot):")
+    elif args.grid:
         params, points = run_grid(recs)
         print("grid on tune split (E132 Haiku odd seeds + agy, benign/ai-no-agent; never Copilot):")
         for p, w, tp, pos, fp, neg in points:
@@ -580,7 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"rule: b23 (n_conn={params.n_conn}, span_s={params.span_s:g}, "
             f"n_children={params.n_children})"
         )
-    print(format_report(run_all(recs, params), excluded_from_tuning=excluded))
+    print(format_report(run_all(report_recs, params), excluded_from_tuning=excluded))
     return 0
 
 
