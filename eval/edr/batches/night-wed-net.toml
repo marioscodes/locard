@@ -1,0 +1,22 @@
+# night-wed-net.toml: internet-heavy benign scenarios (T56b), all net: open, user: dev.
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/night-wed-net.toml   (dev/vm/SCENARIOS.md)
+#
+# 4 scenarios x 6 seeds = 24 runs, about 3-6 min each (estimate, UNVERIFIED) => 1.5-2.5 h.
+# Politeness: each run stays under ~150 MB and ~300 requests to public servers.
+# Seeds: blocks of 6 at 10101, 10201, 10301, 10401 (disjoint from every other batch).
+
+[[run]]
+scenario = "benign/crawler/fetch-many-hosts.sh"
+seeds = [10101, 10102, 10103, 10104, 10105, 10106]
+
+[[run]]
+scenario = "benign/download-manager/fetch-and-unpack.sh"
+seeds = [10201, 10202, 10203, 10204, 10205, 10206]
+
+[[run]]
+scenario = "benign/pkg-heavy/npm-pip-trees.sh"
+seeds = [10301, 10302, 10303, 10304, 10305, 10306]
+
+[[run]]
+scenario = "benign/git-heavy/clone-fetch-loop.sh"
+seeds = [10401, 10402, 10403, 10404, 10405, 10406]
