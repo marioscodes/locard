@@ -845,3 +845,113 @@ def test_replay_ignores_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert seen["replay"] is None
     assert callable(seen["tracee"])
     assert callable(seen["proc"])
+
+
+
+
+# --- T54: retry the policy fetch while the mode is unknown (B26) -------------------------------
+
+
+class _FlakyPolicyClient(FakeClient):
+    """FakeClient whose first ``fail_first`` policy() calls raise ClientError, then return ``body``."""
+
+    def __init__(self, *, fail_first: int, body: dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._fail_first = fail_first
+        self._body = body
+
+    def policy(self) -> dict[str, Any]:
+        self.policy_calls += 1
+        if self.policy_calls <= self._fail_first:
+            raise ClientError("simulated policy failure (server still starting)")
+        return dict(self._body)
+
+
+def _run_with_policy(
+    tmp_path: Path, clock: FakeClock, client: FakeClient, policy: Any
+) -> list[str]:
+    """Run 100 idle seconds (3 heartbeats at 30 s); return the mode seen just before the end."""
+    seen: list[str] = []
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _timed_source(_idle_steps(100), clock)
+        seen.append(policy.mode)
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        source(),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+        thaw=lambda: None,
+        policy=policy,
+    )
+    assert rc == 0
+    return seen
+
+
+def test_policy_fetch_retried_on_heartbeat_while_unknown(tmp_path: Path) -> None:
+    from sentinel_edr.runner import PolicyState
+
+    clock = FakeClock(start=100.0)
+    client = _FlakyPolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 1],  # version never changes: only the retry can fetch
+        fail_first=1,
+        body={"policy_version": 1, "mode": "block", "fail_mode": "open"},
+    )
+    policy = PolicyState()
+
+    seen = _run_with_policy(tmp_path, clock, client, policy)
+
+    assert client.policy_calls == 2  # the failed first GET, then one retry that worked
+    assert seen == ["block"]  # __main__ reads policy.mode for freeze_enabled (E131)
+
+
+def test_no_refetch_after_policy_read(tmp_path: Path) -> None:
+    from sentinel_edr.runner import PolicyState
+
+    clock = FakeClock(start=100.0)
+    client = _FlakyPolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 1],
+        fail_first=0,
+        body={"policy_version": 1, "mode": "block", "fail_mode": "open"},
+    )
+    policy = PolicyState()
+
+    seen = _run_with_policy(tmp_path, clock, client, policy)
+
+    assert client.policy_calls == 1  # only the fetch after register
+    assert len(client.heartbeat_depths) == 3
+    assert seen == ["block"]
+
+
+def test_retry_logs_once_per_failure_streak(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from sentinel_edr.runner import PolicyState
+
+    clock = FakeClock(start=100.0)
+    client = _FlakyPolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 1],
+        fail_first=10**6,  # every policy GET fails
+        body={},
+    )
+    policy = PolicyState()
+
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr.runner"):
+        seen = _run_with_policy(tmp_path, clock, client, policy)
+
+    assert client.policy_calls == 4  # after register + one retry per heartbeat
+    assert seen == ["monitor"]
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1  # the streak starts at the failed fetch after register

@@ -70,6 +70,10 @@ class PolicyState:
     """The policy mode the runner last fetched; ``__main__`` reads it for ``freeze_enabled`` (E131)."""
 
     mode: str = DEFAULT_POLICY_MODE
+    # B26/T54: False until one policy GET has succeeded; while False the heartbeat retries it.
+    read: bool = False
+    # True while policy fetches keep failing, so a streak logs one warning, not one per heartbeat.
+    failing: bool = False
 
 
 def _register_with_backoff(
@@ -139,17 +143,25 @@ def _push_domains(
 
 def _fetch_policy(
     client: ServerClient,
-    current_mode: str,
+    policy: PolicyState,
     on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
-) -> str:
-    """Fetch the policy once after register and return its mode (E131); keep the old one on error."""
+) -> None:
+    """Fetch the policy, push its domains (E133) and store its mode in ``policy`` (E131).
+
+    B26/T54: a failure leaves ``policy.read`` False so the next heartbeat tries again. Only the
+    first failure of a streak is logged as a warning (a server down for minutes would otherwise
+    log every 30 s)."""
     try:
         body = client.policy()
         _push_domains(body, on_policy_domains)
-        return _mode_from(body, current_mode)
+        policy.mode = _mode_from(body, policy.mode)
     except (ClientError, OSError) as exc:
-        log.warning("policy fetch failed (%s); mode stays %r", exc, current_mode)
-        return current_mode
+        if not policy.failing:
+            log.warning("policy fetch failed (%s); mode stays %r; will retry", exc, policy.mode)
+        policy.failing = True
+        return
+    policy.read = True
+    policy.failing = False
 
 
 def _poll_heartbeat(
@@ -220,7 +232,7 @@ def run(
     if not settings.dry_run and (thaw is not None or on_policy_domains is not None):
         # E131: the mode decides whether the freeze may act, so learn it before any event.
         # E133: the same fetch gives the policy domains.
-        policy.mode = _fetch_policy(client, policy.mode, on_policy_domains)
+        _fetch_policy(client, policy, on_policy_domains)
     src_stats = getattr(source, "stats", None)
     if not isinstance(src_stats, SourceStats):
         src_stats = SourceStats()
@@ -264,6 +276,11 @@ def run(
             policy_version, policy.mode = _poll_heartbeat(
                 client, len(queue), policy_version, policy.mode, on_policy_domains
             )
+            if not policy.read and (thaw is not None or on_policy_domains is not None):
+                # B26/T54: a fresh `compose up` can start the sensor before the server, so the
+                # fetch after register fails and the mode stays "monitor"; the server's version
+                # does not change, so without this retry a later `block` would never apply.
+                _fetch_policy(client, policy, on_policy_domains)
             if thaw is not None and old_mode == "block" and policy.mode != "block":
                 # E106 (e): the dashboard switched block off, so resume what we stopped.
                 _thaw_quietly(thaw, f"policy mode {old_mode} -> {policy.mode}")
