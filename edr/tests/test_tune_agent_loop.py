@@ -166,10 +166,10 @@ def test_write_config_changes_only_h(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert "fitted on tune split (E146)" in parsed["h"]["source"]
     assert "tp=3/3" in parsed["h"]["source"]
     assert "fp=0/6" in parsed["h"]["source"]
-    changed = [(b, a) for b, a in zip(before, after, strict=False) if b != a]
+    changed = [i for i, (b, a) in enumerate(zip(before, after, strict=False)) if b != a]
     h_start = before.index("[h]")
     assert len(before) == len(after)
-    assert all(h_start <= before.index(b) for b, _ in changed)
+    assert changed and all(i >= h_start for i in changed)
     assert before[:h_start] == after[:h_start]
 
 
