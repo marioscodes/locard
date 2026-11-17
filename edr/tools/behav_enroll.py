@@ -36,7 +36,7 @@ import re
 import tempfile
 import tomllib
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -120,6 +120,41 @@ def _is_loopback(addr: str) -> bool:
     return ip.is_loopback
 
 
+def _scan(
+    events: Iterable[AnyEvent], keep_addr: Callable[[str], bool]
+) -> tuple[
+    ProcessTree,
+    dict[tuple[ProcKey, str], list[int]],
+    list[tuple[int, ProcKey, list[ProcKey]]],
+]:
+    """One pass over the events, shared by both rules.
+
+    Returns the tree, the port-443 connects ``{(process, host): [times]}`` whose address
+    passes ``keep_addr``, and every Exec as ``(time, process, its ancestors)``. A host is the
+    DNS name the process saw for the address (via the netmap), or the IP when it saw none.
+    """
+    tree = ProcessTree()
+    netmap = NetMap()
+    connects: dict[tuple[ProcKey, str], list[int]] = {}
+    execs: list[tuple[int, ProcKey, list[ProcKey]]] = []
+    for ev in events:
+        node = tree.apply(ev)
+        if node is None:
+            continue
+        if isinstance(ev, Dns):
+            netmap.apply(ev, node.key)
+        elif isinstance(ev, Connect):
+            if ev.port != HTTPS_PORT or not ev.addr or not keep_addr(ev.addr):
+                continue
+            names = netmap.names_for(ev.addr, ev.ts_ns, node.key)
+            # One connect counts toward every name of its address (a shared CDN IP) or the IP.
+            for host in sorted(names) or [ev.addr]:
+                connects.setdefault((node.key, host), []).append(ev.ts_ns)
+        elif isinstance(ev, Exec):
+            execs.append((ev.ts_ns, node.key, [a.key for a in tree.ancestors(node.key)]))
+    return tree, connects, execs
+
+
 def candidate_roots(
     events: Iterable[AnyEvent], params: Params = Params()
 ) -> dict[ProcKey, set[str]]:
@@ -129,28 +164,7 @@ def candidate_roots(
     a root). A host is the DNS name that process saw for the address (via the netmap); when it
     saw none, the IP itself. Child execs are Exec events of any descendant of that process.
     """
-    tree = ProcessTree()
-    netmap = NetMap()
-    # (process, host label) -> times of its port-443 connects to that address
-    connects: dict[tuple[ProcKey, str], list[int]] = {}
-    # (exec time, the exec'ing process, its ancestors) for every Exec
-    execs: list[tuple[int, ProcKey, list[ProcKey]]] = []
-
-    for ev in events:
-        node = tree.apply(ev)
-        if node is None:
-            continue
-        if isinstance(ev, Dns):
-            netmap.apply(ev, node.key)
-        elif isinstance(ev, Connect):
-            if ev.port != HTTPS_PORT or not ev.addr or _is_loopback(ev.addr):
-                continue
-            names = netmap.names_for(ev.addr, ev.ts_ns, node.key)
-            # One connect counts toward every name of its address (a shared CDN IP) or the IP.
-            for host in sorted(names) or [ev.addr]:
-                connects.setdefault((node.key, host), []).append(ev.ts_ns)
-        elif isinstance(ev, Exec):
-            execs.append((ev.ts_ns, node.key, [a.key for a in tree.ancestors(node.key)]))
+    _, connects, execs = _scan(events, lambda addr: not _is_loopback(addr))
 
     result: dict[ProcKey, set[str]] = {}
     for (proc, host), times in connects.items():
@@ -164,6 +178,79 @@ def candidate_roots(
         children = sum(1 for t, key, anc in execs if first <= t <= last and proc in anc)
         if children >= params.n_children:
             result.setdefault(proc, set()).add(host)
+    return result
+
+
+# Rule 1 (E139, from the b23-brain brainstorm): thresholds set on the tune split by the
+# brainstorm, never on Copilot (E128); unverified until the advisor runs them on the E135 split.
+# b23-brain, set on the tune split, unverified.
+@dataclass(frozen=True)
+class Rule1Params:
+    """Rule 1 thresholds: ``min_gaps`` pauses of >= ``gap_s`` seconds between child execs."""
+
+    min_gaps: int = 2
+    gap_s: float = 1.0
+
+
+# Addresses Rule 1 does not call "external": RFC 1918 private ranges, IPv6 unique-local
+# (RFC 4193), link-local (169.254/16, fe80::/10) and loopback. Written out because Python's
+# ``is_private`` also covers documentation ranges (203.0.113.0/24), which the tests use as
+# "external". Source: the RFCs (sure); the choice of list is the card's wording.
+_NOT_EXTERNAL = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
+def _is_external(addr: str) -> bool:
+    """True for a public-looking address: not loopback, private or link-local."""
+    if _is_loopback(addr):
+        return False
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not any(ip in net for net in _NOT_EXTERNAL if ip.version == net.version)
+
+
+def rule1_candidate_roots(
+    events: Iterable[AnyEvent], params: Rule1Params = Rule1Params()
+) -> dict[ProcKey, set[str]]:
+    """Rule 1: a process that connects externally on 443 and whose subtree thinks, then acts.
+
+    Candidate roots are processes that make >= 1 external port-443 connect and have no
+    ancestor that does too (merged upward: the top one is the root). A root qualifies when the
+    exec times of all its descendants show >= ``min_gaps`` consecutive gaps >= ``gap_s``
+    seconds (think -> act; a build spawns continuously and has none). Its hosts are its own
+    external 443 hosts plus those of the connecting processes merged into it.
+    """
+    tree, connects, execs = _scan(events, _is_external)
+    hosts_of: dict[ProcKey, set[str]] = {}
+    for proc, host in connects:
+        hosts_of.setdefault(proc, set()).add(host)
+
+    roots: dict[ProcKey, set[str]] = {}
+    for proc, hosts in hosts_of.items():
+        ancestors = [a.key for a in tree.ancestors(proc)]
+        top = next((a for a in reversed(ancestors) if a in hosts_of), proc)  # highest connector
+        roots.setdefault(top, set()).update(hosts)
+
+    gap_ns = params.gap_s * NS
+    result: dict[ProcKey, set[str]] = {}
+    for root, hosts in roots.items():
+        times = sorted(t for t, _key, anc in execs if root in anc)
+        gaps = sum(1 for a, b in zip(times, times[1:]) if (b - a) >= gap_ns)
+        if gaps >= params.min_gaps:
+            result[root] = hosts
     return result
 
 
@@ -246,12 +333,15 @@ def run_recording(
     name: str,
     meta: Mapping[str, Any],
     events: Sequence[AnyEvent],
-    params: Params,
+    params: Params | Rule1Params,
     *,
     cache: dict[tuple[str, frozenset[str]], tuple[bool, dict[str, int], tuple[dict[str, Any], ...]]] | None = None,
 ) -> RunResult:
     """Pass 1 then pass 2 for one recording. ``cache`` skips repeated pass 2 for equal hosts."""
-    candidates = candidate_roots(events, params)
+    if isinstance(params, Rule1Params):
+        candidates = rule1_candidate_roots(events, params)
+    else:
+        candidates = candidate_roots(events, params)
     hosts = frozenset(h for hs in candidates.values() for h in hs)
     duration_s = _duration_s(meta, events)
 
@@ -421,7 +511,7 @@ def load_recordings(recordings_dir: Path) -> list[_Recording]:
     return out
 
 
-def run_all(recs: Sequence[_Recording], params: Params, cache: dict | None = None) -> list[RunResult]:
+def run_all(recs: Sequence[_Recording], params: Params | Rule1Params, cache: dict | None = None) -> list[RunResult]:
     return [run_recording(r.name, r.meta, r.events, params, cache=cache) for r in recs]
 
 
@@ -457,12 +547,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--n-conn", type=int, default=Params.n_conn)
     ap.add_argument("--span-s", type=float, default=Params.span_s)
     ap.add_argument("--n-children", type=int, default=Params.n_children)
+    ap.add_argument("--rule", choices=("b23", "rule1"), default="b23")
+    ap.add_argument("--min-gaps", type=int, default=Rule1Params.min_gaps)
+    ap.add_argument("--gap-s", type=float, default=Rule1Params.gap_s)
     ap.add_argument("--grid", action="store_true", help="tune thresholds on the tune split only")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING)
 
     recs = load_recordings(args.recordings)
-    params = Params(args.n_conn, args.span_s, args.n_children)
+    if args.rule == "rule1" and args.grid:
+        ap.error("--grid is only for --rule b23 (Rule 1 keeps the brainstorm's thresholds)")
+    params: Params | Rule1Params
+    if args.rule == "rule1":
+        params = Rule1Params(args.min_gaps, args.gap_s)
+        print(f"rule: rule1 (min_gaps={params.min_gaps}, gap_s={params.gap_s})")
+    else:
+        params = Params(args.n_conn, args.span_s, args.n_children)
     _, excluded = tuning_set([r.meta for r in recs])
 
     if args.grid:
@@ -475,7 +575,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         print(f"chosen: {params}")
 
-    print(f"params: {params}")
+    if isinstance(params, Params):
+        print(
+            f"rule: b23 (n_conn={params.n_conn}, span_s={params.span_s:g}, "
+            f"n_children={params.n_children})"
+        )
     print(format_report(run_all(recs, params), excluded_from_tuning=excluded))
     return 0
 
