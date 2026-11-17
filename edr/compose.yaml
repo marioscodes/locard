@@ -66,6 +66,7 @@ services:
     environment:
       SENTINEL_EDR_CONFIG: /app/demo/config
       SENTINEL_OS_USER: sentinel
+      SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
       SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
     volumes:
@@ -99,7 +100,7 @@ services:
     cap_add: [SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG]
     volumes:
       - /etc/os-release:/etc/os-release-host:ro
-      - ./tracee:/policies:ro
+      - ./tracee:/policies:ro,z  # T51: z relabels the bind mount for SELinux hosts (e.g. Fedora)
       - tracee-out:/out
     command:
       - --capabilities

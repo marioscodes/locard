@@ -30,6 +30,8 @@ docker compose -f edr/compose.yaml --profile ebpf up --build
 
 Tracee writes NDJSON events to a regular file (`/out/tracee.ndjson`) on the shared `tracee-out` volume, which `edr` mounts read-only.
 
+After using the `ebpf` profile, run `docker compose -f edr/compose.yaml --profile ebpf down -v`. The `-v` removes the `tracee-out` volume. If a stale `tracee.ndjson` stays there, `--source auto` sees the file and picks Tracee even when Tracee is not running, so `edr` reads old events (E88: `auto` chooses Tracee when `--input-path` exists).
+
 > **Host `/proc` note:** Mounting host `/proc` read-only into `edr` is **not** enabled in Compose because Docker environments cannot guarantee `pid: host` or relaxed `/proc` permissions; host-wide visibility requires `--profile ebpf`.
 
 ### Freeze in the ebpf stack (`EDR_PID_MODE=host`, T39c)
@@ -55,12 +57,20 @@ The default stack (no `EDR_PID_MODE`) is not affected.
 
 Tracee runs **without** `privileged: true` using `--capabilities bypass=true` and the four capabilities verified in `docs/S1-FINDINGS.md` (Experiment B). **Measured only on Ubuntu 24.04 / kernel 6.8**; other kernels or distributions may also require `BPF`, `PERFMON`, or `IPC_LOCK` (unverified).
 
+Measured in S1 (`docs/S1-FINDINGS.md`, Experiment B): without `SYS_ADMIN`, Tracee 0.24.1 on kernel 6.8 dies with `createNewInnerMap ... operation not permitted`. The other capabilities are listed with the reasons recorded in the same file.
+
 | Capability | Why it is needed | Risk |
 |---|---|---|
 | `SYS_ADMIN` | Required for eBPF BTF lookup and inner-map creation (`policy.createNewInnerMap`) when Tracee runs with `--capabilities bypass=true` instead of full privileges. | **In practice close to `privileged`**: grants broad kernel and namespace administration, significantly increasing container-escape surface if Tracee is compromised. |
 | `SYS_RESOURCE` | Required by `initBPFProbes` to raise `RLIMIT_MEMLOCK` so eBPF maps and ring buffers can be locked in kernel memory. | Allows the container to raise resource limits and pin memory beyond default ulimits, creating a local memory-exhaustion (DoS) risk. |
 | `NET_ADMIN` | Required to attach `cgroup_skb` ingress/egress eBPF programs so `net_packet_dns` captures DNS answers for IP-to-domain attribution. | Grants control over network interfaces, routing, and cgroup socket filters within the container's network namespace. |
 | `SYSLOG` | Required so `/proc/kallsyms` exposes non-zero kernel symbol addresses to Tracee when attaching `security_file_open`, `security_socket_connect`, and `net_packet_dns`. | Exposes kernel symbol addresses (`kptr_restrict` bypass), weakening KASLR against local kernel exploitation if the container is compromised. |
+
+## Two details of the default stack
+
+- **Port 443 without root:** `edr-mock-ai` sets `net.ipv4.ip_unprivileged_port_start=0`. This sysctl applies only inside that container's network namespace, so the host kernel is unchanged; it lets the non-root UID `1000` bind port 443 (E99).
+- **PID 1 in `agent-sim` is `bash`:** the image runs `/opt/agent-sim/loop.sh` (`#!/usr/bin/env bash`), so `/proc/1/comm` is `bash`. That is why `edr` passes `--proc-pid1-comm bash`, which `--source auto` uses to decide that it is looking at `agent-sim`'s PID namespace and not a whole host.
+- **Enrollment code and SELinux:** `edr` gets `SENTINEL_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). `tracee`'s policy mount has the `:z` label so it works on SELinux hosts such as Fedora.
 
 ## Event Sources (`--source`)
 

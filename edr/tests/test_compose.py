@@ -440,3 +440,21 @@ def test_agent_sim_image_can_plant() -> None:
         "edr/config/canaries.toml" in sources and dest == "/opt/plant/edr/config/canaries.toml"
         for sources, dest in copies
     )
+
+
+def test_edr_passes_enroll_code() -> None:
+    """T51 / T43 follow-up: the enrollment code reaches the edr container from the host's ENROLL_CODE."""
+    edr = _load_compose()["services"]["edr"]
+    env = _env_dict(edr)
+    assert "SENTINEL_ENROLL_CODE" in env, "edr must set SENTINEL_ENROLL_CODE"
+    assert env["SENTINEL_ENROLL_CODE"] == "${ENROLL_CODE:-}"
+
+
+def test_tracee_policy_mount_selinux_label() -> None:
+    """T51: on SELinux hosts the policy bind mount needs ``z`` (``:z`` or ``:ro,z``)."""
+    tracee = _load_compose()["services"]["tracee"]
+    policy_mounts = [
+        str(v) for v in tracee.get("volumes", []) if isinstance(v, str) and ":/policies" in v
+    ]
+    assert len(policy_mounts) == 1, f"expected one /policies bind mount: {policy_mounts!r}"
+    assert re.search(r":(?:z|ro,z)$", policy_mounts[0]) is not None, policy_mounts[0]
