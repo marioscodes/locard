@@ -696,3 +696,71 @@ def test_rule1_grid_never_reads_copilot(
     assert "2/2" not in rows[(2, 1.0)]
     exclusion = [ln for ln in out.splitlines() if "copilot-1" in ln]
     assert any("exclud" in ln.lower() and "tun" in ln.lower() for ln in exclusion)
+
+
+# --- T49 grid review fixes (Gemini review, section 2 items 1, 3, 4) ------------------------
+
+
+def _tune_set() -> list[tuple[dict, list[AnyEvent]]]:
+    """5 agy + 5 'git' runs (tune), one 'make' (fit), one 'pytest' (report); see _BENIGN."""
+    return [
+        *[
+            ({**_AGY, "name": f"agy-{i}"}, _agent_events(bursts=3, gap_ns=int(1.5 * SEC)))
+            for i in range(1, 6)
+        ],
+        *[({**_BENIGN, "name": f"git-{i}"}, _quiet_events()) for i in range(1, 6)],
+        (_BENIGN_FIT, _quiet_events()),
+        (_BENIGN_REPORT, _quiet_events()),
+    ]
+
+
+def test_rule1_grid_keeps_tune_run_whose_meta_name_differs_from_file_stem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_recordings(tmp_path, monkeypatch, _tune_set())
+    meta_path = tmp_path / "agy-3.meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["name"] = "renamed-by-hand"  # file stem stays agy-3
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    rows = _grid_rows(_run_grid(capsys, tmp_path))
+
+    # All five agy tune runs count; the renamed one must not be silently dropped (4/4).
+    assert "5/5" in rows[(2, 1.0)]
+
+
+def test_rule1_grid_excludes_family_copilot_without_ai_agent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # stratified_splits treats family "copilot" as Copilot even with no ai_agent header.
+    copilot = {"name": "copilot-2", "class": "agent", "family": "copilot"}
+    _write_recordings(
+        tmp_path,
+        monkeypatch,
+        [*_tune_set(), (copilot, _agent_events(bursts=3, gap_ns=int(1.5 * SEC)))],
+    )
+
+    out = _run_grid(capsys, tmp_path)
+
+    exclusion = [ln for ln in out.splitlines() if "copilot-2" in ln]
+    assert any("exclud" in ln.lower() and "tun" in ln.lower() for ln in exclusion)
+    assert "no Copilot runs" not in out  # it is reported on the Copilot line (1 run)
+    assert "enrolled" in next(ln for ln in out.splitlines() if ln.startswith("Copilot CLI"))
+
+
+def test_rule1_grid_report_has_only_report_split_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_recordings(
+        tmp_path,
+        monkeypatch,
+        [*_tune_set(), (_SONNET, _agent_events(bursts=5, gap_ns=int(0.7 * SEC)))],
+    )
+
+    out = _run_grid(capsys, tmp_path)
+
+    report = out.split("report split (chosen point, plus Copilot):", 1)[1]
+    # Benign report split = pytest-1 only (not the 5 tune 'git' runs, not the fit 'make' run).
+    assert "benign: 1 runs" in report
+    # No agent has split "report" (agy is tune, Sonnet is test): any agent line is a leak.
+    assert "other agent runs" not in report
