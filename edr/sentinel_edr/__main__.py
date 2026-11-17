@@ -31,7 +31,7 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
@@ -328,6 +328,12 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         def _freeze_enabled() -> bool:
             return response_cfg.freeze and policy.mode == "block"
 
+        live_pipeline: list[Pipeline] = []
+
+        def _push_policy_domains(domains: Mapping[str, Sequence[str]]) -> None:
+            if live_pipeline:
+                live_pipeline[0].set_policy_domains(domains)
+
         def _build_pipeline(aid: str) -> Pipeline:
             def _freeze_agent(key: ProcKey) -> bool:
                 # E131 responder. Only the pipeline built just below calls it, so `pipeline`
@@ -355,6 +361,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
             pipeline_holder[:] = [pipeline]
+            live_pipeline[:] = [pipeline]
             return pipeline
 
         stop_requested = False
@@ -376,6 +383,8 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 stop=lambda: stop_requested,
                 thaw=freezer.thaw_all if freezer is not None else None,
                 policy=policy,
+                # E133, E39: only live sources take policy domains; replay stays deterministic.
+                on_policy_domains=_push_policy_domains if chosen_source in ("tracee", "proc") else None,
             )
         finally:
             signal.signal(signal.SIGTERM, prev_term)

@@ -22,6 +22,10 @@ Why it is built this way:
   again on every clean exit so nothing this sensor stopped stays stopped. Without ``thaw``
   the freeze is off, so the runner makes no extra request: the log-only sensor behaves
   exactly as before.
+- **Policy domains (E133).** ``on_policy_domains`` (given by ``__main__`` for live sources
+  only, never replay, E39) is called with each fetched policy's ``ai_tool_domains``: once
+  after register and again on every version bump, so a dashboard change applies without a
+  restart. It needs the policy fetch, so it also turns on the fetch after register.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -121,10 +125,28 @@ def _mode_from(policy_body: dict[str, Any], current_mode: str) -> str:
     return current_mode
 
 
-def _fetch_policy(client: ServerClient, current_mode: str) -> str:
+def _push_domains(
+    policy_body: dict[str, Any],
+    on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None,
+) -> None:
+    """Hand the policy's ``ai_tool_domains`` to the hook (E133); ignore a malformed value."""
+    if on_policy_domains is None:
+        return
+    domains = policy_body.get("ai_tool_domains")
+    if isinstance(domains, dict):
+        on_policy_domains(domains)
+
+
+def _fetch_policy(
+    client: ServerClient,
+    current_mode: str,
+    on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
+) -> str:
     """Fetch the policy once after register and return its mode (E131); keep the old one on error."""
     try:
-        return _mode_from(client.policy(), current_mode)
+        body = client.policy()
+        _push_domains(body, on_policy_domains)
+        return _mode_from(body, current_mode)
     except (ClientError, OSError) as exc:
         log.warning("policy fetch failed (%s); mode stays %r", exc, current_mode)
         return current_mode
@@ -135,12 +157,14 @@ def _poll_heartbeat(
     queue_depth: int,
     current_version: int,
     current_mode: str,
+    on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
 ) -> tuple[int, str]:
     """Send one heartbeat; if policy_version changed, fetch policy once (E85) and read its mode."""
     try:
         reported_version = client.heartbeat(queue_depth)
         if reported_version != current_version:
             policy_body = client.policy()
+            _push_domains(policy_body, on_policy_domains)
             mode = _mode_from(policy_body, current_mode)
             fetched = policy_body.get("policy_version", reported_version)
             if isinstance(fetched, int) and not isinstance(fetched, bool) and fetched >= 1:
@@ -171,12 +195,14 @@ def run(
     stop: Callable[[], bool],
     thaw: Callable[[], object] | None = None,
     policy: PolicyState | None = None,
+    on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
 ) -> int:
     """Run the sensor event loop until ``stop()`` is True or ``source`` ends.
 
     ``thaw`` resumes what the freeze stopped; ``policy`` is where the current mode is kept
     (a fresh one is made if not given). Both are optional: without them this is the
-    log-only loop.
+    log-only loop. ``on_policy_domains`` receives each fetched policy's ``ai_tool_domains``
+    (E133); ``None`` for replay.
     """
     if policy is None:
         policy = PolicyState()
@@ -189,11 +215,12 @@ def run(
             return 0
         agent_id = reg.agent_id
         policy_version = reg.policy_version
-        if thaw is not None:
-            # E131: the mode decides whether the freeze may act, so learn it before any event.
-            policy.mode = _fetch_policy(client, policy.mode)
 
     pipeline = pipeline_factory(agent_id)
+    if not settings.dry_run and (thaw is not None or on_policy_domains is not None):
+        # E131: the mode decides whether the freeze may act, so learn it before any event.
+        # E133: the same fetch gives the policy domains.
+        policy.mode = _fetch_policy(client, policy.mode, on_policy_domains)
     src_stats = getattr(source, "stats", None)
     if not isinstance(src_stats, SourceStats):
         src_stats = SourceStats()
@@ -235,7 +262,7 @@ def run(
             last_heartbeat = now
             old_mode = policy.mode
             policy_version, policy.mode = _poll_heartbeat(
-                client, len(queue), policy_version, policy.mode
+                client, len(queue), policy_version, policy.mode, on_policy_domains
             )
             if thaw is not None and old_mode == "block" and policy.mode != "block":
                 # E106 (e): the dashboard switched block off, so resume what we stopped.

@@ -748,3 +748,100 @@ def test_runner_thaws_on_clean_shutdown(tmp_path: Path) -> None:
 
     assert rc == 0
     assert thaw_calls == [1]
+
+
+# --- T50: runner passes the policy's ai_tool_domains to the pipeline (E133) ----------------------
+# Uses Pipeline.set_policy_domains(domains) proposed in the T50 test-writer report.
+
+T50_V2 = {"policy_version": 2, "mode": "monitor", "fail_mode": "open", "ai_tool_domains": {"X": ["x.example"]}}
+T50_V1 = {"policy_version": 1, "mode": "monitor", "fail_mode": "open", "ai_tool_domains": {}}
+
+
+def _t50_events(clock: FakeClock, *, wait_s: float) -> Iterator[AnyEvent | None]:
+    """Enrolled agent; idle ``wait_s`` seconds (heartbeats fire); then read customers.csv -> x.example."""
+    from tests.factories import connect, dns_answer
+
+    root = ProcKey(100, 1)
+    yield exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"])
+    yield dns_answer(11, root, "api.openai.com", "1.2.3.4")
+    yield connect(t=12, proc=root, addr="1.2.3.4", port=443)
+    yield from _timed_source([(1.0, None)] * int(wait_s), clock)
+    yield dns_answer(13, root, "x.example", "5.6.7.8")
+    yield open_(t=14, proc=root, path="/home/dev/work/customers.csv")
+    yield connect(t=15, proc=root, addr="5.6.7.8", port=443)
+
+
+def _t50_run(tmp_path: Path, *, heartbeat_versions: list[int], push_domains: bool) -> list[dict[str, Any]]:
+    clock = FakeClock(start=100.0)
+    client = _PolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=heartbeat_versions,
+        bodies=[T50_V1, T50_V2],
+    )
+    pipelines: list[Pipeline] = []
+
+    def factory(aid: str) -> Pipeline:
+        pipelines.append(Pipeline(agent_id=aid, policy_version=lambda: 1))
+        return pipelines[0]
+
+    # push_domains=False is what __main__ passes for replay: on_policy_domains=None.
+    hook = (lambda domains: pipelines[0].set_policy_domains(domains)) if push_domains else None
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        _t50_events(clock, wait_s=40),
+        factory,
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+        on_policy_domains=hook,
+    )
+    assert rc == 0
+    # The openai connection that enrolled the agent also gets a taint_flow; only x.example matters.
+    return [
+        e for e in client.sent_events if e["event_type"] == "taint_flow" and e["domain"] == "x.example"
+    ]
+
+
+def test_policy_refresh_applies_without_restart(tmp_path: Path) -> None:
+    before = _t50_run(tmp_path / "a", heartbeat_versions=[1, 1], push_domains=True)
+    after = _t50_run(tmp_path / "b", heartbeat_versions=[2, 2], push_domains=True)
+
+    assert before == []  # policy v1 has no x.example
+    assert len(after) == 1  # heartbeat reported v2 -> policy fetched -> x.example is a destination
+    assert after[0]["domain"] == "x.example"
+
+
+def test_replay_ignores_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sentinel_edr.__main__ as main_mod
+
+    # (1) Runner level: with on_policy_domains=None a policy bump never pushes domains (E39).
+    assert _t50_run(tmp_path / "r", heartbeat_versions=[2, 2], push_domains=False) == []
+
+    # (2) __main__ level: only tracee/proc get a hook; replay gets None.
+    seen: dict[str, Any] = {}
+    current: list[str] = []
+
+    def stub_run(*_args: Any, **kwargs: Any) -> int:
+        seen[current[0]] = kwargs.get("on_policy_domains", "missing")
+        return 0
+
+    monkeypatch.setattr(main_mod.runner, "run", stub_run)
+    monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]))
+    monkeypatch.setattr(main_mod, "build_canary_watch", lambda *a, **k: None)
+    tracee_input = tmp_path / "tracee.ndjson"
+    tracee_input.write_text("", encoding="utf-8")
+    state_dir = str(tmp_path / "state")
+    runs = {
+        "proc": ["run", "--source", "proc", "--dry-run", "--state-dir", state_dir],
+        "tracee": ["run", "--source", "tracee", "--input", str(tracee_input), "--dry-run", "--state-dir", state_dir],
+        "replay": ["run", "--source", "replay", "--input", str(SAMPLE), "--dry-run", "--state-dir", state_dir],
+    }
+    for name, argv in runs.items():
+        current[:] = [name]
+        assert main_mod.main(argv) == 0
+
+    assert seen["replay"] is None
+    assert callable(seen["tracee"])
+    assert callable(seen["proc"])

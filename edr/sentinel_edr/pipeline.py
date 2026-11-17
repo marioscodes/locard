@@ -29,12 +29,17 @@ Why it is built this way:
   the *agent tree* and say "(container-level)"; the wire format (``events.py``, the contract)
   is unchanged. Tracee and replay keep ``"process"`` and today's text, because there the
   reader is known.
+- **Policy domains are destinations only (E133).** ``set_policy_domains`` adds the dashboard's
+  ``ai_tool_domains`` as taint destinations and NetMap-protected names. They never reach
+  ``Enrollment`` (it only sees the local ``ai_domains.toml``), because chat sites that every
+  browser visits must never enroll a process. Where the local list names a domain too, the
+  local entry wins (so ``enroll = true`` keeps enrolling).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -189,7 +194,9 @@ class Pipeline:
 
         self.tree = ProcessTree()
         # E66: protect every AI destination (including enroll=false shared Google domains).
-        self._netmap = NetMap(protect=lambda name: ai_rules.ai_destination_for(name) is not None)
+        # E133: policy domains (set later by the runner) are checked after the local list.
+        self._policy_domains: dict[str, str] = {}  # domain -> tool name from the policy
+        self._netmap = NetMap(protect=lambda name: self._destination_for(name) is not None)
         self._enroll = Enrollment(
             self.tree,
             self._netmap,
@@ -201,7 +208,7 @@ class Pipeline:
             sensitive_rules,
             self.tree,
             self._netmap,
-            ai_destination_for=ai_rules.ai_destination_for,
+            ai_destination_for=self._destination_for,
             root_of=self._enroll.root_of,
         )
         self._ledger = Ledger(fusion_cfg)
@@ -215,6 +222,37 @@ class Pipeline:
         self._local_model_sent: set[ProcKey] = set()
         self._last_prune_ns: int | None = None
         self.stats = PipelineStats()
+
+    def set_policy_domains(self, domains: Mapping[str, Sequence[str]]) -> None:
+        """Replace the policy's AI-tool domains, used as taint destinations only (E133).
+
+        ``domains`` is the policy's ``ai_tool_domains`` (``{"ChatGPT": ["chatgpt.com"]}``).
+        Each call replaces the previous set, so a domain removed in the dashboard goes away.
+        Enrollment is untouched: these names never enroll a process.
+        """
+        found: dict[str, str] = {}
+        for tool, hosts in sorted(domains.items()):  # sorted: same answer on every run
+            # A bad entry is skipped with one warning; valid entries still work. The 64-char cap
+            # is maxLength of ai_tool_name in contract/schemas/common.schema.json (checked).
+            if not tool or len(tool) > 64 or not isinstance(hosts, (list, tuple)):
+                log.warning("pipeline: skipping malformed policy domain entry %r", str(tool)[:64])
+                continue
+            for host in hosts:
+                name = host.strip().rstrip(".").lower()
+                if name:
+                    found.setdefault(name, tool)
+        self._policy_domains = found
+
+    def _destination_for(self, name: str) -> str | None:
+        """Local ``ai_domains.toml`` first (it wins, E133), then the policy domains."""
+        local = self._ai_rules.ai_destination_for(name)
+        if local is not None:
+            return local
+        name = name.rstrip(".").lower()
+        for domain in sorted(self._policy_domains):  # sorted: same answer on every run
+            if name == domain or name.endswith("." + domain):
+                return domain
+        return None
 
     @property
     def netmap(self) -> NetMap:
@@ -436,7 +474,8 @@ class Pipeline:
             detail=detail,
             event_type="taint_flow",
             domain=flow.domain,
-            ai_tool=self._ai_rules.vendor_for(flow.domain),
+            # E133: a policy domain has no local vendor; its tool name comes from the policy.
+            ai_tool=self._ai_rules.vendor_for(flow.domain) or self._policy_domains.get(flow.domain),
         )
 
     def _respond(self, finding: Finding, trigger: ProcKey | None) -> str:
@@ -462,12 +501,14 @@ class Pipeline:
         payloads: list[dict] = []
 
         if finding.event_type is not None:
-            # The freeze happens before the payload is built, so the payload can say whether
-            # it worked. The agent_detected payload below never freezes (E106 (b)).
-            action_taken = self._respond(finding, trigger)
+            # Never freeze or count what cannot be reported: build the payload FIRST. If it cannot
+            # be built (for example a policy domain whose tool key is empty), the responder is
+            # not called and the ledger never sees the finding; _build_payload logs one warning.
+            # The payload is built as "logged"; a successful freeze then sets "blocked" on it, so
+            # action_taken matches what was done. agent_detected below never freezes (E106 (b)).
             payload = self._build_payload(
                 finding,
-                action_taken=action_taken,
+                action_taken="logged",
                 chain=chain,
                 evidence=[
                     report.Evidence(
@@ -477,8 +518,10 @@ class Pipeline:
                     )
                 ],
             )
-            if payload is not None:
-                payloads.append(payload)
+            if payload is None:
+                return payloads
+            payload["action_taken"] = self._respond(finding, trigger)
+            payloads.append(payload)
 
         agent_finding = self._ledger.add(finding)
         if agent_finding is not None and agent_finding.root is not None:
