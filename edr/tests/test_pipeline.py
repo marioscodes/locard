@@ -974,3 +974,148 @@ def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
     payloads = pipeline.feed(open_(t=21, proc=proc, path=str(planted)))
     assert len(payloads) == 1
     assert payloads[0]["event_type"] == "canary_touch"
+
+
+# --- T39b: freeze wiring (E106, E131) ---------------------------------------------------------
+
+
+class _FakeResponder:
+    """Records the key it is called with and returns a fixed ``blocked`` answer."""
+
+    def __init__(self, blocked: bool = True) -> None:
+        self.blocked = blocked
+        self.calls: list[ProcKey] = []
+
+    def __call__(self, key: ProcKey) -> bool:
+        self.calls.append(key)
+        return self.blocked
+
+
+def _canary_in_enrolled_tree(pipeline: Any) -> list[dict]:
+    """Enrol a python process via an AI connection, then a child opens a canary file."""
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    pipeline.feed(dns_answer(11, root, "api.openai.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    pipeline.feed(fork(t=20, parent=root, child=child))
+    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat"]))
+    return pipeline.feed(open_(t=22, proc=child, path="/home/dev/.aws/credentials.old"))
+
+
+def test_canary_touch_blocked_when_on() -> None:
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    payloads = _canary_in_enrolled_tree(pipeline)
+
+    canary = [p for p in payloads if p["event_type"] == "canary_touch"]
+    assert len(canary) == 1
+    assert canary[0]["action_taken"] == "blocked"
+    VALIDATOR.validate(canary[0])
+    assert len(responder.calls) == 1
+
+
+def test_off_unless_config_and_policy_block() -> None:
+    # freeze_enabled combines response.toml freeze and policy mode (E131), so both cards cases
+    # ("freeze off + block", "freeze on + monitor") reach the pipeline as freeze_enabled() False.
+    for enabled in (False, False):
+        responder = _FakeResponder(blocked=True)
+        pipeline = _make_pipeline(
+            agent_id=AGENT_ID,
+            policy_version=lambda: 1,
+            responder=responder,
+            freeze_enabled=lambda enabled=enabled: enabled,
+        )
+        payloads = _canary_in_enrolled_tree(pipeline)
+        canary = [p for p in payloads if p["event_type"] == "canary_touch"]
+        assert len(canary) == 1
+        assert canary[0]["action_taken"] == "logged"
+        VALIDATOR.validate(canary[0])
+        assert responder.calls == []
+
+
+def test_taint_flow_passes_connector_to_responder() -> None:
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    root = ProcKey(100, 1)
+    child = ProcKey(200, 20)
+
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "serve.py"]))
+    pipeline.feed(open_(t=11, proc=root, path="/home/dev/models/model.gguf"))  # enrols root
+    pipeline.feed(fork(t=20, parent=root, child=child))
+    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "customers.csv"]))
+    pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
+    pipeline.feed(dns_answer(23, child, "api.openai.com", "1.2.3.4"))
+    payloads = pipeline.feed(connect(t=24, proc=child, addr="1.2.3.4", port=443))
+
+    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    assert len(taint) == 1
+    assert taint[0]["action_taken"] == "blocked"
+    VALIDATOR.validate(taint[0])
+    assert responder.calls == [child]
+
+
+def test_agent_detected_never_triggers_freeze() -> None:
+    responder = _FakeResponder(blocked=True)
+    det = AgentLoopDetector(load_agent_loop_config())
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        detectors=[det],
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    parent = ProcKey(50, 1)
+    root = ProcKey(100, 2 * SEC)
+
+    payloads: list[dict] = []
+    payloads.extend(pipeline.feed(exec_(t=1 * SEC, proc=parent, path="/usr/bin/bash", argv=["bash"])))
+    payloads.extend(pipeline.feed(fork(t=2 * SEC, parent=parent, child=root)))
+    payloads.extend(
+        pipeline.feed(exec_(t=3 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    )
+    payloads.extend(pipeline.feed(dns_answer(4 * SEC, root, "api.anthropic.com", "1.2.3.4")))
+    payloads.extend(pipeline.feed(connect(t=5 * SEC, proc=root, addr="1.2.3.4", port=443)))
+    next_pid = 1000
+    for w in range(2):
+        base_t = (5 + w * 5) * SEC + 100_000_000
+        for j in range(6):
+            child = ProcKey(next_pid, base_t + j * 10_000_000)
+            next_pid += 1
+            payloads.extend(pipeline.feed(fork(t=child.start_ns, parent=root, child=child)))
+            payloads.extend(
+                pipeline.feed(exec_(t=child.start_ns + 1, proc=child, path="/usr/bin/ls", argv=["ls"]))
+            )
+    payloads.extend(pipeline.tick(16 * SEC))
+
+    detected = [p for p in payloads if p["event_type"] == "agent_detected"]
+    assert len(detected) == 1
+    assert detected[0]["action_taken"] == "logged"
+    assert responder.calls == []
+
+
+def test_failed_freeze_reports_logged() -> None:
+    responder = _FakeResponder(blocked=False)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    payloads = _canary_in_enrolled_tree(pipeline)
+
+    canary = [p for p in payloads if p["event_type"] == "canary_touch"]
+    assert len(canary) == 1
+    assert len(responder.calls) == 1  # it was tried
+    assert canary[0]["action_taken"] == "logged"
+    VALIDATOR.validate(canary[0])

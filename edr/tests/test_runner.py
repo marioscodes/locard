@@ -626,3 +626,125 @@ def test_run_passes_reader_only_for_live_sources(
     assert by_source["proc"].get("read_file") is expected_reader
     assert by_source["tracee"].get("read_file") is expected_reader
     assert by_source["replay"].get("read_file") is None
+
+
+# --- T39b: runner policy mode and thaw (E106, E131) --------------------------------------------
+
+
+class _PolicyClient(FakeClient):
+    """FakeClient whose policy() returns scripted bodies in order and logs call order."""
+
+    def __init__(self, *, bodies: list[dict[str, Any]], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._bodies = list(bodies)
+        self.order: list[str] = []
+
+    def ensure_registered(self, info: dict[str, Any]) -> Registration:
+        self.order.append("register")
+        return super().ensure_registered(info)
+
+    def policy(self) -> dict[str, Any]:
+        self.order.append("policy")
+        body = self._bodies.pop(0) if len(self._bodies) > 1 else self._bodies[0]
+        self.policy_calls += 1
+        return dict(body)
+
+
+def _idle_steps(n: int) -> list[tuple[float, AnyEvent | None]]:
+    return [(1.0, None)] * n
+
+
+def test_runner_fetches_policy_after_register(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = _PolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 1],
+        bodies=[{"policy_version": 1, "mode": "block", "fail_mode": "open"}],
+    )
+    thaw_calls: list[int] = []
+    during_run: list[int] = []
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _timed_source(_idle_steps(100), clock)
+        during_run.append(len(thaw_calls))  # snapshot just before the source ends
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        source(),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+        thaw=lambda: thaw_calls.append(1),
+    )
+
+    assert rc == 0
+    assert client.order[:2] == ["register", "policy"]
+    assert client.policy_calls == 1
+    assert during_run == [0]  # mode stayed block: nothing thawed while running
+
+
+def test_runner_thaws_when_policy_leaves_block(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = _PolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 2, 2],
+        bodies=[
+            {"policy_version": 1, "mode": "block", "fail_mode": "open"},
+            {"policy_version": 2, "mode": "monitor", "fail_mode": "open"},
+        ],
+    )
+    thaw_calls: list[int] = []
+    during_run: list[int] = []
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _timed_source(_idle_steps(100), clock)
+        during_run.append(len(thaw_calls))  # snapshot after the bump, before clean exit
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        source(),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=lambda: False,
+        thaw=lambda: thaw_calls.append(1),
+    )
+
+    assert rc == 0
+    assert client.policy_calls == 2
+    assert during_run == [1]
+
+
+def test_runner_thaws_on_clean_shutdown(tmp_path: Path) -> None:
+    clock = FakeClock(start=100.0)
+    client = _PolicyClient(
+        clock=clock,
+        policy_version=1,
+        bodies=[{"policy_version": 1, "mode": "block", "fail_mode": "open"}],
+    )
+    thaw_calls: list[int] = []
+    ticks = 0
+
+    def stop() -> bool:
+        nonlocal ticks
+        ticks += 1
+        return ticks > 3
+
+    rc = _run(
+        _make_settings(tmp_path),
+        _timed_source(_idle_steps(50), clock),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        EventQueue(),
+        clock=clock,
+        stop=stop,
+        thaw=lambda: thaw_calls.append(1),
+    )
+
+    assert rc == 0
+    assert thaw_calls == [1]

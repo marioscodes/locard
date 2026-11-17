@@ -15,6 +15,13 @@ Why it is built this way:
 - **Runner stamps ``policy_version`` (E85).** Each emitted payload gets the runner's
   current ``policy_version`` before ``queue.put`` so policy updates apply immediately
   even if ``pipeline_factory`` binds a fixed version callback.
+- **Policy mode for the freeze (E106 (c), E131).** When the freeze is wired (``thaw`` is
+  given), the runner fetches the policy once right after registering and keeps its ``mode``
+  in ``policy.mode``; ``__main__`` reads it to decide whether a trigger may freeze. When a
+  later policy leaves ``block``, the runner calls ``thaw()`` once, and it calls ``thaw()``
+  again on every clean exit so nothing this sensor stopped stays stopped. Without ``thaw``
+  the freeze is off, so the runner makes no extra request: the log-only sensor behaves
+  exactly as before.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from sentinel_edr.client import (
@@ -46,6 +54,18 @@ HEALTH_LOG_INTERVAL_S = 60.0
 # T20/T22 dry-run placeholder UUID (matches report.UUID_PATTERN) and initial policy version.
 DRY_RUN_AGENT_ID = "00000000-0000-4000-8000-000000000000"
 DEFAULT_POLICY_VERSION = 1
+
+# contract/schemas/common.schema.json $defs.policy_mode. Until the server says otherwise the
+# sensor assumes "monitor", so nothing is frozen by default (E106 (c)).
+POLICY_MODES = frozenset({"monitor", "warn", "redact", "block"})
+DEFAULT_POLICY_MODE = "monitor"
+
+
+@dataclass
+class PolicyState:
+    """The policy mode the runner last fetched; ``__main__`` reads it for ``freeze_enabled`` (E131)."""
+
+    mode: str = DEFAULT_POLICY_MODE
 
 
 def _register_with_backoff(
@@ -92,23 +112,52 @@ def _flush_quietly(queue: EventQueue, client: ServerClient) -> int:
         return 0
 
 
+def _mode_from(policy_body: dict[str, Any], current_mode: str) -> str:
+    """Return the body's ``mode`` if it is a contract value, else keep ``current_mode``."""
+    mode = policy_body.get("mode")
+    if isinstance(mode, str) and mode in POLICY_MODES:
+        return mode
+    log.warning("policy has no valid mode (%r); keeping %r", mode, current_mode)
+    return current_mode
+
+
+def _fetch_policy(client: ServerClient, current_mode: str) -> str:
+    """Fetch the policy once after register and return its mode (E131); keep the old one on error."""
+    try:
+        return _mode_from(client.policy(), current_mode)
+    except (ClientError, OSError) as exc:
+        log.warning("policy fetch failed (%s); mode stays %r", exc, current_mode)
+        return current_mode
+
+
 def _poll_heartbeat(
     client: ServerClient,
     queue_depth: int,
     current_version: int,
-) -> int:
-    """Send one heartbeat; if policy_version changed, fetch policy once (E85)."""
+    current_mode: str,
+) -> tuple[int, str]:
+    """Send one heartbeat; if policy_version changed, fetch policy once (E85) and read its mode."""
     try:
         reported_version = client.heartbeat(queue_depth)
         if reported_version != current_version:
             policy_body = client.policy()
+            mode = _mode_from(policy_body, current_mode)
             fetched = policy_body.get("policy_version", reported_version)
             if isinstance(fetched, int) and not isinstance(fetched, bool) and fetched >= 1:
-                return fetched
-            return reported_version
+                return fetched, mode
+            return reported_version, mode
     except (ClientError, OSError) as exc:
         log.warning("heartbeat/policy check failed: %s", exc)
-    return current_version
+    return current_version, current_mode
+
+
+def _thaw_quietly(thaw: Callable[[], object], why: str) -> None:
+    """Call ``thaw()``; a failure is logged, never stops the sensor (E53)."""
+    log.info("thawing frozen processes (%s)", why)
+    try:
+        thaw()
+    except OSError as exc:
+        log.error("thaw failed (%s); run `python -m sentinel_edr thaw` by hand", exc)
 
 
 def run(
@@ -120,8 +169,17 @@ def run(
     *,
     clock: Callable[[], float],
     stop: Callable[[], bool],
+    thaw: Callable[[], object] | None = None,
+    policy: PolicyState | None = None,
 ) -> int:
-    """Run the sensor event loop until ``stop()`` is True or ``source`` ends."""
+    """Run the sensor event loop until ``stop()`` is True or ``source`` ends.
+
+    ``thaw`` resumes what the freeze stopped; ``policy`` is where the current mode is kept
+    (a fresh one is made if not given). Both are optional: without them this is the
+    log-only loop.
+    """
+    if policy is None:
+        policy = PolicyState()
     if settings.dry_run:
         agent_id = DRY_RUN_AGENT_ID
         policy_version = DEFAULT_POLICY_VERSION
@@ -131,6 +189,9 @@ def run(
             return 0
         agent_id = reg.agent_id
         policy_version = reg.policy_version
+        if thaw is not None:
+            # E131: the mode decides whether the freeze may act, so learn it before any event.
+            policy.mode = _fetch_policy(client, policy.mode)
 
     pipeline = pipeline_factory(agent_id)
     src_stats = getattr(source, "stats", None)
@@ -172,7 +233,13 @@ def run(
 
         if not settings.dry_run and now - last_heartbeat >= settings.heartbeat_s:
             last_heartbeat = now
-            policy_version = _poll_heartbeat(client, len(queue), policy_version)
+            old_mode = policy.mode
+            policy_version, policy.mode = _poll_heartbeat(
+                client, len(queue), policy_version, policy.mode
+            )
+            if thaw is not None and old_mode == "block" and policy.mode != "block":
+                # E106 (e): the dashboard switched block off, so resume what we stopped.
+                _thaw_quietly(thaw, f"policy mode {old_mode} -> {policy.mode}")
 
         if now - last_health >= HEALTH_LOG_INTERVAL_S:
             elapsed = now - last_health
@@ -193,6 +260,10 @@ def run(
 
     if not settings.dry_run:
         total_sent += _flush_quietly(queue, client)
+
+    if thaw is not None:
+        # E106 (e): a clean shutdown never leaves an agent stopped (whatever the mode).
+        _thaw_quietly(thaw, "clean shutdown")
 
     log.info(
         "totals: events=%d payloads=%d sent=%d dropped=%d "

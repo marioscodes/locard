@@ -105,6 +105,9 @@ class Flow:
     domain: str  # AI domain name from netmap / ai_domains.toml
     chain: tuple[str, ...]  # tree.chain(reader_key), root first, at most 16 (E19)
     ts_ns: int  # timestamp when the flow completed (later of read / connect)
+    # The process holding the AI connection: where the freeze starts (E106, T39b). Left out of
+    # == so a flow is still compared by what is reported (labels and identities, not PIDs).
+    connector_key: ProcKey | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -360,6 +363,7 @@ class TaintWatch:
         root: ProcKey,
         reader: str,
         connector: str,
+        connector_key: ProcKey,
         domain: str,
         chain: tuple[str, ...],
         ts_ns: int,
@@ -374,6 +378,7 @@ class TaintWatch:
             domain=domain,
             chain=chain,
             ts_ns=ts_ns,
+            connector_key=connector_key,
         )
 
     def _live_connector_for(self, root: ProcKey, reader_key: ProcKey) -> tuple[Node, _LiveConn] | None:
@@ -415,6 +420,7 @@ class TaintWatch:
                     root=root,
                     reader=node.identity,
                     connector=conn_node.identity,
+                    connector_key=conn_node.key,
                     domain=conn.domain,
                     chain=chain,
                     ts_ns=ev.ts_ns,
@@ -468,6 +474,7 @@ class TaintWatch:
                 root=root,
                 reader=read.identity,
                 connector=node.identity,
+                connector_key=node.key,
                 domain=domain,
                 chain=read.chain,
                 ts_ns=ev.ts_ns,

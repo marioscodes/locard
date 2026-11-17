@@ -706,3 +706,77 @@ def test_config_values_have_sources() -> None:
                 assert isinstance(source, str) and source.strip(), f"{field}: missing or empty 'source'"
         else:
             pytest.fail(f"{field}: expected a table with 'value' and 'source', got {type(entry).__name__}")
+
+
+def _enrolled_target(
+    tree: ProcessTree, netmap: NetMap, enroll: Enrollment, target: ProcKey
+) -> None:
+    _step(
+        tree,
+        netmap,
+        enroll,
+        exec_(t=20, proc=target, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]),
+    )
+    _enroll_via_dns(tree, netmap, enroll, target, t=21)
+
+
+def test_freeze_warns_when_target_not_visible(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T39c: target's /proc entry missing (other PID namespace) -> one WARNING, nothing signalled."""
+    tree, netmap, enroll = _new_enrollment()
+    target = ProcKey(200, 20)
+    _enrolled_target(tree, netmap, enroll, target)
+
+    calls: list[tuple[int, int]] = []
+    freezer = _make_freezer(
+        _default_cfg(),
+        tmp_path / "frozen.json",
+        send_signal=lambda pid, sig: calls.append((pid, sig)),
+        read_stat=lambda pid: None,
+        list_pids=lambda: [],
+        own_pid=FAKE_SENSOR_PID,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        res = freezer.freeze(target, tree, enroll)
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert str(target.pid) in msg
+    assert "EDR_PID_MODE" in msg
+    assert res.blocked is False
+    assert calls == []
+
+
+def test_vanished_descendant_does_not_warn(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T39c: a descendant that already exited is normal and stays silent."""
+    tree, netmap, enroll = _new_enrollment()
+    target = ProcKey(200, 20)
+    child = ProcKey(201, 21)
+    _enrolled_target(tree, netmap, enroll, target)
+    _step(tree, netmap, enroll, fork(t=22, parent=target, child=child))
+    _step(tree, netmap, enroll, exec_(t=23, proc=child, path="/usr/bin/bash", argv=["bash"]))
+
+    stats = {200: (1, 20)}  # child 201 has no /proc entry any more
+    calls: list[tuple[int, int]] = []
+    freezer = _make_freezer(
+        _default_cfg(),
+        tmp_path / "frozen.json",
+        send_signal=lambda pid, sig: calls.append((pid, sig)),
+        read_stat=stats.get,
+        list_pids=lambda: list(stats),
+        own_pid=FAKE_SENSOR_PID,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        res = freezer.freeze(target, tree, enroll)
+
+    assert res.blocked is True
+    assert calls == [(target.pid, signal.SIGSTOP)]
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

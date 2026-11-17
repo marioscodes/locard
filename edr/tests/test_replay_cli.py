@@ -68,3 +68,28 @@ def test_replay_cli_missing_file(tmp_path: Path) -> None:
     assert proc.returncode == 2
     combined = proc.stderr + proc.stdout
     assert missing.name in combined
+
+
+# --- T39b: the thaw command (E106, E131) -------------------------------------------------------
+
+
+def test_thaw_command_reads_state_file(tmp_path: Path) -> None:
+    import os
+    import signal
+
+    from sentinel_edr.__main__ import thaw
+    from sentinel_edr.response import read_stat
+
+    # Two real, live processes (this one and its parent) so the start-time check passes.
+    pids = [os.getpid(), os.getppid()]
+    entries = []
+    for pid in pids:
+        stat = read_stat(pid)
+        assert stat is not None
+        entries.append([pid, stat[1]])
+    (tmp_path / "frozen.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    sent: list[tuple[int, int]] = []
+    thaw(tmp_path, send_signal=lambda pid, sig: sent.append((pid, sig)))
+
+    assert sorted(sent) == sorted((pid, signal.SIGCONT) for pid in pids)

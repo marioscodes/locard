@@ -58,7 +58,10 @@ services:
       context: ..
       dockerfile: edr/Dockerfile
     restart: unless-stopped  # T45: a crash must not leave the demo silent
-    pid: "service:agent-sim"  # unprivileged default (E88): no cap_add, no privileged
+    # Unprivileged default (E88): agent-sim's namespace, no cap_add, no privileged.
+    # T39c: `EDR_PID_MODE=host` gives edr the host PID namespace so it can SIGSTOP the host PIDs Tracee
+    # reports (the freeze, E106). Only on request; see README "Freeze in the ebpf stack".
+    pid: "${EDR_PID_MODE:-service:agent-sim}"
     user: "1000:1000"         # must match agent-sim user (S1-FINDINGS experiment A)
     environment:
       SENTINEL_EDR_CONFIG: /app/demo/config

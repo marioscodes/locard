@@ -27,7 +27,9 @@ Why it is built this way:
   result against the full schema.
   Fields left as `None` are omitted, not sent as null.
 - **Standard library only (E8).** The sensor does not ship `jsonschema`.
-- **Log only (E10).** `action_taken` is always `logged` in v1.
+- **Log only by default (E10, E106).** `action_taken` is `logged` unless the caller says
+  `blocked`: the pipeline does that only when the freeze stopped the agent (T39b). The
+  sensor never warns or redacts, so only these two values are accepted.
 - **Injected id.** `new_id` makes the event id a parameter, so tests can fix it.
 """
 
@@ -50,6 +52,10 @@ DETECTORS: frozenset[str] = frozenset(
 EDR_EVENT_TYPES: frozenset[str] = frozenset(
     {"agent_detected", "taint_flow", "canary_touch", "local_model"}
 )
+
+# The two values of contract/schemas/common.schema.json $defs.action_taken that the EDR
+# sensor can honestly report: it logs, or it froze the agent (E106 (f)).
+EDR_ACTIONS: frozenset[str] = frozenset({"logged", "blocked"})
 
 # From contract/schemas/common.schema.json, $defs.evidence_item.properties.detail.maxLength (E34).
 MAX_DETAIL_CHARS = 120
@@ -157,11 +163,14 @@ def build_event(
     policy_version: int,
     ai_tool: str | None = None,
     domain: str | None = None,
+    action_taken: str = "logged",
     new_id: Callable[[], str] = _new_uuid,
 ) -> dict:
     """Build one EDR `agent-event` payload; raise `ValueError` on the checks in the module docstring."""
     if event_type not in EDR_EVENT_TYPES:
         raise ValueError(f"{event_type!r} is not an EDR event type")
+    if action_taken not in EDR_ACTIONS:
+        raise ValueError(f"action_taken {action_taken!r} is not one of {sorted(EDR_ACTIONS)}")
     _check_uuid("agent_id", agent_id)
     if not chain:
         raise ValueError("process chain is empty")
@@ -210,7 +219,7 @@ def build_event(
         "event_type": event_type,
         "process": chain[-1],
         "process_chain": list(chain),
-        "action_taken": "logged",  # E10: v1 only logs.
+        "action_taken": action_taken,  # E10, E106: "logged" unless the freeze stopped the agent
         "policy_version": policy_version,
         "evidence": [
             {"detector": item.detector, "bits": item.bits, "detail": item.detail}

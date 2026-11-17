@@ -285,6 +285,17 @@ class Freezer:
             log.warning("response: refusing to freeze protected target %s", target_key)
             return FreezeResult(target=target_key, stopped=(), blocked=False)
 
+        # T39c: Tracee in the ebpf stack reports host PIDs; if `edr` is in another PID namespace the
+        # target has no /proc entry here. Inferred from the T39b VM logs (consistent, not proven).
+        # Only the target warns: descendants vanish normally when they exit.
+        if self._read_stat(target_key.pid) is None:
+            log.warning(
+                "response: freeze target pid %d not visible in this PID namespace "
+                "(ebpf stack: run with EDR_PID_MODE=host, see README); not frozen",
+                target_key.pid,
+            )
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+
         # E106 (d): stop the target first so it cannot fork further children while we walk.
         if not self._try_stop(target_key):
             return FreezeResult(target=target_key, stopped=(), blocked=False)

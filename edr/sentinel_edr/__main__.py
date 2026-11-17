@@ -1,7 +1,8 @@
 """Command-line entry point for Sentinel EDR (``python -m sentinel_edr``).
 
-What: implements the ``replay`` subcommand (T20) for offline summary output and
-the ``run`` subcommand (T22) for running the live/replay sensor loop.
+What: implements the ``replay`` subcommand (T20) for offline summary output,
+the ``run`` subcommand (T22) for running the live/replay sensor loop, and the
+``thaw`` subcommand (T39b) that resumes processes a crashed sensor left stopped.
 
 Why it is built this way:
 - Keeps ``Pipeline`` and ``runner.run`` free of CLI/signal/stream-opening wiring so
@@ -9,6 +10,10 @@ Why it is built this way:
 - Uses subcommands so ``replay`` and ``run`` share one entry point without changing
   existing ``replay`` behaviour; ``run --source replay`` rebases events to now at
   1x speed because the main loop ticks with the wall clock (E87).
+- The freeze (E106, E131) is assembled here, because this is where the I/O lives:
+  ``run`` builds a ``Freezer`` only when ``response.toml`` says ``freeze = true``;
+  ``freeze_enabled`` is that setting AND the runner's current policy mode being
+  ``block``, so the default sensor stays log-only. ``replay`` never freezes.
 """
 
 from __future__ import annotations
@@ -30,11 +35,12 @@ from sentinel_edr.client import EventQueue, ServerClient
 from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
 from sentinel_edr.config import config_path
 from sentinel_edr.enroll import read_file_head
-from sentinel_edr.events import AnyEvent
+from sentinel_edr.events import AnyEvent, ProcKey
 from sentinel_edr.pipeline import Pipeline, default_detectors
 from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
 from sentinel_edr.reader import ReadStats, replay
-from sentinel_edr.settings import add_settings_arguments, resolve_settings
+from sentinel_edr.response import Freezer, ResponseConfig, SendSignal, load_response_config
+from sentinel_edr.settings import DEFAULT_STATE_DIR, add_settings_arguments, resolve_settings
 from sentinel_edr.sources import (
     NS_PER_S,
     Source,
@@ -46,12 +52,56 @@ from sentinel_edr.sources import (
     tracee_source,
 )
 
+log = logging.getLogger(__name__)
+
 # T20 card: fixed placeholder identity and policy version for offline replay.
 REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"
 REPLAY_POLICY_VERSION = 1
 
 # T20 card: advance detector and prune windows every 1 s of event time.
 TICK_INTERVAL_NS = 1_000_000_000
+
+# E106 (e): where the Freezer records what it stopped, inside the sensor's state dir.
+FROZEN_STATE_FILE = "frozen.json"
+
+
+def _load_response(config_dir: Path | None) -> ResponseConfig:
+    """Read ``response.toml`` from ``config_dir`` (same rule as the other rule files) or the default."""
+    return load_response_config(config_dir / "response.toml" if config_dir is not None else None)
+
+
+def thaw(
+    state_dir: Path,
+    send_signal: SendSignal = os.kill,
+    *,
+    config_dir: Path | None = None,
+) -> list[ProcKey]:
+    """Send ``SIGCONT`` to every process listed in ``<state_dir>/frozen.json`` (E106 (e), E131).
+
+    For a sensor that was killed while agents were frozen. Each PID's start time is checked
+    first (E113), so a reused PID is never signalled; entries whose signal failed stay in the
+    file. ``own_pid=0`` turns off the "never touch the sensor's own ancestors" rule: that rule
+    guards ``SIGSTOP``, and this command is a separate process whose ancestors (the operator's
+    shell) the sensor never stopped, so resuming is always safe.
+    """
+    freezer = Freezer(
+        _load_response(config_dir),
+        Path(state_dir) / FROZEN_STATE_FILE,
+        send_signal=send_signal,
+        own_pid=0,
+    )
+    return freezer.thaw_all()
+
+
+def _cmd_thaw(state_dir: Path, config_dir: Path | None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        thawed = thaw(state_dir, config_dir=config_dir)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"thawed {len(thawed)} process(es)")
+    return 0
 
 
 def _replay_file(path: Path) -> dict:
@@ -248,8 +298,34 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         # E39, E126: live sources check model-file magic (at most 8 bytes); replay passes None
         # so replays stay deterministic.
         live_reader = read_file_head if chosen_source in ("tracee", "proc") else None
+        # E106 (c), E131: the freeze acts only when response.toml says freeze = true AND the
+        # policy mode is block. With freeze off there is no Freezer and no thaw: log only.
+        try:
+            response_cfg = _load_response(settings.config_dir)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        policy = runner.PolicyState()
+        freezer: Freezer | None = None
+        if response_cfg.freeze:
+            freezer = Freezer(response_cfg, settings.state_dir / FROZEN_STATE_FILE)
+            log.info("freeze is configured on; it acts only while the policy mode is block")
+
+        def _freeze_enabled() -> bool:
+            return response_cfg.freeze and policy.mode == "block"
 
         def _build_pipeline(aid: str) -> Pipeline:
+            def _freeze_agent(key: ProcKey) -> bool:
+                # E131 responder. Only the pipeline built just below calls it, so `pipeline`
+                # exists by then; the Freezer needs its tree and enrollment to pick the target.
+                assert freezer is not None
+                try:
+                    return freezer.freeze(key, pipeline.tree, pipeline.enrollment).blocked
+                except OSError as exc:
+                    # E53: a failed state-file write must not stop the sensor; report logged.
+                    log.error("freeze of %s failed: %s", key, exc)
+                    return False
+
             pipeline = Pipeline(
                 agent_id=aid,
                 policy_version=lambda: 1,
@@ -258,6 +334,8 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 detectors=default_detectors(settings.config_dir),
                 prune_grace_ns=settings.prune_grace_s * NS_PER_S,
                 read_file=live_reader,
+                responder=_freeze_agent if freezer is not None else None,
+                freeze_enabled=_freeze_enabled,
             )
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
@@ -280,6 +358,8 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 queue,
                 clock=time.time,
                 stop=lambda: stop_requested,
+                thaw=freezer.thaw_all if freezer is not None else None,
+                policy=policy,
             )
         finally:
             signal.signal(signal.SIGTERM, prev_term)
@@ -326,8 +406,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="plant, list, or remove canary decoy files",
     )
     add_canaries_arguments(canaries_parser)
+    thaw_parser = subparsers.add_parser(
+        "thaw",
+        help="resume (SIGCONT) the processes listed in <state-dir>/frozen.json (E106)",
+    )
+    thaw_parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("SENTINEL_EDR_STATE_DIR", str(DEFAULT_STATE_DIR))),
+        help=f"sensor state directory (default: $SENTINEL_EDR_STATE_DIR or {DEFAULT_STATE_DIR})",
+    )
+    thaw_parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=None,
+        help="config directory holding response.toml (default: SENTINEL_EDR_CONFIG or package config)",
+    )
 
     args = parser.parse_args(argv)
+    if args.command == "thaw":
+        return _cmd_thaw(args.state_dir, args.config_dir)
     if args.command == "replay":
         return _cmd_replay(args.files, args.as_json)
     if args.command == "run":

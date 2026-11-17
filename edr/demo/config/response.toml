@@ -1,0 +1,55 @@
+# Demo overlay of config/response.toml (E74): copied over the base file in the image, so it
+# must repeat every table. Only [freeze] differs from the base file.
+#
+# Configuration for the freeze responder (task T39a, E106, E113).
+#
+# Read by sentinel_edr/response.py (load_response_config).
+# Every setting uses one [<param>] table with `value` and `source` (E91, E113).
+
+[freeze]
+value = true
+source = "E106: demo only; the freeze still needs policy mode block from the dashboard"
+
+[protect]
+value = [
+    # init / systemd
+    "init",
+    "systemd",
+    "tini",
+    "dumb-init",
+    # sshd
+    "sshd",
+    "sshd-session",
+    # display servers
+    "Xorg",
+    "Xwayland",
+    "gnome-shell",
+    "kwin_wayland",
+    "kwin_x11",
+    "sway",
+    "weston",
+    # terminal emulators
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "konsole",
+    "xterm",
+    "alacritty",
+    "kitty",
+    "wezterm-gui",
+    "foot",
+    "xfce4-terminal",
+    "tilix",
+    "terminator",
+    # tmux / screen servers
+    "tmux",
+    "screen",
+]
+source = "E106 (d): init/systemd (systemd(1), /sbin/init; tini and dumb-init unverified container inits), sshd (sshd(8); sshd-session unverified for OpenSSH 9.8+), display servers (Xorg(1), Xwayland(1); gnome-shell, kwin_wayland, kwin_x11, sway, weston unverified), terminal emulators (xterm(1); gnome-terminal, gnome-terminal-server, konsole, alacritty, kitty, wezterm-gui, foot, xfce4-terminal, tilix, terminator unverified), tmux/screen servers (tmux(1); screen(1) unverified)"
+
+[max_passes]
+value = 5
+source = "judgement (E106 (d)): bounded /proc re-scan passes to catch children forked before SIGSTOP lands on their parent; unverified under fork-bomb load"
+
+[start_match_tolerance_ms]
+value = 1000
+source = "E113: judgement (1000 ms) because /proc/stat btime has 1-second resolution while Tracee start_ns is nanoseconds since 1970 and /proc/<pid>/stat starttime is clock ticks since boot; unverified against live VM gap"

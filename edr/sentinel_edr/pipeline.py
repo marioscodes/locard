@@ -14,6 +14,14 @@ Why it is built this way:
 - **Enrollment as gate (E5, E39).** Canaries still alarm outside enrolled trees
   (E40); taint runs tree-wide inside enrolled trees (E50) while protecting all
   AI destinations in ``NetMap`` via ``rules.ai_destination_for`` (E66).
+- **Freeze hook, still no I/O (E106, E131).** ``responder`` and ``freeze_enabled`` are
+  plain callables handed in by ``__main__``. For ``canary_touch`` and ``taint_flow`` in an
+  enrolled tree, and only when ``freeze_enabled()`` is True, the pipeline calls
+  ``responder(trigger_key)``; True means the agent was stopped, so the payload says
+  ``action_taken: "blocked"``, otherwise ``"logged"``. ``agent_detected`` and
+  ``local_model`` never call it: they are statistical or informational, and a wrong freeze
+  stops someone's work (E106 (b)). The signals and the state file live in ``response.py``,
+  so replay and tests run the same code with lambdas.
 """
 
 from __future__ import annotations
@@ -47,6 +55,9 @@ from sentinel_edr.events import AnyEvent, Dns, FileOpen, ProcKey
 from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
 from sentinel_edr.netmap import NetMap
 from sentinel_edr.tree import ProcessTree
+
+# E106 (b): only these near-certain detections may freeze an agent.
+FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +104,8 @@ class Pipeline:
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
         read_file: FileReader | None = None,
+        responder: Callable[[ProcKey], bool] | None = None,
+        freeze_enabled: Callable[[], bool] = lambda: False,
     ) -> None:
         """Initialise the detection pipeline.
 
@@ -100,6 +113,10 @@ class Pipeline:
         bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic (E39, E126).
         """
         self._agent_id = agent_id
+        # E131: responder(key) -> True if the agent was stopped; freeze_enabled() combines
+        # response.toml `freeze` and the policy mode (built in __main__). Default: log only.
+        self._responder = responder
+        self._freeze_enabled = freeze_enabled
         self._policy_version = policy_version
         self._prune_every_ns = prune_every_ns
         self._prune_grace_ns = prune_grace_ns
@@ -156,6 +173,11 @@ class Pipeline:
         return self._netmap
 
     @property
+    def enrollment(self) -> Enrollment:
+        """Public accessor for enrollment, which ``Freezer.freeze`` needs to pick its target (E106 (d))."""
+        return self._enroll
+
+    @property
     def ai_rules(self) -> AiSignalRules:
         """Public accessor for loaded AI signal and domain rules."""
         return self._ai_rules
@@ -192,13 +214,18 @@ class Pipeline:
             touch = self._canary.observe(ev, node)
             if touch is not None:
                 finding = self._canary_finding(touch, root)
-                payloads.extend(self._record_finding(finding, chain=touch.chain))
+                payloads.extend(
+                    self._record_finding(finding, chain=touch.chain, trigger=touch.key)
+                )
 
         # E84: a canary FileOpen is never also passed to taint (even when deduped/allowlisted).
         if not is_canary:
             for flow in self._taint.observe(ev, node):
                 finding = self._taint_finding(flow)
-                payloads.extend(self._record_finding(finding, chain=flow.chain))
+                # E106: freeze from the process holding the AI connection (it sends the data).
+                payloads.extend(
+                    self._record_finding(finding, chain=flow.chain, trigger=flow.connector_key)
+                )
 
         for detector in self._detectors:
             for finding in detector.observe(ev, node, root):
@@ -322,18 +349,35 @@ class Pipeline:
             ai_tool=self._ai_rules.vendor_for(flow.domain),
         )
 
+    def _respond(self, finding: Finding, trigger: ProcKey | None) -> str:
+        """Call the responder if this finding may freeze (E106, E131); return ``action_taken``."""
+        if (
+            self._responder is None
+            or trigger is None
+            or finding.event_type not in FREEZE_TRIGGERS
+            or finding.root is None  # E106: only inside an enrolled tree (E40 canaries may be outside)
+            or not self._freeze_enabled()
+        ):
+            return "logged"
+        return "blocked" if self._responder(trigger) else "logged"
+
     def _record_finding(
         self,
         finding: Finding,
         *,
         chain: Sequence[str] | None = None,
+        trigger: ProcKey | None = None,
     ) -> list[dict]:
         self.stats.findings[finding.detector] = self.stats.findings.get(finding.detector, 0) + 1
         payloads: list[dict] = []
 
         if finding.event_type is not None:
+            # The freeze happens before the payload is built, so the payload can say whether
+            # it worked. The agent_detected payload below never freezes (E106 (b)).
+            action_taken = self._respond(finding, trigger)
             payload = self._build_payload(
                 finding,
+                action_taken=action_taken,
                 chain=chain,
                 evidence=[
                     report.Evidence(
@@ -373,6 +417,7 @@ class Pipeline:
         *,
         evidence: list[report.Evidence],
         chain: Sequence[str] | None = None,
+        action_taken: str = "logged",
     ) -> dict | None:
         assert finding.event_type is not None
         try:
@@ -390,6 +435,7 @@ class Pipeline:
                 policy_version=self._policy_version(),
                 ai_tool=finding.ai_tool,
                 domain=finding.domain,
+                action_taken=action_taken,
             )
         except (ValueError, KeyError) as exc:
             # E84: one bad finding (e.g. pruned subject or invalid payload) never stops the sensor.

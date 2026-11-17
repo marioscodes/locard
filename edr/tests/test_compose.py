@@ -92,10 +92,22 @@ def test_edr_shares_agent_sim_pid_namespace() -> None:
     edr = services["edr"]
     sim = services["agent-sim"]
 
-    assert edr.get("pid") == "service:agent-sim"
     assert edr.get("user") is not None
     assert sim.get("user") is not None
     assert str(edr["user"]) == str(sim["user"])
+
+
+def test_edr_pid_mode_defaults_to_agent_sim() -> None:
+    """T39c: raw YAML (no interpolation); host PID namespace only when EDR_PID_MODE=host."""
+    edr = _load_compose()["services"]["edr"]
+    assert edr.get("pid") == "${EDR_PID_MODE:-service:agent-sim}"
+
+
+def test_pid_mode_override_documented() -> None:
+    """T39c: README tells how to enable the host PID namespace and the risk and recovery."""
+    text = README_PATH.read_text(encoding="utf-8")
+    for needle in ("EDR_PID_MODE=host", "--profile ebpf", "SIGSTOP", "thaw"):
+        assert needle in text, f"README.md missing {needle!r}"
 
 
 def test_tracee_is_opt_in_with_four_caps() -> None:
