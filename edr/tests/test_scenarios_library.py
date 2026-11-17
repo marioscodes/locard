@@ -533,3 +533,106 @@ def test_hardneg_batch_covers_every_new_scenario():
         assert len(seeds) >= 5, (
             f"{HARDNEG_TUE_BATCH.name}: {rel} has {len(seeds)} distinct seed(s), expected at least 5"
         )
+
+
+# --- T56: busy hard-negative scenarios for the overnight batch -----------------------------------
+
+BATCHES_DIR = REPO_ROOT / "eval" / "edr" / "batches"
+NIGHT_WED_BATCH = BATCHES_DIR / "night-wed.toml"
+NEW_T56_SCENARIOS = (
+    # 6 ai-no-agent, each its own new family
+    "ai-no-agent/ai-build/make-test.sh",
+    "ai-no-agent/testgen/pytest-batches.sh",
+    "ai-no-agent/log-triage/grep-awk-loops.sh",
+    "ai-no-agent/lint-fix/format-per-file.sh",
+    "ai-no-agent/translate/convert-batch.sh",
+    "ai-no-agent/release-notes/git-tar-sha.sh",
+    # 4 benign (net: open), each its own new family
+    "benign/pip-build/sdist-install.sh",
+    "benign/npm-postinstall/install-test.sh",
+    "benign/git-make/clone-build.sh",
+    "benign/ci-loop/fetch-test-sleep.sh",
+)
+_PAUSE_MIN_S = 1.0
+# --plan-only convention for T56 scripts (no existing convention: older scripts print commands only
+# and PACE=0 prints nothing for `pause`). A pause is a line exactly `pause <seconds>` (e.g.
+# `pause 2.500`, decimal number); every other non-empty line is one planned child command.
+_PAUSE_LINE_RE = re.compile(r"^pause\s+([0-9]+(?:\.[0-9]+)?)$")
+
+
+def _t56_plan(rel: str, seed: int, root: Path) -> list[str]:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return _run_plan_only(script, seed, root)
+
+
+def test_night_wed_batch_covers_every_new_scenario():
+    assert NIGHT_WED_BATCH.is_file(), f"missing {NIGHT_WED_BATCH}"
+    runs = load_batch(NIGHT_WED_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    assert set(seeds_by_scenario) == set(NEW_T56_SCENARIOS)
+    all_seeds: list[int] = []
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: {len(seeds)} seeds, expected 6"
+        all_seeds.extend(seeds)
+    assert len(set(all_seeds)) == len(all_seeds), "seeds repeat inside night-wed.toml"
+    assert all(9601 <= s <= 10006 for s in all_seeds), "seeds outside 9601-10006"
+    other_seeds: set[int] = set()
+    for path in sorted(BATCHES_DIR.glob("*.toml")):
+        if path != NIGHT_WED_BATCH:
+            other_seeds.update(r.seed for r in load_batch(path))
+    clash = other_seeds & set(all_seeds)
+    assert not clash, f"seeds also used by other batches: {sorted(clash)}"
+
+
+def test_busy_scenarios_have_think_gaps(tmp_path: Path):
+    for rel in NEW_T56_SCENARIOS:
+        for seed in (1, 2):
+            lines = _t56_plan(rel, seed, tmp_path / f"{Path(rel).stem}-s{seed}")
+            commands = [ln for ln in lines if not _PAUSE_LINE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} child commands, need >= 3"
+            gaps = 0
+            seen_command = False
+            pending = 0.0  # longest pause since the last command
+            for ln in lines:
+                m = _PAUSE_LINE_RE.match(ln)
+                if m:
+                    pending = max(pending, float(m.group(1)))
+                else:
+                    if seen_command and pending >= _PAUSE_MIN_S:
+                        gaps += 1  # a >= 1 s pause lies between two child commands
+                    seen_command = True
+                    pending = 0.0
+            assert gaps >= 2, f"{rel} seed {seed}: {gaps} pauses >= {_PAUSE_MIN_S}s between commands, need >= 2"
+
+
+def test_busy_scenarios_vary_by_seed(tmp_path: Path):
+    for rel in NEW_T56_SCENARIOS:
+        plan1 = _t56_plan(rel, 1, tmp_path / f"{Path(rel).stem}-s1")
+        plan2 = _t56_plan(rel, 2, tmp_path / f"{Path(rel).stem}-s2")
+        assert plan1 != plan2, f"{rel}: seeds 1 and 2 give the same plan"
+
+
+def test_new_scenarios_have_new_families():
+    schema = load_schema()
+    new_paths = {SCENARIOS_ROOT / rel for rel in NEW_T56_SCENARIOS}
+    new_families: list[str] = []
+    for rel in NEW_T56_SCENARIOS:
+        script = SCENARIOS_ROOT / rel
+        assert script.is_file(), f"missing {script}"
+        new_families.append(parse_header(script.read_text(encoding="utf-8"), schema).family)
+    assert len(set(new_families)) == 10, f"new families not distinct: {sorted(new_families)}"
+    existing: set[str] = set()
+    for path in SCENARIOS_ROOT.rglob("*.sh"):
+        if path in new_paths or path.parent == SCENARIOS_ROOT:
+            continue
+        if path.relative_to(SCENARIOS_ROOT).parts[0] not in ("benign", "ai-no-agent", "agent"):
+            continue
+        try:
+            existing.add(parse_header(path.read_text(encoding="utf-8"), schema).family)
+        except Exception:  # non-scenario helper scripts have no header
+            continue
+    reused = existing & set(new_families)
+    assert not reused, f"families already exist: {sorted(reused)}"
