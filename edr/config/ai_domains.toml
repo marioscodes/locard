@@ -36,6 +36,14 @@ source = "Gemini API reference, https://generativelanguage.googleapis.com/v1beta
 # Real agent domains: listed, never faked (no `address`, E51). Seen in recordings, so they are
 # real AI endpoints that taint (E66) and the realism report need to know about.
 
+[domains."api.individual.githubcopilot.com"]
+vendor = "GitHub"
+source = "GitHub Copilot CLI 1.0.112 model API: seen in recordings copilot-*-s3101..s3807 (Tue 17, DNS by the copilot process itself); CNAME api.githubcopilot.com -> glb-*.github.com, a GitHub load balancer shared with cafe.github.com, so it relies on per-process DNS attribution (E89). Business/enterprise plans use other api.*.githubcopilot.com names (unverified, not listed)"
+
+[domains."api.githubcopilot.com"]
+vendor = "GitHub"
+source = "CNAME target of api.individual.githubcopilot.com in the same recordings (Tue 17); listed so a resolver that reports the CNAME name still matches"
+
 [domains."mcp-proxy.anthropic.com"]
 vendor = "Anthropic"
 source = "Seen in the 2 Claude Code 2.1.325 probe recordings claude-probe-*-1 (E49 (1)), next to api.anthropic.com; Claude Code's MCP proxy. Enrolls like api.anthropic.com (its own IPs; checked by test_replay_claude_mcp_proxy)"

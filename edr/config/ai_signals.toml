@@ -100,6 +100,10 @@ source = "unverified: llm docs (llm.datasette.io/en/stable/setup.html): keys sav
 paths = ["~/.config/github-copilot/hosts.json", "~/.config/github-copilot/apps.json"]
 source = "unverified: GitHub Copilot editor plugins (copilot.vim, copilot-language-server) keep the OAuth token here; from the plugins' source, not from official docs"
 
+[ai_config.copilot-cli]
+paths = ["~/.copilot/config.json"]
+source = "GitHub Copilot CLI 1.0.112: login stored here (plaintext when no keyring, seen in VM sim-1 Tue 17); opened ~23 times per run by copilot-runtime/copilot-cabi in recordings copilot-*-s3101..s3807"
+
 [ai_config.huggingface-token]
 paths = ["~/.cache/huggingface/token"]
 source = "huggingface_hub docs (huggingface.co/docs/huggingface_hub/package_reference/environment_variables): token stored at $HF_HOME/token, HF_HOME defaults to ~/.cache/huggingface"
