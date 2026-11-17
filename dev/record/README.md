@@ -7,10 +7,12 @@ We need a recording of a person doing normal developer work, to check that the s
 - Not macOS, not Windows.
 - Run everything from the repo root.
 
-Check first:
-```bash
-dev/record/desktop-session.sh check
-```
+> **Before you start**
+> 1. The Docker daemon is running (`docker info` works; on most distros `sudo systemctl start docker`).
+> 2. `dev/record/desktop-session.sh check` passes.
+> 3. About one minute after `start`, run `dev/record/desktop-session.sh verify` in another terminal. It must print `all six event types present`. If it prints `missing: ...` (for example `security_file_open`), stop the session and tell Marios: the recording would be useless.
+>
+> Docker Desktop (context `desktop-linux`) and rootless Docker: Tracee probably cannot watch your real kernel from there (Desktop runs containers in its own VM). Unverified; use Docker Engine. `check` warns about Docker Desktop.
 
 ## Privacy checklist (read before you start)
 The recording lists, for the whole machine: every program started **with its arguments**, every file opened (names, not contents), every network connection.
@@ -40,6 +42,8 @@ dev/record/desktop-session.sh start --who yourname --apps "vscode,firefox,git,do
 `--who` is 1-20 characters of `a-z 0-9 -`. `stop` finishes early and packs; to pack again later run `dev/record/desktop-session.sh pack`. Two sessions on the same day are fine (the name has the time).
 
 The script prints the archive name (`desktop-NAME-DATE.tar.zst` or `.tar.gz`; agent sessions have `-agent-` in it), its size and SHA-256.
+
+`verify [NAME]` counts events per type in the newest (or named) recording; it exits 3 when a type is missing. `pack` runs it first and shows the result, but still packs.
 
 ## Sending it
 Send the archive printed last (one per session, so two in total) to **Marios directly** (message or e-mail him). Not git, not a shared drive, not a chat group. Raw recordings never go in git.

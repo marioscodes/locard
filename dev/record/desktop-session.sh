@@ -5,15 +5,16 @@
 #   desktop-session.sh check
 #   desktop-session.sh start --who NAME --apps "vscode,firefox,docker" [--minutes 60] [--agent NAME]
 #                            [--notes "..."] [--yes] [--dry-run]
-#   desktop-session.sh stop  [--dry-run]     stops Tracee, then packs the recording
-#   desktop-session.sh pack  [NAME] [--dry-run]
+#   desktop-session.sh stop  [NAME] [--dry-run]   stops Tracee, then packs the recording
+#   desktop-session.sh pack  [NAME] [--dry-run]   runs verify first, then packs
+#   desktop-session.sh verify [NAME]              counts events per type; exit 3 if one is missing
 #
 # Why a wrapper: teammates should not have to know tracee.sh's labels (META_EXTRA) or file names.
 # --dry-run prints what would run and touches nothing. REC_DIR (default ~/recordings) is where files go.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TRACEE_SH="$HERE/../vm/tracee.sh"
+TRACEE_SH="${TRACEE_SH:-$HERE/../vm/tracee.sh}"
 REC_DIR="${REC_DIR:-$HOME/recordings}"
 export REC_DIR
 
@@ -22,7 +23,12 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # tracee.sh needs jq to write the session file; without it the error it gives is misleading.
 need_jq() { command -v jq >/dev/null 2>&1 || die "jq is missing: install it (dnf install jq / apt install jq)"; }
 
-usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+# Tracee talks to the Docker daemon; with the daemon down, "Recording..." would be a lie.
+need_docker_daemon() {
+  docker info >/dev/null 2>&1 || die "the Docker daemon is not running or not reachable: start it (systemctl start docker) and make sure your user is in the docker group"
+}
+
+usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 cmd_check() {
   [[ "$(uname -s)" == Linux ]] || die "Linux only (macOS and Windows are not supported)"
@@ -34,6 +40,14 @@ cmd_check() {
   else echo "docker:  NOT INSTALLED. Tracee cannot run without Docker."; exit 1; fi
   need_jq
   echo "jq:      ok"
+  need_docker_daemon
+  local ctx
+  ctx="$(docker context show 2>/dev/null || true)"
+  echo "docker context: ${ctx:-unknown}"
+  # Unverified: Docker Desktop's VM has its own kernel, so Tracee would not see this machine.
+  if [[ "$ctx" == desktop-* ]]; then
+    echo "WARNING: Docker Desktop runs containers (and so Tracee) in its own VM, not on this kernel. The recording would miss your real activity. Use Docker Engine instead."
+  fi
   [[ -r /sys/kernel/btf/vmlinux ]] || echo "BTF:     MISSING. Tracee cannot run on this kernel."
   "$TRACEE_SH" check
 }
@@ -67,6 +81,7 @@ cmd_start() {
   [[ -z "$agent" || "$agent" =~ ^[a-z0-9-]{1,20}$ ]] || die "--agent must be 1-20 characters of a-z, 0-9 and -"
   [[ "$minutes" =~ ^[0-9]+$ && "$minutes" -ge 1 && "$minutes" -le 240 ]] || die "--minutes must be 1-240"
 
+  [[ $dry == 1 ]] || need_docker_daemon
   if [[ $yes != 1 ]]; then
     cat <<'TXT'
 This records, for the WHOLE machine, until it stops:
@@ -111,6 +126,7 @@ TXT
   echo "Recording $name for $minutes minutes. Work normally, in other windows."
   echo "This terminal stays busy until the time is up; the archive is packed and printed at the end."
   echo "To finish early: run '$0 stop' in another terminal. Ctrl-C here leaves Tracee running."
+  echo "After a minute, run '$0 verify' in another terminal to check that all six event types arrive."
   META_EXTRA="$meta" "$TRACEE_SH" record "$name" "$secs"
   cmd_pack "$name"
 }
@@ -136,6 +152,8 @@ cmd_pack() {
   local ext=gz tool=(gzip -c)
   if command -v zstd >/dev/null 2>&1; then ext=zst; tool=(zstd -q -c); fi
   local archive="$REC_DIR/$name.tar.$ext"
+  echo "verify:"
+  cmd_verify "$name" || true   # report only: a missing type must not stop the packing
   echo "archive: $archive"
   echo "members: $name.ndjson $name.meta.json"
   if [[ $dry == 1 ]]; then
@@ -148,11 +166,58 @@ cmd_pack() {
   echo "send this file to Marios directly (not git, not a shared drive)"
 }
 
+# The six event types Tracee records. Source: edr/tracee/policy.yaml (keep in sync).
+SIX_TYPES=(sched_process_fork sched_process_exec sched_process_exit security_file_open security_socket_connect net_packet_dns)
+
+cmd_verify() {
+  local name="${1:-}"
+  if [[ -z "$name" ]]; then
+    local newest
+    newest="$(ls -1t "$REC_DIR"/desktop-*.ndjson 2>/dev/null | head -n1 || true)"
+    [[ -n "$newest" ]] || die "no desktop-*.ndjson in $REC_DIR"
+    name="$(basename "$newest" .ndjson)"
+  fi
+  [[ "$name" =~ ^desktop-[a-z0-9-]+$ ]] || die "bad recording name: $name"
+  [[ -f "$REC_DIR/$name.ndjson" ]] || die "missing $name.ndjson in $REC_DIR"
+  command -v python3 >/dev/null 2>&1 || die "python3 is missing"
+  # One pass, line by line (recordings are big): count eventName per line, print one line per type.
+  # Exit status 3 when any type has count 0.
+  python3 - "$REC_DIR/$name.ndjson" "${SIX_TYPES[@]}" <<'PY'
+import json, sys
+path, types = sys.argv[1], sys.argv[2:]
+counts = dict.fromkeys(types, 0)
+with open(path, encoding="utf-8", errors="replace") as f:
+    for line in f:
+        try:
+            n = json.loads(line).get("eventName")
+        except (ValueError, AttributeError):
+            continue
+        if n in counts:
+            counts[n] += 1
+for t in types:
+    print(f"{t}: {counts[t]}")
+missing = [t for t in types if counts[t] == 0]
+if missing:
+    print("missing: " + " ".join(missing))
+    sys.exit(3)
+print("all six event types present")
+PY
+}
+
 cmd_stop() {
-  local dry=0
-  [[ "${1:-}" == --dry-run ]] && dry=1
+  local dry=0 name=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry=1; shift ;;
+      -*) die "unknown option: $1" ;;
+      *) name="$1"; shift ;;
+    esac
+  done
   if [[ $dry == 1 ]]; then echo "dry run: $TRACEE_SH stop"; else "$TRACEE_SH" stop; fi
-  cmd_pack "$@"
+  local args=()
+  [[ -z "$name" ]] || args+=("$name")
+  [[ $dry == 0 ]] || args+=(--dry-run)
+  cmd_pack "${args[@]}"
 }
 
 [[ $# -ge 1 ]] || usage 1
@@ -162,6 +227,7 @@ case "$sub" in
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
   pack) cmd_pack "$@" ;;
+  verify) cmd_verify "$@" ;;
   -h|--help|help) usage 0 ;;
   *) usage 1 ;;
 esac
