@@ -362,6 +362,13 @@ _SAFE_NAME = re.compile(r"[A-Za-z0-9._+:-]{1,64}")
 # events.py docstring), chosen as a margin, not measured.
 _LATE_AFTER_EXIT_NS = 10_000_000
 
+# E130: a thread's Exit (tid != pid) gets a wider limit. Measured: such an
+# Exit arrived 11.3-11.7 ms after its process's exit in 5 Claude Code runs and
+# 11.2-11.8 ms in 3 of 33 Copilot CLI runs. 25 ms is ~2x the worst seen.
+# The cause (kernel timing, since two unrelated runtimes show the same delay)
+# is an inference, unverified.
+_LATE_THREAD_EXIT_NS = 25_000_000
+
 
 @dataclass
 class Node:
@@ -632,5 +639,8 @@ class ProcessTree:
             node.entity_id = ev.entity_id  # first own event of this node
         elif ev.entity_id != node.entity_id:
             self.stats.entity_mismatches += 1
-        if node.exited_ns is not None and ev.ts_ns - node.exited_ns > _LATE_AFTER_EXIT_NS:
+        # E130: decided on tid != pid (a non-leader thread), not on process_exit.
+        is_thread_exit = isinstance(ev, Exit) and ev.tid != ev.pid
+        limit = _LATE_THREAD_EXIT_NS if is_thread_exit else _LATE_AFTER_EXIT_NS
+        if node.exited_ns is not None and ev.ts_ns - node.exited_ns > limit:
             self.stats.late_events += 1

@@ -248,6 +248,32 @@ def test_event_after_exit_reaches_dead_node():
     assert tree.get(ProcKey(205, 12)) is None
 
 
+def _exited_process_tree() -> tuple[ProcessTree, ProcKey]:
+    tree = ProcessTree()
+    p_key = ProcKey(200, 10)
+    tree.apply(exec_(t=10, proc=p_key, path="/usr/bin/git", argv=["git"]))
+    tree.apply(exit_(t=1_000_000_000, proc=p_key, process_exit=True))
+    return tree, p_key
+
+
+def test_thread_exit_within_25ms_not_late():
+    tree, p_key = _exited_process_tree()
+    tree.apply(replace(exit_(t=1_011_500_000, proc=p_key, tid=205, process_exit=False), thread_start_ns=12))
+    assert tree.stats.late_events == 0
+
+
+def test_thread_exit_after_25ms_late():
+    tree, p_key = _exited_process_tree()
+    tree.apply(replace(exit_(t=1_026_000_000, proc=p_key, tid=205, process_exit=False), thread_start_ns=12))
+    assert tree.stats.late_events == 1
+
+
+def test_other_events_keep_10ms():
+    tree, p_key = _exited_process_tree()
+    tree.apply(open_(t=1_011_000_000, proc=p_key, path="/etc/hosts"))
+    assert tree.stats.late_events == 1
+
+
 def test_fork_for_existing_key_updates_node():
     tree = ProcessTree()
     parent_key = ProcKey(100, 1)
