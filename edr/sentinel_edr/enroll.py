@@ -16,11 +16,13 @@ The three signals (E39), each reported by a LABEL, never a path (E34):
 - ``ai_domain``: a ``Connect`` to an IP that the netmap (T5) learned from a DNS answer for an AI
   domain in ``ai_domains.toml``, matched exactly or as a subdomain (``eu.api.openai.com``).
   The label is the listed domain, so an attacker-chosen host name never becomes a label.
-- ``model_file``: a ``FileOpen`` of a file with a model suffix (``.gguf``). When a file reader
-  is injected (the live sensor), the file's first bytes must also match the format's magic.
-  Replays only have the path, so they trust the suffix. So does a live check that cannot read
-  enough bytes (file missing, or still being written and shorter than the magic, E60): we
-  can't tell it is not a model, and missing an AI tree costs more than scoring an extra one.
+- ``model_file``: a ``FileOpen`` of a file matching a model suffix (``.gguf``) or path pattern
+  (such as Ollama blobs, E107). When a file reader is injected (the live sensor), the file's
+  first bytes (at most 8 bytes) must also match the format's magic. Replays pass no reader so
+  they stay deterministic (E39) and trust the path rule. So does a live check that cannot read
+  enough bytes (file missing, permission denied, or still being written and shorter than the
+  magic, E60, E126), logging one warning per sensor: a missed AI tree is worse than scoring
+  one extra tree (E5).
 - ``ai_config``: a ``FileOpen`` of a known AI tool's config or credentials file. It replaces
   "AI key name in the environment": Tracee doesn't record the environment, and recording it
   would put secret values into the recordings.
@@ -41,8 +43,10 @@ from __future__ import annotations
 import fnmatch
 import ipaddress
 import logging
+import os
 import posixpath
 import re
+import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -67,9 +71,41 @@ LOCAL_AI = "local_ai"
 # whether the demo machines have any).
 _HOME_PREFIX = re.compile(r"^(?:/root|/home/[^/]+)/")
 
+# E126 (T40b card): live magic checks read at most 8 bytes so they never read file contents.
+MAX_MAGIC_READ_BYTES = 8
+
 # Reads `size` bytes at `offset` of a file; returns None if the file can't be read.
-# Injected by the live sensor only; replays pass nothing (E39).
+# Injected by the live sensor only; replays pass nothing so replays stay deterministic (E39).
 FileReader = Callable[[str, int, int], bytes | None]
+
+
+def read_file_head(path: str, offset: int, size: int) -> bytes | None:
+    """Read at most ``min(size, 8)`` bytes from ``offset``, or None on ``OSError`` (E126).
+
+    Used only by live sources so the sensor can verify model-file magic bytes without reading
+    file contents; replays pass no reader so they stay deterministic (E39).
+    Opens non-blocking and reads regular files only, so a FIFO or device named like a model file
+    can't block the sensor (source: review 2a, reproduced with mkfifo; sure).
+    O_NOCTTY: a tty opened by a session leader without it becomes its controlling terminal, and
+    closing it would SIGHUP the sensor (source: open(2); reproduced by the reviewer; sure).
+    Pre-open stat: a device's driver open can have side effects, e.g. /dev/watchdog (unverified
+    on our machines); stat follows symlinks, so a symlink to a regular file still works.
+    """
+    to_read = min(max(size, 0), MAX_MAGIC_READ_BYTES)
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.pread(fd, to_read, offset)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 # --- rules -----------------------------------------------------------------------------------
@@ -308,18 +344,35 @@ def _model_file_matches(rule: ModelFileRule, norm_path: str) -> bool:
     return False
 
 
-def _model_file_label(rules: AiSignalRules, path: str, read: FileReader | None) -> str | None:
+def _model_file_label(
+    rules: AiSignalRules,
+    path: str,
+    read: FileReader | None,
+    on_unreadable: Callable[[str], None] | None = None,
+) -> str | None:
+    """Return the matching model-file rule's label for ``path``, or None.
+
+    Replays pass ``read=None`` so they stay deterministic (E39) and trust the path rule.
+    In live mode, if the reader raises ``OSError``, returns ``None``, or returns fewer bytes
+    than the magic needs (E60, E126), we trust the path rule (a missed AI tree is worse than
+    scoring one extra tree, E5) and notify ``on_unreadable`` so the sensor logs once.
+    """
     norm_path = posixpath.normpath(path)
     for rule in rules.model_files:
         if not _model_file_matches(rule, norm_path):
             continue
         if read is None or not rule.magic:
             return rule.label  # replay, or a format with no magic: trust the suffix/pattern (E39)
-        head = read(path, rule.magic_offset, len(rule.magic))
+        try:
+            head = read(path, rule.magic_offset, len(rule.magic))
+        except OSError:
+            head = None
         if head is None or len(head) < len(rule.magic):
             # Live, but the file is gone, unreadable, or too short to judge (a model still being
-            # written has fewer bytes than the magic needs; E60). Trust the suffix: a missed AI
-            # tree is worse than scoring one extra tree (enrollment is a gate, E5).
+            # written has fewer bytes than the magic needs; E60). Trust the suffix/pattern: a
+            # missed AI tree is worse than scoring one extra tree (enrollment is a gate, E5).
+            if on_unreadable is not None:
+                on_unreadable(rule.label)
             return rule.label
         if head == rule.magic:
             return rule.label
@@ -357,12 +410,13 @@ class Enrollment:
         tree: ProcessTree,
         netmap: NetMap,
         rules: AiSignalRules,
-        read_file: FileReader | None = None,  # live sensor only (E39)
+        read_file: FileReader | None = None,  # live sensor only; None keeps replays deterministic (E39)
     ) -> None:
         self._tree = tree
         self._netmap = netmap
         self._rules = rules
         self._read_file = read_file
+        self._warned_unreadable_model = False  # E126: warn at most once per sensor
         self._roots: dict[ProcKey, list[Signal]] = {}  # top enrolled roots -> their signals
         self._seen: set[tuple[ProcKey, str, str]] = set()  # (process, kind, label) already signalled
 
@@ -431,7 +485,12 @@ class Enrollment:
             label = _ai_config_label(self._rules, ev.pathname)
             if label is not None:
                 return [(AI_CONFIG, label)]
-            label = _model_file_label(self._rules, ev.pathname, self._read_file)
+            label = _model_file_label(
+                self._rules,
+                ev.pathname,
+                self._read_file,
+                on_unreadable=self._warn_unreadable_model,
+            )
             if label is not None:
                 return [(MODEL_FILE, label)]
         if isinstance(ev, EnvKey):
@@ -442,6 +501,17 @@ class Enrollment:
                 if rule.names & ev_names
             ]
         return []
+
+    def _warn_unreadable_model(self, label: str) -> None:
+        # E126: warn once per sensor so unreadable model blobs (e.g. owned by ollama) do not
+        # flood logs; never log the path or file contents.
+        if not self._warned_unreadable_model:
+            self._warned_unreadable_model = True
+            log.warning(
+                "enroll: cannot verify %s magic (unreadable or short read); "
+                "trusting path rule for model files",
+                label,
+            )
 
     def _ancestors(self, key: ProcKey) -> list[ProcKey]:
         """``key`` and its ancestors, nearest first, through the tree's parent links."""

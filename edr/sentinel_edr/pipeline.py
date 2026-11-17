@@ -39,6 +39,7 @@ from sentinel_edr.enroll import (
     MODEL_FILE,
     AiSignalRules,
     Enrollment,
+    FileReader,
     Signal,
     load_ai_signal_rules,
 )
@@ -90,7 +91,13 @@ class Pipeline:
         detectors: Sequence[Detector] = (),
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
+        read_file: FileReader | None = None,
     ) -> None:
+        """Initialise the detection pipeline.
+
+        ``read_file`` is passed by live sources so ``Enrollment`` verifies model-file magic
+        bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic (E39, E126).
+        """
         self._agent_id = agent_id
         self._policy_version = policy_version
         self._prune_every_ns = prune_every_ns
@@ -118,7 +125,12 @@ class Pipeline:
         self.tree = ProcessTree()
         # E66: protect every AI destination (including enroll=false shared Google domains).
         self._netmap = NetMap(protect=lambda name: ai_rules.ai_destination_for(name) is not None)
-        self._enroll = Enrollment(self.tree, self._netmap, ai_rules)
+        self._enroll = Enrollment(
+            self.tree,
+            self._netmap,
+            ai_rules,
+            read_file=read_file,
+        )
         self._canary = CanaryWatch(canary_rules, self.tree, root_of=self._enroll.root_of)
         self._taint = TaintWatch(
             sensitive_rules,

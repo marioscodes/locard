@@ -850,3 +850,120 @@ def test_local_ai_ports_have_sources():
         assert isinstance(entry.get("source"), str) and entry["source"].strip(), (
             f"local_ai.{label}: missing source"
         )
+
+
+# --- T40b: live GGUF magic check --------------------------------------------------------------
+
+
+def test_reader_reads_at_most_8_bytes(tmp_path: Path):
+    from sentinel_edr.enroll import read_file_head
+
+    large = tmp_path / "large.gguf"
+    large.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 4096)
+
+    head = read_file_head(str(large), 0, 64)
+    assert head is not None
+    assert len(head) <= 8
+    assert head.startswith(b"GGUF")
+
+    exact = read_file_head(str(large), 0, 8)
+    assert exact == b"GGUF\x03\x00\x00\x00"
+
+
+def test_read_file_head_fifo_returns_none(tmp_path: Path):
+    import os
+    import threading
+
+    from sentinel_edr.enroll import read_file_head
+
+    fifo = tmp_path / "x.gguf"
+    os.mkfifo(fifo)
+
+    result: list[bytes | None] = []
+    worker = threading.Thread(
+        target=lambda: result.append(read_file_head(str(fifo), 0, 8)), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=2)
+    blocked = worker.is_alive()
+    if blocked:
+        # Release a reader stuck in open() by opening the write end, so the thread can finish.
+        try:
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+        except OSError:
+            pass
+        worker.join(timeout=1)
+
+    assert not blocked, "read_file_head blocked on a FIFO with no writer"
+    assert result == [None]
+
+
+def test_ipv4_mapped_loopback_is_local_ai():
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    sig = _step(tree, netmap, enroll, connect(t=11, proc=n, addr="::ffff:127.0.0.1", port=11434))
+
+    assert sig == Signal(kind="local_ai", label="ollama", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
+
+
+def test_read_file_head_tty_does_not_become_ctty(tmp_path: Path):
+    import os
+    import subprocess
+    import sys
+
+    master_fd, slave_fd = os.openpty()
+    try:
+        link = tmp_path / "m.gguf"
+        link.symlink_to(os.ttyname(slave_fd))
+        script = (
+            "import json, pathlib, sys; "
+            "from sentinel_edr.enroll import read_file_head; "
+            "res = read_file_head(sys.argv[1], 0, 8); "
+            "stat_text = pathlib.Path('/proc/self/stat').read_text(encoding='ascii'); "
+            "tty_nr = int(stat_text.rsplit(') ', 1)[1].split()[4]); "
+            "print(json.dumps({'result': None if res is None else repr(res), 'tty_nr': tty_nr}))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(link)],
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    finally:
+        for fd in (slave_fd, master_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    out = json.loads(proc.stdout.strip())
+    assert out["result"] is None
+    assert out["tty_nr"] == 0
+
+
+def test_read_file_head_never_opens_non_regular(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import os
+
+    import sentinel_edr.enroll as enroll
+
+    link = tmp_path / "m.gguf"
+    link.symlink_to("/dev/null")
+
+    real_open = os.open
+    opened: list[str] = []
+
+    def spy_open(path, flags, *args, **kwargs):
+        opened.append(os.fsdecode(os.fspath(path)))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(enroll.os, "open", spy_open)
+
+    assert enroll.read_file_head(str(link), 0, 8) is None
+    assert str(link) not in opened
+    assert str(link.resolve()) not in opened

@@ -547,3 +547,82 @@ def test_auto_missing_file_is_clean_error(
     assert len(err_lines) == 1, err_lines
     assert "error" in err_lines[0].lower()
     assert "Traceback" not in err_lines[0]
+
+
+def test_run_passes_reader_only_for_live_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sentinel_edr.__main__ as main_mod
+    import sentinel_edr.enroll as enroll_mod
+
+    assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
+    tracee_input = tmp_path / "tracee.ndjson"
+    tracee_input.write_text("", encoding="utf-8")
+
+    real_pipeline = main_mod.Pipeline
+    recorded_kwargs: list[dict[str, Any]] = []
+
+    def spy_pipeline(*args: Any, **kwargs: Any) -> Any:
+        recorded_kwargs.append(kwargs)
+        forward = {k: v for k, v in kwargs.items() if k != "read_file"}
+        return real_pipeline(*args, **forward)
+
+    def stub_run(
+        _settings: Any,
+        _source: Any,
+        build_pipeline: Any,
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> int:
+        build_pipeline("00000000-0000-0000-0000-000000000000")
+        return 0
+
+    monkeypatch.setattr(main_mod, "Pipeline", spy_pipeline)
+    monkeypatch.setattr(main_mod.runner, "run", stub_run)
+    monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]))
+    monkeypatch.setattr(main_mod, "build_canary_watch", lambda *a, **k: None)
+
+    state_dir = str(tmp_path / "state")
+    runs: list[tuple[str, list[str]]] = [
+        ("proc", ["run", "--source", "proc", "--dry-run", "--state-dir", state_dir]),
+        (
+            "tracee",
+            [
+                "run",
+                "--source",
+                "tracee",
+                "--input",
+                str(tracee_input),
+                "--dry-run",
+                "--state-dir",
+                state_dir,
+            ],
+        ),
+        (
+            "replay",
+            [
+                "run",
+                "--source",
+                "replay",
+                "--input",
+                str(SAMPLE),
+                "--dry-run",
+                "--state-dir",
+                state_dir,
+            ],
+        ),
+    ]
+
+    by_source: dict[str, dict[str, Any]] = {}
+    for source_name, argv in runs:
+        recorded_kwargs.clear()
+        rc = main_mod.main(argv)
+        assert rc == 0
+        assert len(recorded_kwargs) == 1
+        by_source[source_name] = recorded_kwargs[0]
+
+    expected_reader = getattr(enroll_mod, "read_file_head")
+    assert by_source["proc"].get("read_file") is expected_reader
+    assert by_source["tracee"].get("read_file") is expected_reader
+    assert by_source["replay"].get("read_file") is None

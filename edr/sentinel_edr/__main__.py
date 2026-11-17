@@ -28,6 +28,7 @@ from sentinel_edr import runner
 from sentinel_edr.client import EventQueue, ServerClient
 from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
 from sentinel_edr.config import config_path
+from sentinel_edr.enroll import read_file_head
 from sentinel_edr.events import AnyEvent
 from sentinel_edr.pipeline import Pipeline, default_detectors
 from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
@@ -237,6 +238,10 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         filtered = drop_pids(reordered, lambda: {own_pid}, stats=source_stats)
         source = _StatsSource(filtered, source_stats)
 
+        # E39, E126: live sources check model-file magic (at most 8 bytes); replay passes None
+        # so replays stay deterministic.
+        live_reader = read_file_head if chosen_source in ("tracee", "proc") else None
+
         def _build_pipeline(aid: str) -> Pipeline:
             pipeline = Pipeline(
                 agent_id=aid,
@@ -244,6 +249,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 config_dir=settings.config_dir,
                 detectors=default_detectors(settings.config_dir),
                 prune_grace_ns=settings.prune_grace_s * NS_PER_S,
+                read_file=live_reader,
             )
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
