@@ -44,3 +44,29 @@ Add an entry whenever a decision leaves a known gap or a "maybe later". Remove i
 - (Tue 17 22:40, advisor) **Second flaky agy test:** `test_inner_timeout_keeps_partial` (tests/test_agy_scenarios.py) failed in the T39c landing suite and 1 of 3 runs **alone** (not load); same family as `test_timeout_kill_137_maps_to_124` (also 1/3 alone). Both check a `.turns.json` written on a timeout/kill path: likely a race between the kill and the file write. Tooling only (agy recordings), not the sensor; mark `flaky` or fix after the freeze.
 
 - (Tue 17 ~22:50, T50 review, not fixed in the T50 fix round) **Taint v1 limits:** (1) a read deduped against destination A is not remembered, so a later first connect to B more than `read_first_window_s` after the read gives no flow; (2) one live connector per tree: a read only flows to the connector `_live_connector_for` picks, not to every live AI connection. Both miss an event; neither acts wrongly.
+
+## General TODO (after the hackathon / accelerator)
+
+Direction items from the Wed 18 evening discussion (advisor's proposals, Marios to decide; none is a task yet). Numbers from Tue 17 `perf-main` and Wed 18 Tracee busy-load samples.
+
+**Collector and language**
+- [ ] **Replace Tracee.** It is ~90% of the sensor's memory (211 MiB vs our 22-24 MiB), CPU 6.4% with spikes to 102% of one core under load, lost every `security_file_open` on a teammate's kernel 7.3.1, and needed T62's race/stale-file fixes. We use 6 of its events.
+- [ ] **First evaluate Tetragon** (Cilium; in-kernel filtering, JSON output; ~1 week). Overhead claims unverified on our workload.
+- [ ] **Otherwise a minimal custom collector** (libbpf in C or aya in Rust, CO-RE/BTF), only our events, with an in-kernel map of enrolled PIDs so uninteresting processes cost nothing. Cost: we own kernel compatibility.
+- [ ] Swap behind `events.py` (the reader boundary); existing recordings + replay tests check the new collector produces the same events.
+- [ ] **Keep detection in Python for now.** It is not the bottleneck and still changes weekly. Revisit Rust (single static binary, tamper resistance, no Python runtime on endpoints) once the detectors are stable; port the hot path (reader, tree, enrollment) first.
+
+**New events, by value**
+- [ ] **Traffic on open connections** (bytes and timing per send/recv; kprobes on `tcp_sendmsg`/`tcp_recvmsg` or a socket filter). Fixes connection reuse hiding the "ask" turns (B25x: Copilot), gives taint a volume ("read 40 KB, sent 41 KB"). Sizes and times only, never content.
+- [ ] **Sensor self-health** (lost events, detached probes, signals to the sensor): report degraded coverage (e.g. 0 file opens on a busy desktop) and tampering, next to the server's `sensor_silent`. Was the unwritten B28.
+- [ ] **File writes, renames, deletes** (`security_file_open` write flags, `security_inode_rename`/`unlink`): the "act" of agents that edit in-process without children (VS Code-hosted), and destructive actions as a risk event.
+- [ ] **TLS SNI from the ClientHello**: destination names when DNS is invisible (DNS over HTTPS, answers cached before the sensor started).
+- [ ] GPU device opens (`/dev/nvidia*`, `/dev/dri/renderD*`, `/dev/kfd`) as a local-model signal: a rule in `ai_signals.toml`, file opens already exist.
+- [ ] Unix socket connects, especially `/var/run/docker.sock` (an agent driving Docker is effectively root).
+- [ ] `bind`/`listen` to see local model servers start (Ollama 11434).
+- [ ] Namespace/cgroup changes so agents in dev containers keep their tree.
+- [ ] `ptrace` / `process_vm_readv` (reading another process's memory): rare, strong.
+
+**Method**
+- [ ] B29 (vendor AND B25y) on fresh held-out data.
+- [ ] Real-desktop data at scale (false alarms per host-hour on real machines, more unseen agents): B25v's dataset answer says the corpus cannot support a general detector yet.
