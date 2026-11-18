@@ -13,6 +13,7 @@
 # gcc from the VM image), `make test` when the repo has a test target, and a clean rebuild with
 # other CFLAGS. Whether each repo's Makefile has a `test` target is unverified: the script checks
 # with `make -n test` first and falls back to plain `make -k`.
+# `make test` gets PYTHON=python3 (the VM has no `python`) and `|| true`: a failing repo test must not end the run.
 # The SEED picks the repo, the CFLAGS and the number of rebuilds.
 # `--plan-only` prints the planned commands and `pause <seconds>` lines; nothing runs, no network.
 # Runs as dev because a person runs this (only agents run as `agent`, dev/vm/README.md).
@@ -66,7 +67,7 @@ for (( i = 0; i < builds; i++ )); do
   gap short
   run "CFLAGS='${flag_sets[$i]}' make"
   gap think
-  run "if make -n test >/dev/null 2>&1; then make test; else make -k; fi"
+  run "if make -n test >/dev/null 2>&1; then make test PYTHON=python3 || true; else make -k || true; fi"
   gap default
 done
 run "ls -l"
