@@ -15,6 +15,7 @@ from sentinel_edr.netmap import NetMap
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
+from tests.recordings import meta_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 SENSITIVE_PATH = EDR_ROOT / "config" / "sensitive.toml"
@@ -119,7 +120,7 @@ def _raw_label_entries(data: dict) -> dict[str, dict]:
 
 def _recordings_for_class(rec_class: str) -> list[tuple[Path, Path]]:
     found: list[tuple[Path, Path]] = []
-    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+    for meta_path in meta_paths(RECORDINGS_DIR, "*.meta.json"):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("class") != rec_class:
             continue

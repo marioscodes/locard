@@ -21,12 +21,13 @@ from sentinel_edr.settings import Settings
 from sentinel_edr.sources import SourceStats, drop_pids, pick_source, reorder, replay_source, tracee_source
 from sentinel_edr.tree import ProcessTree
 from tests.factories import exec_, exit_, fork, open_
+from tests.recordings import recording_paths
 
 MS = 1_000_000
 SEC = 1_000_000_000
 
 RECORDINGS_DIR = Path(__file__).resolve().parents[1] / "recordings"
-RECORDINGS = sorted(RECORDINGS_DIR.glob("*.ndjson"))
+RECORDINGS = recording_paths(RECORDINGS_DIR, "*.ndjson")
 
 
 class _FakeClock:

@@ -17,6 +17,7 @@ from sentinel_edr.events import AnyEvent, ProcKey
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import Node
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
+from tests.recordings import meta_paths, recording_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 RECORDINGS_DIR = EDR_ROOT / "recordings"
@@ -83,7 +84,7 @@ class _FakeDetector:
 
 def _recordings_for_class(rec_class: str) -> list[tuple[Path, Path]]:
     found: list[tuple[Path, Path]] = []
-    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+    for meta_path in meta_paths(RECORDINGS_DIR, "*.meta.json"):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("class") != rec_class:
             continue
@@ -375,7 +376,7 @@ def test_replay_benign_no_payloads() -> None:
 
 
 def test_replay_all_payloads_validate() -> None:
-    recordings = sorted(RECORDINGS_DIR.glob("*.ndjson")) if RECORDINGS_DIR.exists() else []
+    recordings = recording_paths(RECORDINGS_DIR, "*.ndjson") if RECORDINGS_DIR.exists() else []
     if not recordings:
         pytest.skip("needs recordings in edr/recordings/")
 
@@ -613,8 +614,8 @@ def test_pipeline_local_model_once() -> None:
 
 
 def test_replay_real_agents_detected() -> None:
-    claude_paths = sorted(RECORDINGS_DIR.glob("claude-probe-*.ndjson")) if RECORDINGS_DIR.exists() else []
-    agy_paths = sorted(RECORDINGS_DIR.glob("agy-manual-*.ndjson")) if RECORDINGS_DIR.exists() else []
+    claude_paths = recording_paths(RECORDINGS_DIR, "claude-probe-*.ndjson") if RECORDINGS_DIR.exists() else []
+    agy_paths = recording_paths(RECORDINGS_DIR, "agy-manual-*.ndjson") if RECORDINGS_DIR.exists() else []
     if not claude_paths and not agy_paths:
         pytest.skip("needs claude-probe-* / agy-manual-* recordings in edr/recordings/")
 

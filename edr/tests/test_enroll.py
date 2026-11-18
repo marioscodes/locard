@@ -19,6 +19,7 @@ from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
+from tests.recordings import meta_paths, recording_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 RULES_PATH = EDR_ROOT / "config" / "ai_signals.toml"
@@ -62,7 +63,7 @@ def _load_domain_matcher(domains_path: Path = DOMAINS_PATH) -> Callable[[str], b
 
 def _night1_recordings(rec_class: str) -> list[tuple[Path, dict, Path]]:
     found: list[tuple[Path, dict, Path]] = []
-    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+    for meta_path in meta_paths(RECORDINGS_DIR, "*.meta.json"):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("class") != rec_class:
             continue
@@ -619,7 +620,7 @@ def test_enroll_resolver_thread_counts():
 
 
 def test_replay_net_google_apis_not_enrolled():
-    recordings = sorted(RECORDINGS_DIR.glob("net-google-apis-*.ndjson")) if RECORDINGS_DIR.exists() else []
+    recordings = recording_paths(RECORDINGS_DIR, "net-google-apis-*.ndjson") if RECORDINGS_DIR.exists() else []
     if not recordings:
         pytest.skip("needs net-google-apis-* recordings in edr/recordings/")
 

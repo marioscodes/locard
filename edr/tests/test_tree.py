@@ -9,6 +9,7 @@ from sentinel_edr.events import Fork, ProcKey
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import Node, ProcessTree
 from tests.factories import exec_, exit_, fork, open_
+from tests.recordings import recording_paths
 
 
 def test_fork_creates_child_linked_to_parent():
@@ -350,7 +351,7 @@ def test_stats_count_entity_mismatch():
 
 
 RECORDINGS_DIR = Path(__file__).resolve().parents[1] / "recordings"
-RECORDINGS = sorted(RECORDINGS_DIR.glob("*.ndjson"))
+RECORDINGS = recording_paths(RECORDINGS_DIR, "*.ndjson")
 
 
 @pytest.mark.skipif(not RECORDINGS, reason="needs edr/recordings/*.ndjson")

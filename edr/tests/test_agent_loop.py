@@ -22,6 +22,7 @@ from sentinel_edr.netmap import NetMap
 from sentinel_edr.reader import replay
 from sentinel_edr.tree import Node, ProcessTree
 from tests.factories import exec_, fork, open_
+from tests.recordings import meta_paths, recording_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = EDR_ROOT / "config" / "agent_loop.toml"
@@ -70,7 +71,7 @@ def _recordings_for_classes(classes: set[str]) -> list[tuple[Path, Path]]:
     found: list[tuple[Path, Path]] = []
     if not RECORDINGS_DIR.exists():
         return found
-    for meta_path in sorted(RECORDINGS_DIR.glob("*.meta.json")):
+    for meta_path in meta_paths(RECORDINGS_DIR, "*.meta.json"):
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("class") not in classes:
             continue
@@ -326,8 +327,8 @@ def test_config_values_have_sources() -> None:
 
 
 def test_replay_real_agents() -> None:
-    claude_paths = sorted(RECORDINGS_DIR.glob("claude-probe-*-1.ndjson")) if RECORDINGS_DIR.exists() else []
-    agy_paths = sorted(RECORDINGS_DIR.glob("agy-manual-*-1.ndjson")) if RECORDINGS_DIR.exists() else []
+    claude_paths = recording_paths(RECORDINGS_DIR, "claude-probe-*-1.ndjson") if RECORDINGS_DIR.exists() else []
+    agy_paths = recording_paths(RECORDINGS_DIR, "agy-manual-*-1.ndjson") if RECORDINGS_DIR.exists() else []
     if not claude_paths and not agy_paths:
         pytest.skip("needs claude-probe-*-1 / agy-manual-*-1 recordings in edr/recordings/")
 
