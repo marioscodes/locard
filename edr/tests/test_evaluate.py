@@ -995,3 +995,131 @@ def test_save_split_table_keeps_loaded_families(tmp_path: Path) -> None:
         assert saved[key] == split, key
     assert "benign/benign-brand-new" in saved
     assert set(saved) == set(table) | {"benign/benign-brand-new"}
+
+
+# --- T66 / E162: close the final agent-loop window during replay ---
+
+
+def _write_tail_recording(tmp_path: Path) -> tuple[Path, dict]:
+    from tests.factories import connect, dns_answer, exec_, fork
+    from tests.test_lineage import BASE_TS, _to_tracee_line
+
+    root = (100, BASE_TS)
+    events = [
+        exec_(BASE_TS, root, "/usr/bin/node", ["node", "/usr/local/bin/claude"]),
+        dns_answer(BASE_TS + NS_PER_S // 4, root, "api.anthropic.com", "1.2.3.4"),
+        connect(BASE_TS + NS_PER_S // 2, root, "1.2.3.4"),
+    ]
+    # Six forks give S = 5 with the fixture's cap of 6 and delta of 2, above h = 4.
+    for index in range(6):
+        ts_ns = BASE_TS + NS_PER_S - 5 + index
+        events.append(fork(ts_ns, root, (200 + index, ts_ns)))
+
+    recording = tmp_path / "tail.ndjson"
+    recording.write_text("".join(_to_tracee_line(event) + "\n" for event in events), encoding="utf-8")
+    meta_path = recording.with_suffix(".meta.json")
+    meta_path.write_text(json.dumps(_scripted_meta("agent", "claude", 1)), encoding="utf-8")
+    return recording, json.loads(meta_path.read_text(encoding="utf-8"))
+
+
+def _tail_config(config_dir: Path, window_s: int) -> Path:
+    config_dir.mkdir()
+    for path in (EDR_ROOT / "config").glob("*.toml"):
+        shutil.copy2(path, config_dir / path.name)
+    # Pin a single-window alarm while keeping the production fusion threshold.
+    params = dict(window_s=window_s, median=0, mad=0, sigma_min=1, c=6, delta=2, h=4)
+    (config_dir / "agent_loop.toml").write_text(
+        "".join(f'[{name}]\nvalue = {value}\nsource = "test fixture"\n\n' for name, value in params.items()),
+        encoding="utf-8",
+    )
+    return config_dir
+
+
+def _observe_pipeline_ticks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from sentinel_edr.pipeline import Pipeline
+
+    ticks: list[int] = []
+    real_tick = Pipeline.tick
+
+    def record_tick(pipeline: Pipeline, now_ns: int) -> list[dict]:
+        ticks.append(now_ns)
+        return real_tick(pipeline, now_ns)
+
+    monkeypatch.setattr(Pipeline, "tick", record_tick)
+    return ticks
+
+
+def test_replay_closes_last_window(tmp_path: Path) -> None:
+    from sentinel_edr.pipeline import Pipeline
+    from sentinel_edr.reader import replay
+
+    recording, meta = _write_tail_recording(tmp_path)
+    config_dir = _tail_config(tmp_path / "config", window_s=5)
+    events = replay(recording)
+    live = Pipeline(
+        agent_id="00000000-0000-4000-8000-000000000000",
+        policy_version=lambda: 1,
+        config_dir=config_dir,
+        detectors=None,
+    )
+    payloads = []
+    for event in events:
+        payloads.extend(live.feed(event))
+    assert not any(payload["event_type"] == "agent_detected" for payload in payloads)
+
+    tail_payloads = [
+        payload
+        for step in range(1, 6)
+        for payload in live.tick(events[-1].ts_ns + step * NS_PER_S)
+        if payload["event_type"] == "agent_detected"
+    ]
+    assert len(tail_payloads) == 1
+    assert any(item["detector"] == "agent_loop" for item in tail_payloads[0]["evidence"])
+
+    result = evaluate_mod.evaluate_recording(recording, meta, uid_map={}, config_dir=config_dir)
+    assert result.payloads_by_type.get("agent_detected", 0) == len(tail_payloads)
+
+
+def test_tail_is_one_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.reader import replay
+
+    recording, meta = _write_tail_recording(tmp_path)
+    window_s = 5
+    config_dir = _tail_config(tmp_path / "config", window_s)
+    last_ns = replay(recording)[-1].ts_ns
+    ticks = _observe_pipeline_ticks(monkeypatch)
+
+    evaluate_mod.evaluate_recording(recording, meta, uid_map={}, config_dir=config_dir)
+
+    # Recording end is on the one-second cadence. There must be no tick for a later window.
+    assert [ts for ts in ticks if ts > last_ns] == [
+        last_ns + step * NS_PER_S for step in range(1, window_s + 1)
+    ]
+
+
+def test_tail_does_not_change_duration(tmp_path: Path) -> None:
+    from sentinel_edr.reader import replay
+
+    recording, meta = _write_tail_recording(tmp_path)
+    config_dir = _tail_config(tmp_path / "config", window_s=5)
+    events = replay(recording)
+
+    result = evaluate_mod.evaluate_recording(recording, meta, uid_map={}, config_dir=config_dir)
+
+    assert result.duration_ns == events[-1].ts_ns - events[0].ts_ns
+
+
+def test_tail_uses_scored_config_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sentinel_edr.reader import replay
+
+    recording, meta = _write_tail_recording(tmp_path)
+    last_ns = replay(recording)[-1].ts_ns
+    ticks = _observe_pipeline_ticks(monkeypatch)
+    tail_lengths = []
+    for window_s in (3, 7):
+        config_dir = _tail_config(tmp_path / f"config-{window_s}", window_s)
+        ticks.clear()
+        evaluate_mod.evaluate_recording(recording, meta, uid_map={}, config_dir=config_dir)
+        tail_lengths.append(ticks[-1] - last_ns)
+
+    assert tail_lengths == [3 * NS_PER_S, 7 * NS_PER_S]

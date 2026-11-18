@@ -26,6 +26,9 @@ Why it is built this way:
   reported per model (``claude-haiku``, ``claude-sonnet``) plus a combined ``claude`` line (E136).
 - **One root-finding rule (E54, E90).** Uses ``tools.scenarios.find_scenario_root`` and
   ``Pipeline.root_of`` to attribute agent-tree detections and find enrollment time.
+- **Replay closes the last window (E162).** After the last event the replay ticks one
+  agent-loop window (length read from the scored config), as the live sensor would; without
+  it a burst in the final open window never alarms. Duration stays first-to-last event.
 - **Standard library only (AGENTS.md).** Uses ``resource`` for peak RSS and ``hashlib``
   for deterministic cross-process splits.
 """
@@ -44,6 +47,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from sentinel_edr.detectors.agent_loop import load_agent_loop_config
 from sentinel_edr.events import Fork, ProcKey
 from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.reader import iso_to_ns, replay
@@ -521,6 +525,12 @@ def _recording_duration_ns(meta: Mapping[str, Any], events: Sequence[Any]) -> in
     return events[-1].ts_ns - events[0].ts_ns if len(events) >= 2 else 0
 
 
+def _agent_loop_window_ns(config_dir: Path | None) -> int:
+    """E162: agent-loop window length in ns from the config being scored (not hardcoded)."""
+    path = None if config_dir is None else Path(config_dir) / "agent_loop.toml"
+    return round(load_agent_loop_config(path).window_s * NS_PER_S)
+
+
 def evaluate_recording(
     ndjson_path: Path,
     meta: Mapping[str, Any],
@@ -646,13 +656,21 @@ def evaluate_recording(
                 log.warning("%s: dropped unattributed feed %s detection", name, payload["event_type"])
 
     if events:
-        for payload in pipeline.tick(events[-1].ts_ns):
-            if cls != "agent" or (not has_run_id) or (
-                scenario_root is not None and _matches_root_chain(payload, pipeline, agent_roots)
-            ):
-                _record_payload(payload)
-            elif payload.get("event_type") in DETECTION_EVENT_TYPES:
-                log.warning("%s: dropped unattributed tick %s detection", name, payload["event_type"])
+        # E162: replay closes the window the live sensor would close after the last event.
+        # One agent-loop window (from the scored config), ticked at the normal interval; no more.
+        last_ns = events[-1].ts_ns
+        tail_ns = _agent_loop_window_ns(config_dir)
+        tail_ticks = [last_ns]
+        tail_ticks.extend(last_ns + step for step in range(TICK_INTERVAL_NS, tail_ns, TICK_INTERVAL_NS))
+        tail_ticks.append(last_ns + tail_ns)
+        for tick_ns in tail_ticks:
+            for payload in pipeline.tick(tick_ns):
+                if cls != "agent" or (not has_run_id) or (
+                    scenario_root is not None and _matches_root_chain(payload, pipeline, agent_roots)
+                ):
+                    _record_payload(payload)
+                elif payload.get("event_type") in DETECTION_EVENT_TYPES:
+                    log.warning("%s: dropped unattributed tick %s detection", name, payload["event_type"])
 
     wall_s = max(time.perf_counter() - t0, 1e-9)
     return RecordingResult(
