@@ -67,6 +67,12 @@ cmd_record() {
   # The previous 'stop' may leave the stopped container behind for a moment (--rm removes it
   # asynchronously), and 'docker run --name' then fails. Not recording (checked above), so remove it.
   docker rm -f "$NAME_CT" >/dev/null 2>&1 || true
+  # rm -f itself fails while --rm's own removal is still in progress (seen on sim-1, Wed 18 01:2x:
+  # two runs in a row hit "name already in use"), so wait until the name is free, up to 30 s.
+  for _ in $(seq 1 30); do
+    docker container inspect "$NAME_CT" >/dev/null 2>&1 || break
+    sleep 1; docker rm -f "$NAME_CT" >/dev/null 2>&1 || true
+  done
 
   # Tracee writes as root into the bind mount; files stay readable by dev.
   docker run -d --name "$NAME_CT" --rm \
