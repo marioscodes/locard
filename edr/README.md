@@ -22,15 +22,17 @@ The root `docker-compose.yaml` joins these services via `include: [edr/compose.y
 
 ### Opt-in eBPF mode (`--profile ebpf`)
 
-To run Aqua Tracee (`aquasec/tracee:0.24.1`) for full host-wide kernel telemetry (picked automatically by `--source auto` via `--input-path /out/tracee.ndjson`):
+Run this from the repository root to start Aqua Tracee (`aquasec/tracee:0.24.1`) for full host-wide kernel telemetry.
 
 ```bash
-docker compose -f edr/compose.yaml --profile ebpf up --build
+EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build
 ```
 
 Tracee writes NDJSON events to a regular file (`/out/tracee.ndjson`) on the shared `tracee-out` volume, which `edr` mounts read-only.
 
-After using the `ebpf` profile, run `docker compose -f edr/compose.yaml --profile ebpf down -v`. The `-v` removes the `tracee-out` volume. If a stale `tracee.ndjson` stays there, `--source auto` sees the file and picks Tracee even when Tracee is not running, so `edr` reads old events (E88: `auto` chooses Tracee when `--input-path` exists).
+The command allows up to 15 seconds for Tracee output at startup. Compose rejects output older than 120 seconds (T62 card). Check which source the sensor picked with `docker compose logs edr | grep "source: picked"`.
+
+After using the `ebpf` profile, run `docker compose --profile ebpf down -v` from the repository root to remove the `tracee-out` volume and clear stale output.
 
 > **Host `/proc` note:** Mounting host `/proc` read-only into `edr` is **not** enabled in Compose because Docker environments cannot guarantee `pid: host` or relaxed `/proc` permissions; host-wide visibility requires `--profile ebpf`.
 
@@ -77,7 +79,7 @@ Measured in S1 (`docs/S1-FINDINGS.md`, Experiment B): without `SYS_ADMIN`, Trace
 - `tracee` — live Tracee eBPF NDJSON stream (`--input-path`).
 - `proc` — degraded mode: unprivileged `/proc` polling in `agent-sim`'s shared PID namespace plus `inotify` (`IN_OPEN`) on planted canary files (no eBPF, no extra capabilities).
 - `replay` — rebased live replay of recorded NDJSON files (`--replay PATH...`).
-- `auto` — chooses `tracee` if `--input-path` exists, else `proc` if `/proc/1/comm` matches `--proc-pid1-comm` (never polls a whole host `/proc`), else `replay` if `--replay` files exist.
+- `auto` — chooses `tracee` if `--input-path` exists and passes any configured `--tracee-max-age-s` check. Set `--tracee-wait-s` to wait for eligible output at startup. Falls back to `proc` if `/proc/1/comm` matches `--proc-pid1-comm` (never polls a whole host `/proc`), then to `replay` if `--replay` files exist.
 
 ## Degraded (`/proc`) Mode Limits and Blind Spots
 

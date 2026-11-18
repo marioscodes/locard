@@ -243,6 +243,8 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                     tracee_path=settings.input_path,
                     replay_paths=replay_paths,
                     proc_pid1_comm=settings.proc_pid1_comm,
+                    wait_s=settings.tracee_wait_s,
+                    max_age_s=settings.tracee_max_age_s,
                 )
             except OSError as exc:
                 print(f"error: {exc}", file=sys.stderr)
@@ -418,6 +420,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="run the live or replay Sentinel EDR sensor loop",
     )
     add_settings_arguments(run_parser)
+    run_parser.add_argument(
+        "--tracee-wait-s",
+        type=float,
+        default=0.0,  # T62 card: waiting is opt-in.
+        help="Seconds to wait for Tracee input in auto mode",
+    )
+    run_parser.add_argument(
+        "--tracee-max-age-s",
+        type=float,
+        default=None,  # T62 card: age filtering is opt-in.
+        help="Maximum Tracee input age in seconds in auto mode",
+    )
     run_parser.add_argument(
         "--replay",
         nargs="+",
