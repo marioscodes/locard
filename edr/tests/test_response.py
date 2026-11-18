@@ -780,3 +780,85 @@ def test_vanished_descendant_does_not_warn(
     assert res.blocked is True
     assert calls == [(target.pid, signal.SIGSTOP)]
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+# --- T68: freeze must work for keys from either start-time base (E106, E113) -------------------
+
+_T68_BTIME_S = 1_700_000_000
+_T68_TICKS = 123_456
+
+
+def _t68_fake_proc(root: Path, pid: int, ticks: int) -> None:
+    """Write a minimal fake /proc: ``stat`` (btime) and ``<pid>/stat`` (starttime in ticks)."""
+    import os
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "stat").write_text(f"cpu  1 2 3\nbtime {_T68_BTIME_S}\n", encoding="utf-8")
+    (root / str(pid)).mkdir()
+    # Fields after "(comm)": state, ppid, then 17 filler fields, then starttime (index 19).
+    after = ["S", "1"] + ["0"] * 17 + [str(ticks)] + ["0"] * 5
+    assert os.sysconf("SC_CLK_TCK") > 0
+    (root / str(pid) / "stat").write_text(f"{pid} (node) {' '.join(after)}\n", encoding="utf-8")
+
+
+def _t68_freeze(tmp_path: Path, key_start_ns: int, ticks: int = _T68_TICKS):
+    import functools
+    import os
+
+    from sentinel_edr.response import list_pids, read_stat
+
+    proc = tmp_path / "proc"
+    _t68_fake_proc(proc, 200, ticks)
+    tree, netmap, enroll = _new_enrollment()
+    target = ProcKey(200, key_start_ns)
+    _enrolled_target(tree, netmap, enroll, target)
+    calls: list[tuple[int, int]] = []
+    freezer = _make_freezer(
+        _default_cfg(),
+        tmp_path / "frozen.json",
+        send_signal=lambda pid, sig: calls.append((pid, sig)),
+        read_stat=functools.partial(read_stat, proc_root=proc),
+        list_pids=functools.partial(list_pids, proc_root=proc),
+        own_pid=FAKE_SENSOR_PID,
+    )
+    return freezer.freeze(target, tree, enroll), calls, os.sysconf("SC_CLK_TCK")
+
+
+def test_freeze_accepts_boot_relative_key(tmp_path: Path) -> None:
+    """/proc mode keys are ticks * (1e9 // CLK_TCK): since boot, as procsource builds them."""
+    import os
+
+    ns_per_tick = 1_000_000_000 // os.sysconf("SC_CLK_TCK")
+    res, calls, _ = _t68_freeze(tmp_path, _T68_TICKS * ns_per_tick)
+    assert calls == [(200, signal.SIGSTOP)]
+    assert res.blocked is True
+
+
+def test_freeze_accepts_epoch_key(tmp_path: Path) -> None:
+    """Tracee keys are nanoseconds since 1970: btime + ticks (unchanged behaviour)."""
+    import os
+
+    clk = os.sysconf("SC_CLK_TCK")
+    key = _T68_BTIME_S * 1_000_000_000 + (_T68_TICKS * 1_000_000_000) // clk
+    res, calls, _ = _t68_freeze(tmp_path, key)
+    assert calls == [(200, signal.SIGSTOP)]
+    assert res.blocked is True
+
+
+@pytest.mark.parametrize("base", ["boot", "epoch"])
+def test_freeze_refuses_reused_pid_in_both_bases(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, base: str
+) -> None:
+    """A key 10 s away from the live process (> 1 s tolerance) in either base is a reused PID."""
+    import os
+
+    clk = os.sysconf("SC_CLK_TCK")
+    other_ticks = _T68_TICKS + 10 * clk
+    key = other_ticks * (1_000_000_000 // clk)
+    if base == "epoch":
+        key += _T68_BTIME_S * 1_000_000_000
+    with caplog.at_level(logging.INFO):
+        res, calls, _ = _t68_freeze(tmp_path, key)
+    assert calls == []
+    assert res.blocked is False
+    assert any("mismatch" in r.getMessage() for r in caplog.records)
