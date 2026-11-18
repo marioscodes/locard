@@ -1,4 +1,4 @@
-# Mirrors docs/AI-LOOP-LABELS.md (E156), pending Marios's approval.
+# Mirrors docs/AI-LOOP-LABELS.md (E156), approved by Marios Wed 18 (E165).
 [scenarios]
 "ai-no-agent/ai-build/make-test.sh" = true
 "ai-no-agent/log-triage/grep-awk-loops.sh" = true
