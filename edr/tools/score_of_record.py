@@ -310,8 +310,9 @@ def _behaviour_gate(
         return f"M2 added {added} negative {'alarm' if added == 1 else 'alarms'}"
 
     codex = [result for run, result in scores[m1] if run.group == "Codex"]
+    # E163: the vendor-blind Codex gate counts only agent_detected events.
     detected = sum(
-        any(result.payloads_by_type.get(kind, 0) > 0 for kind in evaluate.DETECTION_EVENT_TYPES)
+        result.payloads_by_type.get("agent_detected", 0) > 0
         for result in codex
     )
     # Apply the E157 fraction without rounding when the cohort differs from 30.
