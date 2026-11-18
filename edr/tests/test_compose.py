@@ -557,3 +557,30 @@ def test_replay_sample_yields_taint() -> None:
     assert [p for p in payloads if p["event_type"] == "taint_flow"], "no taint_flow from the sample"
     for p in payloads:
         validator.validate(p)
+
+
+def test_each_image_built_by_one_service() -> None:
+    """T71: concurrent builds of one image tag race in containerd's unpack."""
+    services = _load_compose()["services"]
+    builders: dict[str, list[str]] = {}
+    for name, service in services.items():
+        image = service.get("image")
+        if image is not None and "build" in service:
+            builders.setdefault(str(image), []).append(name)
+    too_many = {image: names for image, names in builders.items() if len(names) > 1}
+    assert not too_many, f"image tags built by more than one service: {too_many}"
+
+
+def test_shared_image_services_never_pull() -> None:
+    """T71: services reusing sentinel-edr must not build it or try docker.io.
+
+    Exactly one service (the builder) may lack pull_policy: never; every other
+    service with this image has pull_policy: never and no build section.
+    """
+    services = _load_compose()["services"]
+    sharers = {n: s for n, s in services.items() if s.get("image") == "sentinel-edr"}
+    non_never = [n for n, s in sharers.items() if s.get("pull_policy") != "never"]
+    assert len(non_never) <= 1, f"only the builder may omit pull_policy: never: {non_never}"
+    for name, service in sharers.items():
+        if name not in non_never:
+            assert "build" not in service, f"{name} has build and pull_policy: never"
