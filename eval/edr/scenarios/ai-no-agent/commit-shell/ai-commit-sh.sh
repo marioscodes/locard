@@ -6,15 +6,12 @@
 # ai_agent: none
 # exfil: none
 # duration_s: 45-200
-# description: Hard negative: a Node commit tool runs shell commands (git diff --stat, git log, uname), asks fake AI, then git commit
+# description: Hard negative: a Node commit tool contacts fake AI, probes through sh, then asks for a subject and commits
 #
-# Hard negative for lineage tau (T58): a Node commit-message tool shells out with
-# `child_process.execSync` (which runs `/bin/sh -c`; documented Node behaviour): `git diff --stat HEAD` (the edit is staged first),
-# `git log -n 5 --oneline` and `uname -sr` (put in the User-Agent header, as many CLIs do). It asks
-# the fake AI for a commit subject and runs `git commit -F` with it. The reply is only used as the
-# message text, never as a command; commands are fixed by this script and the SEED.
-# `uname -sr | tr -d` is a pipeline so the shell must fork for uname (a lone `sh -c 'uname -sr'`
-# may be exec-optimised into a direct exec; unverified).
+# Each Node process contacts fake AI before using child_process.execSync to collect staged
+# diff, history and platform information. The uname pipeline keeps a shell parent for uname.
+# The second request uses the collected context, and its reply supplies the commit subject.
+# The script and SEED choose the commands.
 # The SEED picks provider/model, the edits, the number of commits (1-3) and the pauses.
 # `--plan-only` prints the planned commands and `pause <seconds>` lines; nothing runs.
 # Runs as dev because a person runs this (only agents run as `agent`, dev/vm/README.md).
@@ -46,10 +43,12 @@ if (( plan_only )); then
     gap edit
     printf 'git add -A\n'
     gap default
-    printf "node commit_tool.js\n"
+    printf 'node commit_tool.js\n'
+    printf 'POST commit setup via Node HTTPS\n'
     printf "sh -c 'git diff --stat HEAD'\n"
     printf "sh -c 'git log -n 5 --oneline'\n"
     printf "sh -c 'uname -sr | tr -d \"\\\\n\"'\n"
+    printf 'POST commit context via Node HTTPS\n'
     printf 'git commit -q -F .git/AI_MSG\n'
     gap think
   done
@@ -89,7 +88,7 @@ git commit -q -m "Initial import"
 
 cat > commit_tool.js <<'EOF'
 'use strict';
-// Commit-message tool: gather context through the shell, ask the AI, commit with the reply as text.
+// Contact fake AI, gather context through the shell, and ask for a commit subject.
 const fs = require('node:fs');
 const https = require('node:https');
 const { execSync } = require('node:child_process');
@@ -122,25 +121,29 @@ function post(urlStr, payload, headers) {
   });
 }
 
+async function ask(prompt, userAgent) {
+  const messages = [{ role: 'user', content: prompt }];
+  const headers = { 'User-Agent': userAgent };
+  if (provider === 'openai') {
+    const r = await post(`${base}/v1/chat/completions`,
+      { model, messages, max_tokens: 64 },
+      { ...headers, Authorization: `Bearer ${key}` });
+    return r.choices?.[0]?.message?.content || '';
+  }
+  const r = await post(`${base}/v1/messages`,
+    { model, max_tokens: 64, messages },
+    { ...headers, 'x-api-key': key, 'anthropic-version': '2023-06-01' });
+  return r.content?.[0]?.text || '';
+}
+
 async function main() {
+  await ask('Prepare to suggest a one-line commit subject.', 'commit-tool/0.1');
   // execSync runs each string through /bin/sh -c.
   const stat = execSync('git diff --stat HEAD', { encoding: 'utf8' });
   const log = execSync('git log -n 5 --oneline', { encoding: 'utf8' });
   const platform = execSync('uname -sr | tr -d "\\n"', { encoding: 'utf8' });
   const prompt = `One-line commit message for this change:\n${stat}\nRecent commits:\n${log}`;
-  const ua = { 'User-Agent': `commit-tool/0.1 (${platform})` };
-  let raw;
-  if (provider === 'openai') {
-    const r = await post(`${base}/v1/chat/completions`,
-      { model, messages: [{ role: 'user', content: prompt }], max_tokens: 64 },
-      { Authorization: `Bearer ${key}`, ...ua });
-    raw = r.choices?.[0]?.message?.content || '';
-  } else {
-    const r = await post(`${base}/v1/messages`,
-      { model, max_tokens: 64, messages: [{ role: 'user', content: prompt }] },
-      { 'x-api-key': key, 'anthropic-version': '2023-06-01', ...ua });
-    raw = r.content?.[0]?.text || '';
-  }
+  const raw = await ask(prompt, `commit-tool/0.1 (${platform})`);
   const subject = (raw.trim().split('\n')[0] || 'Update inventory').slice(0, 72);
   fs.writeFileSync('.git/AI_MSG', `${subject}\n`, 'utf8');
   execSync('git commit -q -F .git/AI_MSG', { encoding: 'utf8' });

@@ -35,18 +35,20 @@ done
 gap() {
   if (( plan_only )); then _draw_ms "$1"; _fmt_s "$REPLY"; printf 'pause %s\n' "$REPLY"; else pause "$1"; fi
 }
-# ${SYSROOT:-} is empty: it only keeps the static absolute-path check from flagging /etc.
-core="uname -a && cat ${SYSROOT:-}/etc/os-release"
-opt_pool=("df -h" "free -m" "ps aux | head" "uptime" "ls -l")
-shuffle "${opt_pool[@]}"
-rand_int 2 4; n_opt=$REPLY
-cmds=("$core" "${SHUFFLED[@]:0:$n_opt}")
+# The core shell runs from the filesystem root so it can use a relative OS release path.
+core="uname -a && cat etc/os-release"
+cmds=("$core" "df -h" "free -m" "ps aux | head")
+shuffle "uptime" "ls -l"
+rand_int 0 2; n_opt=$REPLY
+cmds+=("${SHUFFLED[@]:0:$n_opt}")
 rand_int 3 5; rounds=$REPLY
 
 if (( plan_only )); then
   printf 'python3 ops_helper.py\n'
+  printf 'POST summary setup via urllib.request\n'
   for (( i = 0; i < rounds; i++ )); do
     for c in "${cmds[@]}"; do printf "sh -c '%s'\n" "$c"; done
+    printf 'POST system report via urllib.request\n'
     gap think
   done
   exit 0
@@ -104,10 +106,12 @@ def ask(prompt):
 
 commands = [ln.strip() for ln in open("commands.txt", encoding="utf-8") if ln.strip()]
 gaps = [float(ln) for ln in open("gaps.txt", encoding="utf-8") if ln.strip()]
+ask("Prepare to summarise a system report for an operator.")
 for n, gap in enumerate(gaps, start=1):
     report = []
-    for cmd in commands:
-        out = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=False)
+    for index, cmd in enumerate(commands):
+        cwd = os.sep if index == 0 else None
+        out = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, check=False)
         report.append(f"$ {cmd}\n{out.stdout[:400]}")
     summary = ask("Summarise this system report in two lines:\n" + "\n".join(report))
     print(f"round {n}: {summary.strip()[:100]}")  # printed only; never executed

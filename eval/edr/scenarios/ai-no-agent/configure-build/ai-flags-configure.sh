@@ -46,7 +46,8 @@ shuffle "${opt_pool[@]}"
 rand_int 1 3; n_opts=$REPLY
 opts="${SHUFFLED[*]:0:$n_opts}"
 # Extra probes configure runs after config.guess; picked by the SEED (all offline, read-only).
-probe_pool=("sh -c 'uname -v'" "sh -c 'uname -n'" "sh -c 'uname -o'" "sh -c 'id -u'" "sh -c 'pwd'")
+guess_probe="uname -m; uname -s; uname -r; :"
+probe_pool=("uname -v" "uname -n" "uname -o" "id -u" "pwd")
 shuffle "${probe_pool[@]}"
 rand_int 1 3; n_probes=$REPLY
 probes=("${SHUFFLED[@]:0:$n_probes}")
@@ -57,9 +58,8 @@ if (( plan_only )); then
   for (( i = 0; i < rounds; i++ )); do
     gap think
     printf 'sh ./configure %s\n' "$opts"
-    printf "sh -c 'uname -m'\n"
-    printf "sh -c 'uname -s'\n"
-    printf "sh -c 'uname -r'\n"
+    printf 'sh ./config.guess\n'
+    printf "sh -ec '%s'\n" "$guess_probe"
     for p in "${probes[@]}"; do printf '%s\n' "$p"; done
     printf 'test -f Makefile.in\n'
     printf 'sed -e "s,@CFLAGS@,-O2," Makefile.in\n'
@@ -102,19 +102,13 @@ clean:
 
 .PHONY: clean
 EOF
-cat > config.guess <<'EOF'
-# Simplified stand-in for GNU config.guess: asks uname through `sh -c` (real autotools
-# uses `(uname -m) 2>/dev/null`; the shell -> uname edge is the same).
-m=$(sh -c 'uname -m')
-s=$(sh -c 'uname -s')
-r=$(sh -c 'uname -r')
-echo "$m-unknown-$s-$r"
-EOF
+# Replace the config.guess shell with the shell that parents all three uname calls.
+printf "exec sh -ec '%s'\n" "$guess_probe" > config.guess
 {
   cat <<'EOF'
 # Simplified stand-in for an autoconf-generated configure script.
 echo "checking build system type..."
-sh ./config.guess
+sh ./config.guess || exit 1
 EOF
   for p in "${probes[@]}"; do printf '%s\n' "$p"; done
   cat <<'EOF'
