@@ -96,6 +96,36 @@ services:
       - --server-url
       - http://server:8080
 
+  edr-replay:
+    image: sentinel-edr
+    build:
+      context: ..
+      dockerfile: edr/Dockerfile
+    restart: "no"
+    hostname: edr-replay-demo
+    user: "1000:1000"
+    environment:
+      SENTINEL_EDR_CONFIG: /app/config  # E88: the base response config keeps replay log-only
+      SENTINEL_OS_USER: sentinel
+      SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}
+      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
+    volumes:
+      - edr-replay-state:/var/lib/sentinel-edr
+    depends_on:
+      - server
+    networks: [panopticon-net]
+    command:
+      - python3
+      - -m
+      - sentinel_edr
+      - run
+      - --source
+      - replay
+      - --replay
+      - /app/demo/replay/claude-taint-sample.ndjson
+      - --server-url
+      - http://server:8080
+
   tracee:
     image: aquasec/tracee:0.24.1
     profiles: ["ebpf"]
@@ -124,3 +154,4 @@ volumes:
   agent-home:    # E124: shared agent-sim home (read-only in edr)
   canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr at /var/lib/sentinel-canaries; edr reads the manifest there, E125)
   edr-state:     # E127: edr's own writable state dir (fresh volume copies image dir chowned 1000)
+  edr-replay-state:

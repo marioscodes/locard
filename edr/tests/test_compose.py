@@ -458,3 +458,102 @@ def test_tracee_policy_mount_selinux_label() -> None:
     ]
     assert len(policy_mounts) == 1, f"expected one /policies bind mount: {policy_mounts!r}"
     assert re.search(r":(?:z|ro,z)$", policy_mounts[0]) is not None, policy_mounts[0]
+
+
+# ---- T70: one-shot labelled replay in the default stack (E88) ----
+
+EDR_DOCKERFILE = EDR_ROOT / "Dockerfile"
+REPLAY_SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+CONTRACT_SCHEMAS = REPO_ROOT / "contract" / "schemas"
+SCHEMA_BASE = "https://sentinel.example/schemas/"
+
+
+def _image_files() -> set[str]:
+    """Absolute in-image paths of files the edr Dockerfile copies (WORKDIR /app, file sources only)."""
+    joined = EDR_DOCKERFILE.read_text(encoding="utf-8").replace("\\\n", " ")
+    out: set[str] = set()
+    for line in joined.splitlines():
+        if re.match(r"^\s*COPY\b", line):
+            parts = [p for p in shlex.split(line)[1:] if not p.startswith("--")]
+            dest = parts[-1]
+            if not dest.startswith("/"):
+                dest = "/app/" + dest.removeprefix("./")
+            for src in parts[:-1]:
+                if dest.endswith("/"):
+                    out.add(dest + Path(src).name)
+                elif (REPO_ROOT / src).is_file():
+                    out.add(dest)
+    return out
+
+
+def test_replay_service_unprivileged() -> None:
+    services = _load_compose()["services"]
+    assert "edr-replay" in services, "missing service 'edr-replay'"
+    svc = services["edr-replay"]
+    assert not svc.get("privileged")
+    assert "pid" not in svc
+    assert not svc.get("cap_add")
+    assert "profiles" not in svc, "edr-replay must run by default (no profile)"
+
+
+def test_replay_service_one_shot_and_named() -> None:
+    data = _load_compose()
+    services = data["services"]
+    assert "edr-replay" in services, "missing service 'edr-replay'"
+    svc = services["edr-replay"]
+
+    assert svc.get("restart") == "no"  # YAML: the string "no" must be quoted, not boolean False
+    assert "replay" in str(svc.get("hostname", ""))
+    assert svc.get("image") == "sentinel-edr" or svc.get("build"), "same image as edr"
+
+    cmd = _command_str(svc)
+    assert re.search(r"--source(?:=|\s+)replay(?=\s|$)", cmd) is not None, cmd
+    assert re.search(r"--server-url(?:=|\s+)http://server:8080(?=\s|$)", cmd) is not None, cmd
+    match = re.search(r"--replay(?:=|\s+)(\S+)", cmd)
+    assert match is not None, f"command missing --replay <file>: {cmd!r}"
+    assert match.group(1) in _image_files(), (
+        f"--replay target {match.group(1)!r} is not copied into the image: {sorted(_image_files())}"
+    )
+
+    state_dir = _env_dict(svc).get("SENTINEL_EDR_STATE_DIR", "")
+    assert state_dir, "edr-replay must set SENTINEL_EDR_STATE_DIR"
+    compose_volumes = set((data.get("volumes") or {}).keys())
+    vols = [_parse_volume(v) for v in svc.get("volumes", [])]
+    own = [src for src, tgt, ro in vols if tgt == state_dir and not ro and src in compose_volumes]
+    assert own, f"edr-replay needs its own named writable state volume at {state_dir!r}: {vols!r}"
+    for name, other in services.items():
+        if name != "edr-replay":
+            assert own[0] not in {_parse_volume(v)[0] for v in other.get("volumes", [])}, (
+                f"{name} must not share volume {own[0]!r}"
+            )
+
+
+def test_replay_sample_yields_taint() -> None:
+    import json
+
+    from jsonschema import Draft202012Validator, FormatChecker
+    from referencing import Registry, Resource
+
+    from sentinel_edr.reader import replay
+
+    resources = [
+        (SCHEMA_BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
+        for p in CONTRACT_SCHEMAS.glob("*.schema.json")
+    ]
+    validator = Draft202012Validator(
+        {"$ref": SCHEMA_BASE + "agent-event.schema.json#"},
+        registry=Registry().with_resources(resources),
+        format_checker=FormatChecker(),
+    )
+
+    pipeline = Pipeline(agent_id=TEST_AGENT_ID, policy_version=lambda: 1)
+    events = replay(REPLAY_SAMPLE)
+    payloads: list[dict] = []
+    for ev in events:
+        payloads.extend(pipeline.feed(ev))
+    if events:
+        payloads.extend(pipeline.tick(events[-1].ts_ns))
+
+    assert [p for p in payloads if p["event_type"] == "taint_flow"], "no taint_flow from the sample"
+    for p in payloads:
+        validator.validate(p)
