@@ -140,28 +140,53 @@ def test_pick_source_defaults_unchanged(tmp_path: Path) -> None:
         pick_source(tracee_path=missing_tracee, proc_root=tmp_path / "no-proc")
 
 
-def test_cli_tracee_flags_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("tracee_flags", "wait_s", "max_age_s"),
+    [
+        (("--tracee-wait-s", "15", "--tracee-max-age-s", "120"), 15.0, 120.0),
+        ((), 0.0, None),
+    ],
+    ids=["explicit", "default"],
+)
+def test_cli_tracee_flags_parsed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tracee_flags: tuple[str, ...],
+    wait_s: float,
+    max_age_s: float | None,
+) -> None:
     import sentinel_edr.__main__ as main_mod
 
     captured: list[Settings] = []
+    source_calls: list[dict[str, Any]] = []
 
     def fake_run(settings: Settings, *args: Any, **kwargs: Any) -> int:
         captured.append(settings)
         return 0
 
+    def fake_pick_source(**kwargs: Any) -> str:
+        source_calls.append(kwargs)
+        return "replay"
+
     monkeypatch.setattr(main_mod.runner, "run", fake_run)
-    monkeypatch.setattr(main_mod, "pick_source", lambda **kwargs: "replay")
+    monkeypatch.setattr(main_mod, "pick_source", fake_pick_source)
     replay_path = tmp_path / "sample.ndjson"
     replay_path.touch()
     assert main_mod.main([
-        "run", "--source", "auto", "--tracee-wait-s", "15", "--tracee-max-age-s", "120",
+        "run", "--source", "auto", *tracee_flags,
         "--replay", str(replay_path), "--dry-run", "--state-dir", str(tmp_path / "state"),
     ]) == 0
-    settings, = captured
-    assert isinstance(settings.tracee_wait_s, float)
-    assert isinstance(settings.tracee_max_age_s, float)
-    assert settings.tracee_wait_s == 15.0
-    assert settings.tracee_max_age_s == 120.0
+    source_kwargs, = source_calls
+    assert source_kwargs["wait_s"] == wait_s
+    if max_age_s is None:
+        assert source_kwargs["max_age_s"] is None
+    else:
+        assert source_kwargs["max_age_s"] == max_age_s
+        settings, = captured
+        assert isinstance(settings.tracee_wait_s, float)
+        assert isinstance(settings.tracee_max_age_s, float)
+        assert settings.tracee_wait_s == wait_s
+        assert settings.tracee_max_age_s == max_age_s
 
 
 def _ns_to_iso(ns: int) -> str:
