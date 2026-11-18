@@ -8,8 +8,8 @@ What it does:
     from enrollment, and replay throughput / peak RSS.
 
 Why it is built this way:
-- **Same Pipeline and detectors as the live sensor (E90).** Uses ``Pipeline`` and
-  ``default_detectors(config_dir)`` directly so evaluation measures what actually ships.
+- **Same Pipeline and detectors as the live sensor (E90, E110).** Lets ``Pipeline`` wire
+  its default detectors so replay follows root merges as the live sensor does.
 - **Honest splits (E25, E42, E46, E118, E128, E132).** Unlabelled recordings (missing
   ``class`` or template text) go to ``unlabelled`` with a warning and are excluded from all
   metrics. Benign and ``ai-no-agent`` scripted runs split 60/20/20 **per class** (E135,
@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from sentinel_edr.events import Fork, ProcKey
-from sentinel_edr.pipeline import Pipeline, default_detectors
+from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.reader import iso_to_ns, replay
 from sentinel_edr.report import MAX_CHAIN_LENGTH
 from sentinel_edr.stats import median, wilson_interval
@@ -84,7 +84,7 @@ FALSE_ALARM_EVENT_TYPES = frozenset({"agent_detected", "taint_flow", "canary_tou
 DELAY_CLAMP_FLOOR_S = -1.0
 
 # Fixed display order for splits in text and JSON output (E118 dropped calibration; T26 round 2 adds unlabelled).
-SPLIT_ORDER = ("fit", "tune", "report", "test", "excluded", "unlabelled")
+SPLIT_ORDER = ("fit", "tune", "report", "test", "prospective", "excluded", "unlabelled")  # E150
 # E46 (probe -> excluded) and T26 fix round 2 finding A (unlabelled): never counted in metrics.
 EXCLUDED_SPLITS = frozenset({"excluded", "unlabelled"})
 # Valid scenario classes from eval/edr/scenarios/schema.toml [allowed].class (T26 fix round 2 finding A).
@@ -150,9 +150,10 @@ def _family_bucket(cls: str, family: str) -> int:
 
 
 def assign_split(meta: Mapping[str, Any]) -> str:
-    """Assign a recording to ``fit``, ``tune``, ``report``, ``test``, ``excluded``, or ``unlabelled``.
+    """Assign a recording to a split using the following rules in order.
 
     - ``split: probe`` -> ``excluded`` (E46).
+    - ``split: prospective`` -> ``prospective`` (E150).
     - Missing/invalid ``class`` (not in ``VALID_CLASSES``) -> ``unlabelled`` with one warning (Finding A).
     - ``driver: human`` / ``claude``, or ``family: human`` -> ``test`` (E25, E46, E132).
     - ``agy`` -> ``tune`` (E118).
@@ -177,12 +178,14 @@ def _rule_split(meta: Mapping[str, Any]) -> str | None:
     """Apply the fixed rules of ``assign_split`` in order.
 
     Returns ``None`` for a scripted benign/ai-no-agent run: only those are split per class by
-    ``stratified_splits`` (E135); every other rule (probe, unlabelled, hand, agy, Copilot,
-    Claude, scripted agent) is decided here, unchanged.
+    ``stratified_splits`` (E135); all fixed rules are decided here.
     """
     # E46: probe runs are never counted in metrics.
     if meta.get("split") == "probe":
         return "excluded"
+    # E150: the prospective label takes precedence over class and family splits.
+    if meta.get("split") == "prospective":
+        return "prospective"
 
     cls = str(meta.get("class") or "").strip()
     # T26 fix round 2 (Finding A): missing or template class must not fall into benign.
@@ -237,7 +240,7 @@ def stratified_splits(
 ) -> list[str]:
     """Split every recording; scripted benign/ai-no-agent families are stratified per class (E135).
 
-    Agent rules (E118/E128/E132/E46/unlabelled) apply first and are unchanged. Then, inside each
+    Fixed rules, including the prospective holdout (E150), apply first. Then, inside each
     class, families are sorted by ``(hash bucket, family)``: the first ``round(0.6 n)`` go to
     ``fit``, the next ``round(0.2 n)`` to ``tune``, the rest to ``report``. If that leaves
     ``report`` empty and n >= 3, the last fit family moves to ``report``. Deterministic and
@@ -560,7 +563,7 @@ def evaluate_recording(
         agent_id=REPLAY_AGENT_ID,
         policy_version=lambda: REPLAY_POLICY_VERSION,
         config_dir=config_dir,
-        detectors=default_detectors(config_dir),
+        detectors=None,  # E110: use live root lookup when detector state follows a merge.
     )
 
     scenario_procs: set[ProcKey] = set()
@@ -748,9 +751,11 @@ def build_report(results: Sequence[RecordingResult]) -> dict[str, Any]:
 
     # E120 / T26 fix round 2 (Finding B): headline detection uses the report split only;
     # tune (not a headline) and test (E46, E128, never tuned on) are reported separately.
+    # E150: score prospective runs separately from the headline.
+    scored_splits = ("report", "tune", "test", "prospective")
     detection_by_split = {
         split_name: _rates_dict(detection_rates(results, splits=(split_name,)))
-        for split_name in ("report", "tune", "test")
+        for split_name in scored_splits
     }
 
     # E120 (E90 literal): headline false-alarm rate counts only the report split;
@@ -758,7 +763,7 @@ def build_report(results: Sequence[RecordingResult]) -> dict[str, Any]:
     headline_fa = false_alarm_rate(results, splits=("report",))
     fa_by_split = {
         split_name: _fa_dict(false_alarm_rate(results, splits=(split_name,)))
-        for split_name in ("report", "fit", "tune", "test")
+        for split_name in ("report", "fit", "tune", "test", "prospective")
     }
     # E121 / T26 fix round 2 (Finding A): exclude both probe and unlabelled runs from inventory.
     local_model_count = sum(
@@ -771,7 +776,7 @@ def build_report(results: Sequence[RecordingResult]) -> dict[str, Any]:
     # tune and test delays are reported separately.
     delay_by_split = {
         split_name: _delay_dict(delay_stats(results, splits=(split_name,)))
-        for split_name in ("report", "tune", "test")
+        for split_name in scored_splits
     }
     total_events = sum(r.events for r in results)
     total_wall_s = sum(r.wall_s for r in results)
@@ -867,6 +872,10 @@ def format_report(data: Mapping[str, Any]) -> str:
         else:
             lines.append(f"  test split (never tuned on) - {group}: {_format_rate_summary(entry)}")
 
+    # E150: show held-out results on their own lines.
+    for group, entry in detection_by_split.get("prospective", {}).items():
+        lines.append(f"  prospective split - {group}: {_format_rate_summary(entry)}")
+
     lines.append("")
     fa = data["false_alarms"]
     lines.append(f"False alarms (report): {fa['text']}")
@@ -878,6 +887,9 @@ def format_report(data: Mapping[str, Any]) -> str:
         lines.append(f"  {split_name}: {split_fa['text']}")
     hand_fa = data["false_alarms_by_split"]["test"]
     lines.append(f"  test (never tuned on): {hand_fa['text']}")
+    prospective_fa = data["false_alarms_by_split"].get("prospective")
+    if prospective_fa is not None:
+        lines.append(f"  prospective: {prospective_fa['text']}")
     inventory = data.get("inventory", {})
     lines.append(f"  inventory (local_model, not an alarm): {inventory.get('local_model', 0)}")
 
@@ -891,6 +903,9 @@ def format_report(data: Mapping[str, Any]) -> str:
     test_delay = delay_by_split.get("test")
     if test_delay and (test_delay.get("detected_total", 0) > 0 or test_delay["count"] > 0):
         lines.append(_format_delay_line("  Delay, test split (never tuned on)", test_delay))
+    prospective_delay = delay_by_split.get("prospective")
+    if prospective_delay and (prospective_delay.get("detected_total", 0) > 0 or prospective_delay["count"] > 0):
+        lines.append(_format_delay_line("  Delay, prospective split", prospective_delay))
 
     cost = data["cost"]
     lines.append(
@@ -941,11 +956,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if p.with_suffix(".meta.json").is_file()
         ]
         used_splits = stratified_splits(metas, table=table)
-        used_table = {
-            _table_key(str(m.get("class")).strip(), str(m.get("family") or "")): sp
-            for m, sp in zip(metas, used_splits)
-            if _rule_split(m) is None
-        }
+        # E144: keep every loaded family and append assignments for new families.
+        used_table = dict(table or {})
+        for meta, split in zip(metas, used_splits):
+            if _rule_split(meta) is None:
+                key = _table_key(str(meta.get("class")).strip(), str(meta.get("family") or ""))
+                used_table.setdefault(key, split)
         save_split_table(args.save_split_table, used_table)
     results = evaluate_directory(args.recordings, config_dir=args.config_dir, split_table=table)
     report_data = build_report(results)

@@ -1608,12 +1608,12 @@ def test_report_states_tau_tuned_on_agent_runs(
 # --- Fix round 3 (Tue 17; E116, E122; card "T38 fix round 3" table): LOSO at the shipped point ---
 
 
-def _write_loso_counts_corpus(directory: Path) -> str:
+def _write_loso_counts_corpus(directory: Path, *, common_tools: tuple[str, ...] = ("/usr/bin/git",)) -> str:
     """Two training scenarios plus a held-out one of 5 trees; return the held-out scenario name.
 
     Same shape as test_leave_one_scenario_out_counts_trees: fold-fitted tau is about 1.55 bits,
-    git is 1.55 bits, toolx/tooly/toolz are 2.60 bits each. Only the last held-out tree starts
-    the three tools; the other four start git only.
+    git is 1.55 bits, toolx/tooly/toolz are 2.60 bits each with the default common tools.
+    Only the last held-out tree starts the three tools; the other four start the common tools.
     """
     for idx in (1, 2):
         sh_key = ProcKey(1000 * idx, BASE_TS)
@@ -1625,7 +1625,7 @@ def _write_loso_counts_corpus(directory: Path) -> str:
             child = ProcKey(1000 * idx + 1 + j, t)
             events.append(fork(t=t, parent=sh_key, child=child))
             events.append(exec_(t=t + 1, proc=child, path=f"/usr/bin/{tool}"))
-        events.extend(_enrolled_python_events(1000 * idx + 100, BASE_TS + 10 * SEC, ["/usr/bin/git"]))
+        events.extend(_enrolled_python_events(1000 * idx + 100, BASE_TS + 10 * SEC, list(common_tools)))
         _write_recording(
             directory,
             f"train-s{idx}",
@@ -1638,7 +1638,7 @@ def _write_loso_counts_corpus(directory: Path) -> str:
     held_out = "benign/held/five-trees.sh"
     held_events: list[AnyEvent] = []
     for k in range(4):
-        held_events.extend(_enrolled_python_events(5000 + 100 * k, BASE_TS + 100 * k * SEC, ["/usr/bin/git"]))
+        held_events.extend(_enrolled_python_events(5000 + 100 * k, BASE_TS + 100 * k * SEC, list(common_tools)))
     held_events.extend(
         _enrolled_python_events(
             5400, BASE_TS + 400 * SEC, ["/usr/bin/toolx", "/usr/bin/tooly", "/usr/bin/toolz"]
@@ -1671,14 +1671,18 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
     tune_dir = tmp_path / "tune"
     fit_dir.mkdir()
     tune_dir.mkdir()
-    _write_loso_counts_corpus(fit_dir)
+    # Give the four common held-out trees enough edges to alarm at tau 2 for either grid min_edges.
+    held_out = _write_loso_counts_corpus(
+        fit_dir, common_tools=("/usr/bin/git", "/usr/bin/ls", "/usr/bin/cat")
+    )
     _write_multi_tree_recording(
         tune_dir,
         "tune-agent",
         cls="agent",
         family="agent-sim",
         scenario="agent/agent-sim/tune.sh",
-        children_per_tree=["/usr/bin/a1", "/usr/bin/a2"],
+        children_per_tree=["/usr/bin/a1", "/usr/bin/a2", "/usr/bin/a3"],
+        tree_count=15,
         base_pid=1000,
         seed=1,
         ai_agent="agent-sim",
@@ -1690,17 +1694,21 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
         family="benign-tune",
         scenario="benign/tune/tune.sh",
         children_per_tree=["/usr/bin/a1", "/usr/bin/b1"],
+        tree_count=15,
         base_pid=2000,
         seed=2,
     )
 
     model, fitted_tau = fit_lineage(fit_dir)
-    best, _ = tune_grid(tune_dir, model, fitted_tau)
-    assert best.tau != pytest.approx(fitted_tau)  # the grid picks a point other than the fitted tau
+    best, _ = tune_grid(tune_dir, model, fitted_tau, fit_dir=fit_dir)
+    assert best is not None
+    assert best.weight > 0
 
     expected = leave_one_scenario_out(fit_dir, tau=best.tau, min_edges=best.min_edges)
     at_fitted = leave_one_scenario_out(fit_dir)
-    assert expected != at_fitted  # the two operating points give different rates, so the test can tell
+    assert expected[held_out] != pytest.approx(at_fitted[held_out])
+    at_fold_tau = leave_one_scenario_out(fit_dir, min_edges=best.min_edges)
+    assert expected[held_out] != pytest.approx(at_fold_tau[held_out])
 
     assert main([str(fit_dir), "--tune-dir", str(tune_dir)]) == 0
     lines = capsys.readouterr().out.splitlines()
@@ -1768,3 +1776,172 @@ def test_no_second_min_edges_default(tmp_path: Path, monkeypatch: pytest.MonkeyP
     model, _ = fit_lineage(fit_dir)
     _, tp, pos, fp, neg = tune_weight(tune_dir, model, _default_cfg(tau=2.0, min_edges=4, weight=1.0))
     assert (tp, pos, fp, neg) == (0, 5, 0, 5)
+
+
+# --- T59 / E150 / E148: prospective runs stay out; fit-split ai-no-agent runs gate the grid ---
+# Proposed interface (see report): tune_grid(tune_dir, model, fitted_tau, *, fit_dir=None, ...)
+# -> (GridPoint | None, list[GridPoint]); GridPoint gains fit_fp, fit_neg, feasible. With fit_dir,
+# a point is feasible only when no enrolled tree of a fit-split ai-no-agent run alarms at it; the
+# best is the max-weight feasible point, ties to the smallest tau. None when nothing is feasible.
+
+CURL_NC_B64 = ["/usr/bin/curl", "/usr/bin/nc", "/usr/bin/base64"]  # ~11 bits each in _grid_test_model
+
+
+def _mark_prospective(directory: Path, name: str) -> None:
+    path = directory / f"{name}.meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["split"] = "prospective"
+    path.write_text(json.dumps(meta), encoding="utf-8")
+
+
+def _grid_dirs(tmp_path: Path) -> tuple[Path, Path]:
+    fit_dir, tune_dir = tmp_path / "fit", tmp_path / "tune"
+    fit_dir.mkdir()
+    tune_dir.mkdir()
+    return fit_dir, tune_dir
+
+
+def test_prospective_never_in_fit_or_tune(tmp_path: Path) -> None:
+    from tools.fit_lineage import tune_grid, tune_weight
+
+    # fit_lineage: a prospective benign run with a strange child must change nothing.
+    plain, with_p = tmp_path / "plain", tmp_path / "with_p"
+    for d in (plain, with_p):
+        d.mkdir()
+        _write_fit_corpus(d)
+    _write_multi_tree_recording(
+        with_p, "late-benign", cls="benign", family="fam1", scenario="benign/fam1/late.sh",
+        children_per_tree=["/usr/bin/zzz"], base_pid=5000, seed=32001,
+    )
+    _mark_prospective(with_p, "late-benign")
+    model_a, tau_a = fit_lineage(plain)
+    model_b, tau_b = fit_lineage(with_p)
+    assert (model_b.vocab, model_b.n1, model_b.n0, tau_b) == (model_a.vocab, model_a.n1, model_a.n0, tau_a)
+
+    # tune_weight and tune_grid: a prospective agent run that would change the counts is ignored.
+    base, extra = tmp_path / "tbase", tmp_path / "textra"
+    for d in (base, extra):
+        d.mkdir()
+        _write_multi_tree_recording(
+            d, "tune-agent", cls="agent", family="agent-sim", scenario="agent/agent-sim/t.sh",
+            children_per_tree=["/usr/bin/a1", "/usr/bin/a2"], base_pid=1000, seed=1, ai_agent="agent-sim",
+        )
+        _write_multi_tree_recording(
+            d, "tune-benign", cls="benign", family="benign-tune", scenario="benign/tune/t.sh",
+            children_per_tree=["/usr/bin/git"], base_pid=2000, seed=2,
+        )
+    _write_multi_tree_recording(
+        extra, "late-agent", cls="agent", family="claude-haiku", scenario="agent/claude-haiku/late.sh",
+        children_per_tree=CURL_NC_B64, base_pid=3000, seed=30001, ai_agent="claude",
+    )
+    _mark_prospective(extra, "late-agent")
+    model = _grid_test_model()
+    cfg = _default_cfg()
+    assert tune_weight(extra, model, cfg) == tune_weight(base, model, cfg)
+    assert tune_grid(extra, model, 1.5) == tune_grid(base, model, 1.5)
+
+    # A prospective ai-no-agent run in fit_dir that alarms must not make any point infeasible.
+    fit_dir = tmp_path / "gate"
+    fit_dir.mkdir()
+    _write_multi_tree_recording(
+        fit_dir, "late-ai", cls="ai-no-agent", family="python-makefile-ai", scenario="ai/p/late.sh",
+        children_per_tree=CURL_NC_B64, base_pid=7000, seed=32002,
+    )
+    _mark_prospective(fit_dir, "late-ai")
+    best, rows = tune_grid(base, model, 1.5, fit_dir=fit_dir)
+    assert best is not None and all(r.feasible for r in rows)
+
+
+def test_lineage_grid_fp_includes_fit_ai_no_agent(tmp_path: Path) -> None:
+    from tools.fit_lineage import tune_grid
+
+    fit_dir, tune_dir = _grid_dirs(tmp_path)
+    # Fit-split ai-no-agent trees spawn a1, a2 (~5.7 bits): they alarm at tau <= 5 with min_edges 2.
+    _write_multi_tree_recording(
+        fit_dir, "fit-ai", cls="ai-no-agent", family="python-makefile-ai", scenario="ai/p/f.sh",
+        children_per_tree=["/usr/bin/a1", "/usr/bin/a2"], base_pid=7000, seed=1,
+    )
+    # Without the fit gate, (tau 5, min_edges 2) detects all 20 tune agent trees with no false positives.
+    # Feasible rows can still detect the 15 loud trees with 0/15 false positives and positive Wilson weight.
+    _write_multi_tree_recording(
+        tune_dir, "tune-agent", cls="agent", family="agent-sim", scenario="agent/agent-sim/t.sh",
+        children_per_tree=["/usr/bin/a1", "/usr/bin/a2"], base_pid=1000, seed=1, ai_agent="agent-sim",
+    )
+    _write_multi_tree_recording(
+        tune_dir, "tune-agent-loud", cls="agent", family="agent-sim", scenario="agent/agent-sim/t2.sh",
+        children_per_tree=CURL_NC_B64, tree_count=15, base_pid=3000, seed=3, ai_agent="agent-sim",
+    )
+    _write_multi_tree_recording(
+        tune_dir, "tune-benign", cls="benign", family="benign-tune", scenario="benign/tune/t.sh",
+        children_per_tree=["/usr/bin/a1", "/usr/bin/b1"], tree_count=15, base_pid=2000, seed=2,
+    )
+    best, rows = tune_grid(tune_dir, _grid_test_model(), 1.5, fit_dir=fit_dir)
+    by_point = {(r.tau, r.min_edges): r for r in rows}
+    assert by_point[(5.0, 2)].fit_fp == 5 and by_point[(5.0, 2)].fit_neg == 5
+    assert not by_point[(5.0, 2)].feasible
+    assert by_point[(6.0, 2)].feasible
+    assert best is not None and best.feasible
+    assert (best.tau, best.min_edges) != (5.0, 2)
+    assert best.weight > 0.0
+
+
+def test_lineage_grid_picks_smallest_feasible_tau_on_tie(tmp_path: Path) -> None:
+    from tools.fit_lineage import tune_grid
+
+    vocab = frozenset({"python3:app", "git", "a1", "a2", "b1", "b2", "b3", "b4"})
+    model = LineageModel(
+        vocab=vocab,
+        n1={("python3:app", c): n for c, n in (("git", 84), ("a1", 2), ("a2", 2), ("b1", 4), ("b3", 4), ("b4", 4), ("b2", 8))},
+        n0={("python3:app", "git"): 100},
+        alpha=5.0,
+    )  # b1, b3, b4 are each ~4.75 bits: above tau 4, below tau 5
+    fit_dir, tune_dir = _grid_dirs(tmp_path)
+    _write_multi_tree_recording(
+        fit_dir, "fit-ai", cls="ai-no-agent", family="python-makefile-ai", scenario="ai/p/f.sh",
+        children_per_tree=["/usr/bin/b1", "/usr/bin/b3", "/usr/bin/b4"], base_pid=7000, seed=1,
+    )  # alarms at every tau <= 4 (both min_edges), never at tau >= 5
+    _write_multi_tree_recording(
+        tune_dir, "tune-agent", cls="agent", family="agent-sim", scenario="agent/agent-sim/t.sh",
+        children_per_tree=CURL_NC_B64, base_pid=1000, seed=1, ai_agent="agent-sim",
+    )
+    _write_multi_tree_recording(
+        tune_dir, "tune-benign", cls="benign", family="benign-tune", scenario="benign/tune/t.sh",
+        children_per_tree=["/usr/bin/git"], base_pid=2000, seed=2,
+    )
+    best, rows = tune_grid(tune_dir, model, 1.5, fit_dir=fit_dir)
+    feasible = [r for r in rows if r.feasible]
+    assert {r.tau for r in feasible} == {5.0, 6.0}
+    assert len({r.weight for r in feasible}) == 1  # tau 5 and 6 tie on weight
+    assert best is not None and best.tau == 5.0
+
+
+def test_lineage_grid_none_feasible_reports_cut(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.fit_lineage import tune_grid
+
+    fit_dir, tune_dir = _grid_dirs(tmp_path)
+    _write_multi_tree_recording(
+        fit_dir, "fit-ai", cls="ai-no-agent", family="python-makefile-ai", scenario="ai/p/f.sh",
+        children_per_tree=CURL_NC_B64, base_pid=7000, seed=1,
+    )  # ~11 bits x 3 edges: alarms at every grid point
+    _write_multi_tree_recording(
+        tune_dir, "tune-agent", cls="agent", family="agent-sim", scenario="agent/agent-sim/t.sh",
+        children_per_tree=CURL_NC_B64, base_pid=1000, seed=1, ai_agent="agent-sim",
+    )
+    _write_multi_tree_recording(
+        tune_dir, "tune-benign", cls="benign", family="benign-tune", scenario="benign/tune/t.sh",
+        children_per_tree=["/usr/bin/git"], base_pid=2000, seed=2,
+    )
+    best, rows = tune_grid(tune_dir, _grid_test_model(), 1.5, fit_dir=fit_dir)
+    assert best is None
+    assert len(rows) == 12 and not any(r.feasible for r in rows)
+
+    # CLI: the fit dir is the positional argument; the output says to cut lineage (E148), writes no config.
+    # One scenario fits an empty vocabulary (min_scenarios=2), so inject the handcrafted model for the fit step.
+    monkeypatch.setattr("tools.fit_lineage.fit_lineage", lambda *a, **k: (_grid_test_model(), 1.5))
+    config_path_out = tmp_path / "lineage.toml"
+    main([str(fit_dir), "--tune-dir", str(tune_dir), "--write-config", str(config_path_out)])
+    out = capsys.readouterr().out.lower()
+    assert "lineage should be cut" in out and "e148" in out
+    assert not config_path_out.exists()

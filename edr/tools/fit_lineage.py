@@ -12,7 +12,8 @@ What:
 
 Why LOSO runs after the grid (E122, T38 fix round 3, fix A): LOSO is the guard on benign
 false alarms, so it must describe the detector that ships. With ``--tune-dir`` the CLI first
-picks ``(tau, min_edges)`` on the tune split, then runs LOSO at exactly that point. Without
+picks ``(tau, min_edges)`` by tune weight among points with zero fit-split ai-no-agent alarms
+(E152), then runs LOSO at exactly that point. Without
 ``--tune-dir`` it falls back to each fold's fitted tau. ``min_edges`` has one default only:
 ``config/lineage.toml`` (no built-in number here).
 """
@@ -89,7 +90,7 @@ def wilson_interval(k: int, n: int, *, z: float = 1.96) -> tuple[float, float]:
 
 @dataclass(frozen=True)
 class GridPoint:
-    """One ``(tau, min_edges)`` candidate evaluated on the tune split (E122)."""
+    """One candidate's tune score (E122) and fit-split feasibility (E152)."""
 
     tau: float
     min_edges: int
@@ -98,6 +99,9 @@ class GridPoint:
     pos: int
     fp: int
     neg: int
+    fit_fp: int = 0
+    fit_neg: int = 0
+    feasible: bool = True
 
 
 def wilson_weight(tp: int, pos: int, fp: int, neg: int, *, z: float = 1.96) -> float:
@@ -137,6 +141,8 @@ def _load_recordings(
             continue
         if meta.get("split") == "probe":
             continue  # E46: probe runs never enter fit or tune numbers.
+        if meta.get("split") == "prospective":
+            continue  # E150: hold out these runs from fitting and tuning.
         stem = meta_path.name.removesuffix(".meta.json")
         ndjson_path = meta_path.with_name(f"{stem}.ndjson")
         if not ndjson_path.is_file():
@@ -395,10 +401,11 @@ def tune_grid(
     model: LineageModel,
     fitted_tau: float,
     *,
+    fit_dir: Path | str | None = None,
     ai_rules: AiSignalRules | None = None,
     z: float = 1.96,
-) -> tuple[GridPoint, list[GridPoint]]:
-    """Evaluate the 12-point E122 ``(tau, min_edges)`` grid on ``tune_dir`` and pick the best."""
+) -> tuple[GridPoint | None, list[GridPoint]]:
+    """Score the E122 grid and pick the best point that passes the optional E152 fit check."""
     rules = ai_rules if ai_rules is not None else load_ai_signal_rules()
     records = _load_recordings(
         Path(tune_dir),
@@ -406,11 +413,23 @@ def tune_grid(
         ALLOWED_FIT_CLASSES | POSITIVE_CLASSES,
         require_scenario=False,
     )
+    # E152: fit-split ai-no-agent runs constrain selection while tune runs determine weight.
+    fit_records: list[_RecordingData] = []
+    if fit_dir is not None:
+        fit_records = _load_recordings(
+            Path(fit_dir), rules, frozenset({"ai-no-agent"}), require_scenario=False
+        )
     taus = (*TUNE_GRID_TAUS, float(fitted_tau))
     rows: list[GridPoint] = []
     for tau in taus:
         for min_edges in TUNE_GRID_MIN_EDGES:
             weight, tp, pos, fp, neg = _score_records(records, model, tau, min_edges, rules, z=z)
+            fit_fp = fit_neg = 0
+            cfg = LineageConfig(tau=tau, min_edges=min_edges, weight=1.0)
+            for rec in fit_records:
+                alarmed, total = _count_trees_and_alarms(rec, model, cfg, rules)
+                fit_fp += alarmed
+                fit_neg += total
             rows.append(
                 GridPoint(
                     tau=tau,
@@ -420,10 +439,20 @@ def tune_grid(
                     pos=pos,
                     fp=fp,
                     neg=neg,
+                    fit_fp=fit_fp,
+                    fit_neg=fit_neg,
+                    feasible=fit_fp == 0,  # E152: reject any point that alarms on a fit negative.
                 )
             )
-    # E122: ties go to higher tau, then higher min_edges (fewer false alarms).
-    best = max(rows, key=lambda r: (r.weight, r.tau, r.min_edges))
+    if fit_dir is None:
+        # E122: ties go to higher tau, then higher min_edges (fewer false alarms).
+        return max(rows, key=lambda r: (r.weight, r.tau, r.min_edges)), rows
+    # E152: among feasible points, prefer smaller tau on a tie, then higher min_edges.
+    best = max(
+        (row for row in rows if row.feasible),
+        key=lambda r: (r.weight, -r.tau, r.min_edges),
+        default=None,
+    )
     return best, rows
 
 
@@ -551,23 +580,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"LOSO at each fold's fitted tau, min_edges {shown_min_edges}")
         print_loso(None, args.min_edges)
     else:
-        best, rows = tune_grid(args.tune_dir, model, tau)
+        best, rows = tune_grid(args.tune_dir, model, tau, fit_dir=args.recordings_dir)
         for row in rows:
             print(
                 f"  grid tau={row.tau:.4f} min_edges={row.min_edges} "
-                f"tp={row.tp}/{row.pos} fp={row.fp}/{row.neg} weight={row.weight:.2f} bits"
+                f"tp={row.tp}/{row.pos} fp={row.fp}/{row.neg} weight={row.weight:.2f} bits "
+                f"fit_fp={row.fit_fp}/{row.fit_neg} feasible={row.feasible}"
             )
-        print(
-            "chosen on tune split's agent and benign runs (E122): "
-            f"tau={best.tau:.4f} min_edges={best.min_edges} "
-            f"weight={best.weight:.2f} bits (tp={best.tp}/{best.pos}, fp={best.fp}/{best.neg})"
-        )
-        # Fix A (E122): the false-alarm guard is measured at the point that ships, not the fitted tau.
-        print(f"LOSO at the chosen tau {best.tau:.4f}, min_edges {best.min_edges}")
-        print_loso(best.tau, best.min_edges)
-        if args.write_config is not None:
-            write_lineage_config(best, args.write_config)
-            print(f"wrote {args.write_config}")
+        if best is None:
+            # E148: without a feasible point there is no candidate for LOSO or config output.
+            print("No feasible grid point: lineage should be cut (E148).")
+        else:
+            print(
+                "chosen on tune split's agent and benign runs (E122): "
+                f"tau={best.tau:.4f} min_edges={best.min_edges} "
+                f"weight={best.weight:.2f} bits (tp={best.tp}/{best.pos}, fp={best.fp}/{best.neg})"
+            )
+            # Fix A (E122): measure LOSO at the point that ships.
+            print(f"LOSO at the chosen tau {best.tau:.4f}, min_edges {best.min_edges}")
+            print_loso(best.tau, best.min_edges)
+            if args.write_config is not None:
+                write_lineage_config(best, args.write_config)
+                print(f"wrote {args.write_config}")
 
     if args.out is not None:
         save_lineage_model(model, args.out)
