@@ -862,3 +862,85 @@ def test_freeze_refuses_reused_pid_in_both_bases(
     assert calls == []
     assert res.blocked is False
     assert any("mismatch" in r.getMessage() for r in caplog.records)
+
+
+# --- T74 (Astra #7): the rescan must honour protection decisions and both start bases ---------
+
+_T74_EPOCH_BASE = 1_700_000_000 * 1_000_000_000  # btime-like offset; keeps epoch >> boot values
+
+
+def _t74_boot(pid: int) -> int:
+    """Boot-relative start in ns, as procsource builds /proc-mode keys (T68)."""
+    return pid * 100_000_000
+
+
+def _t74_stat(ppid: int, pid: int) -> tuple[int, int, int]:
+    """What response.read_stat returns: (ppid, epoch start, boot start) for the same process."""
+    return ppid, _T74_EPOCH_BASE + _t74_boot(pid), _t74_boot(pid)
+
+
+def _t74_proc_tree() -> tuple[ProcessTree, NetMap, Enrollment, ProcKey]:
+    tree, netmap, enroll = _new_enrollment()
+    target = ProcKey(200, _t74_boot(200))
+    _enrolled_target(tree, netmap, enroll, target)
+    return tree, netmap, enroll, target
+
+
+def _t74_freezer(tmp_path: Path, stats: dict[int, tuple[int, int, int]]):
+    calls: list[tuple[int, int]] = []
+    freezer = _make_freezer(
+        _default_cfg(protect=frozenset({"init", "systemd", "sshd", "tmux"})),
+        tmp_path / "frozen.json",
+        send_signal=lambda pid, sig: calls.append((pid, sig)),
+        read_stat=stats.get,
+        list_pids=lambda: list(stats),
+        own_pid=FAKE_SENSOR_PID,
+    )
+    return freezer, calls
+
+
+def test_rescan_does_not_stop_child_protected_in_first_pass(tmp_path: Path) -> None:
+    tree, netmap, enroll, target = _t74_proc_tree()
+    tmux = ProcKey(201, _t74_boot(201))
+    _step(tree, netmap, enroll, fork(t=30, parent=target, child=tmux))
+    _step(tree, netmap, enroll, exec_(t=31, proc=tmux, path="/usr/bin/tmux", argv=["tmux"]))
+    assert tree.get(tmux).identity == "tmux"
+
+    stats = {200: _t74_stat(1, 200), 201: _t74_stat(200, 201)}
+    freezer, calls = _t74_freezer(tmp_path, stats)
+
+    res = freezer.freeze(target, tree, enroll)
+    assert (200, signal.SIGSTOP) in calls
+    assert 201 not in {pid for pid, _ in calls}
+    assert tmux not in res.stopped
+
+
+def test_rescan_resolves_new_child_by_boot_start(tmp_path: Path) -> None:
+    tree, netmap, enroll, target = _t74_proc_tree()
+    # tmux is in the tree (boot-start key, protected identity) but not as a child of the target,
+    # so only the /proc rescan (which sees ppid 200) can reach it.
+    other = ProcKey(50, _t74_boot(50))
+    _step(tree, netmap, enroll, exec_(t=5, proc=other, path="/usr/bin/bash", argv=["bash"]))
+    tmux = ProcKey(201, _t74_boot(201))
+    _step(tree, netmap, enroll, fork(t=30, parent=other, child=tmux))
+    _step(tree, netmap, enroll, exec_(t=31, proc=tmux, path="/usr/bin/tmux", argv=["tmux"]))
+    assert tree.get(tmux).identity == "tmux"
+    assert tmux not in tree.get(target).children
+
+    stats = {200: _t74_stat(1, 200), 201: _t74_stat(200, 201)}
+    freezer, calls = _t74_freezer(tmp_path, stats)
+
+    res = freezer.freeze(target, tree, enroll)
+    assert [pid for pid, _ in calls] == [200]
+    assert tmux not in res.stopped
+
+
+def test_rescan_still_stops_unknown_new_child(tmp_path: Path) -> None:
+    """Regression guard: a child forked after the snapshot (not in the tree) is still stopped."""
+    tree, netmap, enroll, target = _t74_proc_tree()
+    stats = {200: _t74_stat(1, 200), 202: _t74_stat(200, 202)}
+    freezer, calls = _t74_freezer(tmp_path, stats)
+
+    res = freezer.freeze(target, tree, enroll)
+    assert (202, signal.SIGSTOP) in calls
+    assert ProcKey(202, _T74_EPOCH_BASE + _t74_boot(202)) in res.stopped
