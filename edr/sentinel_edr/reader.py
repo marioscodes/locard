@@ -44,6 +44,19 @@ def iso_to_ns(value: str) -> int:
 
 
 def _header(raw: dict[str, Any]) -> dict[str, Any]:
+    # T73 / Astra #1: reject malformed integer headers before they reach the pipeline.
+    for name in (
+        "timestamp",
+        "hostProcessId",
+        "hostThreadId",
+        "hostParentProcessId",
+        "userId",
+        "threadStartTime",
+    ):
+        value = raw[name]
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError(f"{name} must be an integer")
+
     return {
         "ts_ns": raw["timestamp"],
         "pid": raw["hostProcessId"],
