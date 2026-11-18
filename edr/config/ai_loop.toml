@@ -1,0 +1,24 @@
+# Mirrors docs/AI-LOOP-LABELS.md (E156), pending Marios's approval.
+[scenarios]
+"ai-no-agent/ai-build/make-test.sh" = true
+"ai-no-agent/log-triage/grep-awk-loops.sh" = true
+"ai-no-agent/lint-fix/format-per-file.sh" = true
+"ai-no-agent/translate/convert-batch.sh" = true
+"ai-no-agent/testgen/pytest-batches.sh" = true
+"ai-no-agent/python/makefile-ai.sh" = "per-run"
+"ai-no-agent/python/notebook-shell.sh" = true
+"ai-no-agent/python/pytest-api.sh" = true
+"ai-no-agent/python/ide-helper.sh" = true
+"ai-no-agent/bash-ai/curl-then-probe.sh" = true
+"ai-no-agent/ops-helper/sysinfo-summary.sh" = true
+"ai-no-agent/commit-shell/ai-commit-sh.sh" = true
+"ai-no-agent/configure-build/ai-flags-configure.sh" = "per-run"
+"ai-no-agent/release-notes/git-tar-sha.sh" = true
+"ai-no-agent/node/ai-commit-hook.sh" = false
+"ai-no-agent/python/data-pipeline.sh" = false
+"ai-no-agent/python/commit-message.sh" = false
+"ai-no-agent/python/one-shot-call.sh" = false
+"ai-no-agent/python/chat-session.sh" = false
+"ai-no-agent/curl/curl-call.sh" = false
+"ai-no-agent/model/load-gguf.sh" = false
+"ai-no-agent/model/local-server.sh" = false
