@@ -118,6 +118,7 @@ def test_refuses_changed_config(
     from tools.score_of_record import check_frozen, load_frozen_hashes, main
 
     recording = _write_run(Path(score_cli[1]), "freeze-check")
+    _write_codex(Path(score_cli[1]), 2)  # round 2: scoring needs a Codex run
     primary = Path(score_cli[5])
     manifest = Path(score_cli[9])
     hashes = load_frozen_hashes(manifest)
@@ -157,6 +158,7 @@ def test_only_prospective_runs_scored(
     public = Path(score_cli[1])
     agent = dict(cls="agent", family="claude-haiku", ai_agent="claude",
                  model="haiku", runner="night-claude-v0")
+    _write_codex(public, 2)  # round 2: scoring needs a Codex run
     _write_run(public, "held-out-haiku", **agent)
     _write_run(public, "held-out-negative")
     assert main(score_cli) == 0
@@ -203,6 +205,7 @@ def test_ai_loop_scenario_mapping(
     labels = load_ai_loop(Path(score_cli[5]) / "ai_loop.toml")
     assert labels[OPS] is True and labels[ONE_SHOT] is False
     public = Path(score_cli[1])
+    _write_codex(public, 2)  # round 2; 0/2 keeps the 0/1 checks meaningful
     _write_run(public, "ops-helper", cls="ai-no-agent", family="ops-helper",
                scenario=OPS, seed=32001)
     _write_run(public, "one-shot", cls="ai-no-agent", family="python",
@@ -251,6 +254,7 @@ def test_private_output_has_no_identifiers(
     arg = "--private-t63-argv-7619"
     domain = "private-t63-dns-7619.example.invalid"
     root = (100, BASE_TS)
+    _write_codex(Path(score_cli[1]), 2)  # round 2: scoring needs a Codex run
     recording = _write_run(
         Path(score_cli[3]), name, family="desktop", driver="human",
         scenario="hand/desktop", hostname=hostname,
@@ -273,8 +277,237 @@ def test_rule_of_three_when_zero(
 ) -> None:
     from tools.score_of_record import main, rule_of_three
 
+    _write_codex(Path(score_cli[1]), 2)  # round 2: scoring needs a Codex run
     _write_run(Path(score_cli[1]), "four-quiet-hours", hours=4)
     assert rule_of_three(4) == pytest.approx(0.75)
     assert main(score_cli) == 0
     strict, _ = _tables(capsys.readouterr().out)
     assert re.search(r"(?im)^.*\b0\.750*\s*(?:/\s*|per\s+)(?:host[- ]?)?h(?:ours?)?\b", strict)
+
+
+# ---------------------------------------------------------------------------
+# T63 round 2: variants as config folders (E157, E161), groups, refusals.
+#
+# Interface assumed (public CLI only):
+#   --variant NAME=CFGDIR, repeatable. NAME is one of m0, m2-b25y,
+#   m1-b25y-blind, m2-joint, m1-joint-blind, e158. The scorer replays each
+#   variant with tools.evaluate.evaluate_recording(..., config_dir=CFGDIR),
+#   called through the module attribute (tests patch it there; they key the
+#   fake result on the folder's basename, which equals the variant name).
+#   --frozen-hashes: flat filename->sha256 map (shared by every folder, as in
+#   round 1) OR a dict keyed by config/variant name ("primary", "fallback",
+#   "m2-b25y", ...) each holding a flat map. Every variant folder is checked.
+#   Verdict lines (stdout): "E157 ... B25y: on" / "B25y: off (M2 added N
+#   negative alarm[s])"; "E161 ... WorkspaceJoint: off (B25y failed)".
+#   Group lines before any table: "<group>: N run(s), H host-hours".
+# ---------------------------------------------------------------------------
+
+CODEX = dict(cls="agent", family="codex", ai_agent="codex")
+
+
+def _write_codex(directory: Path, count: int = 30) -> None:
+    for index in range(count):
+        _write_run(directory, f"codex-{index:02d}", seed=31000 + index, **CODEX)
+
+
+def _run(argv: list[str]) -> int:
+    try:
+        return main_for_tests(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
+
+
+def main_for_tests(argv: list[str]) -> int:
+    from tools.score_of_record import main
+
+    return main(argv)
+
+
+def _gate(
+    score_cli: list[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], behaviour: dict[str, tuple[int, int]],
+) -> tuple[int, str]:
+    """Run with variants; behaviour maps name -> (negative alarms, Codex detected of 30)."""
+    from dataclasses import replace
+
+    from tools import evaluate
+
+    public = Path(score_cli[1])
+    _write_codex(public)
+    for index in range(3):
+        _write_run(public, f"t60-{index}", seed=33001 + index)
+    argv = list(score_cli)
+    root = Path(score_cli[5]).parent / "variants"
+    for name in behaviour:
+        if not (root / name).exists():
+            shutil.copytree(score_cli[5], root / name)
+        argv += ["--variant", f"{name}={root / name}"]
+    original = evaluate.evaluate_recording
+
+    def fake(path: Path, meta: Any, **kwargs: Any) -> Any:
+        result = original(path, meta, **kwargs)
+        config = kwargs.get("config_dir")
+        name = Path(config).name if config else ""
+        if name not in behaviour:
+            return result
+        alarms, detected = behaviour[name]
+        run_name = str(meta["name"])
+        counts: dict[str, int] = {}
+        if run_name.startswith("codex-") and int(run_name[6:]) < detected:
+            counts["agent_detected"] = 1
+        if run_name.startswith("t60-") and int(run_name[4:]) < alarms:
+            counts["taint_flow"] = 1
+        return replace(result, payloads_by_type=counts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evaluate, "evaluate_recording", fake)
+        status = _run(argv)
+    return status, capsys.readouterr().out
+
+
+def _line(stdout: str, tag: str) -> str:
+    lines = [line for line in stdout.splitlines() if tag in line]
+    assert lines, stdout
+    return lines[0]
+
+
+def test_variant_configs_hash_checked(
+    score_cli: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    primary = Path(score_cli[5])
+    variant = primary.parent / "m2-b25y"
+    shutil.copytree(primary, variant)
+    flat = json.loads(Path(score_cli[9]).read_text(encoding="utf-8"))
+    Path(score_cli[9]).write_text(json.dumps(
+        {"primary": flat, "fallback": flat, "m2-b25y": flat}), encoding="utf-8")
+    _write_codex(Path(score_cli[1]))
+    argv = [*score_cli, "--variant", f"m2-b25y={variant}"]
+    assert _run(argv) == 0
+    capsys.readouterr()
+
+    config = variant / "ai_loop.toml"
+    config.write_bytes(config.read_bytes() + b"\n# changed\n")
+    status = _run(argv)
+    captured = capsys.readouterr()
+    assert status != 0
+    assert "verdict" not in captured.out.lower()
+
+
+def test_e157_gate_lines(
+    score_cli: list[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, out = _gate(score_cli, monkeypatch, capsys, {
+        "m0": (0, 30), "m2-b25y": (1, 30), "m1-b25y-blind": (0, 24)})
+    assert status == 0
+    assert "B25y: off (M2 added 1 negative alarm)" in _line(out, "E157")
+
+    status, out = _gate(score_cli, monkeypatch, capsys, {
+        "m0": (0, 30), "m2-b25y": (0, 30), "m1-b25y-blind": (0, 24)})
+    assert status == 0
+    assert re.search(r"B25y: on\b", _line(out, "E157"))
+
+
+def test_e161_joint_needs_b25y(
+    score_cli: list[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, out = _gate(score_cli, monkeypatch, capsys, {
+        "m0": (0, 30), "m2-b25y": (1, 30), "m1-b25y-blind": (0, 24),
+        "m2-joint": (0, 30), "m1-joint-blind": (0, 24)})
+    assert status == 0
+    assert "WorkspaceJoint: off (B25y failed)" in _line(out, "E161")
+
+    status, out = _gate(score_cli, monkeypatch, capsys, {
+        "m0": (0, 30), "m2-b25y": (0, 30), "m1-b25y-blind": (0, 24),
+        "m2-joint": (0, 30), "m1-joint-blind": (0, 24)})
+    assert status == 0
+    assert re.search(r"WorkspaceJoint: on\b", _line(out, "E161"))
+
+
+def test_t65_group(
+    score_cli: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = Path(score_cli[1])
+    _write_codex(public)
+    _write_run(public, "vscode-real", hours=2, seed=35012, family="vscode-real",
+               scenario="benign/vscode-real/open-and-edit.sh")
+    assert _run(score_cli) == 0
+    out = capsys.readouterr().out
+    rows = [line for line in out.splitlines() if "T65 VS Code" in line]
+    assert rows, out
+    assert any(re.search(_hours(2), row) for row in rows), rows
+    assert not any("Other public negatives" in line for line in out.splitlines()
+                   if re.search(_hours(2), line)), out
+
+
+def test_variants_never_change_e153_verdict(
+    score_cli: list[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, baseline = _gate(score_cli, monkeypatch, capsys, {})
+    assert status == 0
+    status, loud = _gate(score_cli, monkeypatch, capsys, {
+        "m0": (3, 0), "m2-b25y": (3, 30), "m1-b25y-blind": (3, 30),
+        "m2-joint": (3, 30), "m1-joint-blind": (3, 30)})
+    assert status == 0
+    assert _line(loud, "E153 verdict") == _line(baseline, "E153 verdict")
+
+
+def test_private_runs_scored_without_split_label(
+    score_cli: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_codex(Path(score_cli[1]))
+    private = Path(score_cli[3])
+    run = _write_run(private, "desktop-session", hours=3, family="desktop",
+                     driver="human", scenario="hand/desktop")
+    meta_path = run.with_suffix(".meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    del meta["split"]
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert _run(score_cli) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"(?im)^.*ubuntu private.*" + _hours(3), out), out
+
+    meta["split"] = "fit"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert _run(score_cli) != 0
+    assert "verdict" not in capsys.readouterr().out.lower()
+
+
+def test_refuses_empty_or_missing_group(
+    score_cli: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = Path(score_cli[1])
+    # Like pointing --recordings at edr/recordings: only non-prospective runs.
+    _write_run(public, "fit-negative", split="fit")
+    _write_run(public, "fit-codex", split="fit", **CODEX)
+    assert _run(score_cli) != 0
+    assert "verdict" not in capsys.readouterr().out.lower()
+
+    # Prospective runs exist but none is Codex.
+    _write_run(public, "held-out-negative")
+    _write_run(public, "held-out-haiku", cls="agent", family="claude-haiku",
+               ai_agent="claude", model="haiku")
+    assert _run(score_cli) != 0
+    assert "verdict" not in capsys.readouterr().out.lower()
+
+
+def test_prints_run_counts_per_group(
+    score_cli: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = Path(score_cli[1])
+    _write_codex(public, 2)
+    for index in range(3):
+        _write_run(public, f"t60-{index}", seed=33001 + index)
+    _write_run(public, "vscode-real", hours=2, seed=35012)
+    assert _run(score_cli) == 0
+    lines = capsys.readouterr().out.splitlines()
+    first_result = next(
+        i for i, line in enumerate(lines) if re.search(r"(?i)strict|verdict", line))
+    head = lines[:first_result]
+    for group, runs, hours in (("Codex", 2, 2), ("T60", 3, 3), ("T65 VS Code", 1, 2)):
+        rows = [line for line in head if group in line]
+        assert rows, head
+        assert re.search(rf"\b{runs} runs?\b", rows[0]), rows[0]
+        assert re.search(_hours(hours), rows[0]), rows[0]
