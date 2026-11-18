@@ -71,3 +71,10 @@ Direction items from the Wed 18 evening discussion (advisor's proposals, Marios 
 **Method**
 - [ ] B29 (vendor AND B25y) on fresh held-out data.
 - [ ] Real-desktop data at scale (false alarms per host-hour on real machines, more unseen agents): B25v's dataset answer says the corpus cannot support a general detector yet.
+
+**From the Astra bug hunt (Thu 19; `../panopticon-astra/edr/scratch/astra/review.md`), not fixed before the freeze (Marios, Thu 19 ~01:00):**
+- [ ] B32 (Astra #4) Taint resolves the reader's root from the current tree: a helper that read a sensitive file and was pruned (60 s grace) before the AI connection (within the 120 s look-back) is silently skipped. Fix: keep exited readers' ancestry for the longest read look-back. README: known limitation.
+- [ ] B33 (Astra #2) One flush drains the whole queue synchronously (10,000 events = 200 requests): after a long server outage, polling and policy checks stop for minutes. Fix: one batch per tick.
+- [ ] B34 (Astra #8) A policy change to monitor while the sensor restarts leaves durable freeze entries stopped (thaw needs an in-memory block -> monitor transition). Fix: reconcile the ledger on the first successful policy fetch.
+- [ ] B35 (Astra #3, check first) eBPF profile: the self-exclusion uses the container PID while Tracee reports host PIDs, so the sensor's own magic-byte reads of model files may come back as events. Check in the VM during Thursday's ebpf acceptance (look for the sensor's PID in `security_file_open` of a .gguf); unconfirmed live.
+- [ ] B36 (Astra minor) `edr/compose.yaml` alone names an undefined `server`; startup policy version lags until the first heartbeat; `/proc`-only polling reports `status=ok` and omits its permission-error count; a canary manifest without `canaries` is read as empty.
