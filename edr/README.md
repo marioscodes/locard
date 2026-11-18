@@ -104,7 +104,7 @@ The sensor is log-only by default. It freezes an agent only when **both** `respo
 
 ## Workspace enrollment and loop context
 
-Both options ship off in `config/behaviour.toml` and the demo overlay. With
+Both options ship off in `config/behaviour.toml`; the demo overlay inherits it (E74). With
 `enabled = true`, a process can enroll after opening at least eight distinct
 source-like files read-only outside dependency directories and observing execs
 in three immediate child branches within 30 seconds. The sensor can reconstruct
