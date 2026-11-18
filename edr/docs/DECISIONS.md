@@ -177,6 +177,7 @@ To change a decided one, add a new entry that replaces it; don't edit the old on
 | E138 | (T49 review; Marios, Tue 17 ~16:45, advisor's recommendation) **T49 gets one fix round, low priority, with a deadline.** Fix only: `policy_version` ≥ 1 in the replay, no vendor entries in pass 2 (also not from `ai_signals.toml`), host-hours from meta `started_at`/`ended_at`. If the experiment is not clean by **Wed 18 12:00**, B23 stays in the backlog and becomes a "next steps" slide. | A research item, not on the critical path; its two bugs make today's output meaningless. |
 
 ## Open
+| E168 | (Marios, Thu 19 ~01:15, "let's go with a") **Astra fixes before the freeze: #1, #5 (T73), #7, #6 option A (T74); freeze stays on in the demo overlay.** Sensitive files are watched with `IN_ACCESS` (a real read), canaries keep `IN_OPEN`; inotify attribution stays container-level (E101/E137), stated in the README. #4, #2, #8, minor -> backlog B32-B36; #3 checked in the ebpf acceptance (B35). T74 rows approved as written. | A removes the write-only false read without removing freeze from the default stack; B would have made the default stack never freeze. |
 
 The advisor's recommendation is given for each; Marios decides.
 
