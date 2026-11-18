@@ -23,6 +23,11 @@ vendor = "OpenAI"
 address = "127.10.0.1"
 source = "OpenAI API reference, base URL https://api.openai.com/v1 (platform.openai.com/docs/api-reference); used by the OpenAI SDKs and Codex CLI"
 
+[domains."chatgpt.com"]
+vendor = "OpenAI"
+address = "127.10.0.4"
+source = "E151 (Wed 18): seen in 3 Codex CLI 0.170.0 probe recordings (ChatGPT login; codex-*-s3100[1-3]): DNS for chatgpt.com from codex's tokio-rt-worker thread, never api.openai.com. Also the ChatGPT web app, so browsers visiting it enroll. ab.chatgpt.com and *.oaiusercontent.com were seen too and are not listed"
+
 [domains."api.anthropic.com"]
 vendor = "Anthropic"
 address = "127.10.0.2"
