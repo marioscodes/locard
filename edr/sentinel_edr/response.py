@@ -23,8 +23,8 @@ Why SIGSTOP (not cgroup freeze, not kill):
 PID-reuse check with tolerance (E3, E113):
     Linux reuses PIDs, so before every ``SIGSTOP`` and every ``SIGCONT`` the responder reads
     ``/proc/<pid>/stat`` after the last ``')'`` (fields 4 ``ppid`` and 22 ``starttime``) and
-    converts clock ticks since boot (``SC_CLK_TCK`` + ``btime`` from ``/proc/stat``) into the
-    ``ProcKey.start_ns`` clock (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
+    converts clock ticks to nanoseconds since boot for /proc-mode keys and adds ``btime``
+    from ``/proc/stat`` for Tracee keys (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
     resolution while Tracee timestamps have nanosecond resolution, start times are accepted as
     the same process within ``start_match_tolerance_ms`` (default 1000 ms, E113). A larger gap
     means the PID was reused and is never signalled.
@@ -79,7 +79,9 @@ _DEFAULT_PROC_ROOT = Path("/proc")
 _CONFIG_FIELDS = frozenset({"freeze", "protect", "max_passes", "start_match_tolerance_ms"})
 
 SendSignal = Callable[[int, int], None]
-ReadStat = Callable[[int], tuple[int, int] | None]
+# Injected readers may supply a single start time in the E113 two-field shape.
+ProcStat = tuple[int, int] | tuple[int, int, int]
+ReadStat = Callable[[int], ProcStat | None]
 ListPids = Callable[[], Sequence[int]]
 
 
@@ -185,8 +187,8 @@ def _default_btime_ns() -> int | None:
     return _read_btime_ns(_DEFAULT_PROC_ROOT)
 
 
-def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int] | None:
-    """Read ``(ppid, start_ns)`` for ``pid`` from ``/proc/<pid>/stat``, or None if missing.
+def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int, int] | None:
+    """Read ``(ppid, start_epoch_ns, start_boot_ns)`` from ``/proc/<pid>/stat``.
 
     Parses after the last ``')'`` so process names containing spaces or ``')'`` cannot shift
     field positions, and converts ``starttime`` (field 22, clock ticks since boot via
@@ -220,8 +222,10 @@ def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, i
     if btime_ns is None:
         return None
 
-    start_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
-    return ppid, start_ns
+    start_epoch_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
+    # Match procsource.py's _NS_PER_TICK conversion, which rounds before multiplying.
+    start_boot_ns = start_ticks * (NS_PER_SECOND // clk_tck)
+    return ppid, start_epoch_ns, start_boot_ns
 
 
 def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
@@ -321,7 +325,7 @@ class Freezer:
                     continue
                 stat = self._read_stat(pid)
                 if stat is not None:
-                    candidates[pid] = stat
+                    candidates[pid] = (stat[0], stat[1])
 
             pass_stopped = False
             progress = True
@@ -363,13 +367,12 @@ class Freezer:
             stat = self._read_stat(key.pid)
             if stat is None:
                 continue
-            _, actual_start = stat
-            if not self._start_matches(key.start_ns, actual_start):
+            if not self._start_matches(key.start_ns, stat):
                 log.info(
-                    "response: pid %d start time mismatch on thaw (expected %d, got %d); skipping",
+                    "response: pid %d start time mismatch on thaw (expected %d, got %s); skipping",
                     key.pid,
                     key.start_ns,
-                    actual_start,
+                    stat[1:],
                 )
                 continue
             if self._send(key.pid, signal.SIGCONT):
@@ -383,8 +386,11 @@ class Freezer:
 
     # --- internals ---------------------------------------------------------------------------
 
-    def _start_matches(self, expected_start: int, actual_start: int) -> bool:
-        return abs(actual_start - expected_start) <= self._tolerance_ns
+    def _start_matches(self, expected_start: int, stat: ProcStat) -> bool:
+        # Range reasoning (not measured): for uptimes under ~3 years, since-boot values
+        # are < 1e17 ns and contemporary epoch values are > 1e18 ns. That gap keeps
+        # the bases distinct at the existing tolerance.
+        return any(abs(actual - expected_start) <= self._tolerance_ns for actual in stat[1:])
 
     def _protected_pids(self) -> set[int]:
         """PID 1, the sensor's own PID, and all of the sensor's ancestors from ``read_stat``."""
@@ -396,7 +402,7 @@ class Freezer:
             stat = self._read_stat(pid)
             if stat is None:
                 break
-            ppid, _ = stat
+            ppid = stat[0]
             if ppid <= 0:
                 break
             protected.add(ppid)
@@ -434,13 +440,12 @@ class Freezer:
         stat = self._read_stat(key.pid)
         if stat is None:
             return False
-        _, actual_start = stat
-        if not self._start_matches(key.start_ns, actual_start):
+        if not self._start_matches(key.start_ns, stat):
             log.info(
-                "response: pid %d start time mismatch (expected %d, got %d); skipping SIGSTOP",
+                "response: pid %d start time mismatch (expected %d, got %s); skipping SIGSTOP",
                 key.pid,
                 key.start_ns,
-                actual_start,
+                stat[1:],
             )
             return False
         return self._send(key.pid, signal.SIGSTOP)
