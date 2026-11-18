@@ -1,20 +1,24 @@
-"""Tests for sentinel_edr.sources (T21 card in docs/TASKS.md, E7, E13, E15, E79)."""
+"""Test source adapters and auto selection with controlled inputs and clocks (T21, T62)."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import select
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from sentinel_edr.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
 from sentinel_edr.reader import read_events
-from sentinel_edr.sources import SourceStats, drop_pids, reorder, replay_source, tracee_source
+from sentinel_edr.settings import Settings
+from sentinel_edr.sources import SourceStats, drop_pids, pick_source, reorder, replay_source, tracee_source
 from sentinel_edr.tree import ProcessTree
 from tests.factories import exec_, exit_, fork, open_
 
@@ -23,6 +27,141 @@ SEC = 1_000_000_000
 
 RECORDINGS_DIR = Path(__file__).resolve().parents[1] / "recordings"
 RECORDINGS = sorted(RECORDINGS_DIR.glob("*.ndjson"))
+
+
+class _FakeClock:
+    def __init__(self, on_sleep: Callable[[float], None] | None = None) -> None:
+        self.elapsed = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def now(self) -> float:
+        return 1_000_000.0 + self.elapsed
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.elapsed += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(self.elapsed)
+
+
+def _matching_proc_root(tmp_path: Path) -> Path:
+    proc_root = tmp_path / "proc"
+    pid1 = proc_root / "1"
+    pid1.mkdir(parents=True)
+    (pid1 / "comm").write_text("agent-sim\n", encoding="utf-8")
+    return proc_root
+
+
+def test_pick_source_waits_for_tracee_file(tmp_path: Path) -> None:
+    tracee_path = tmp_path / "tracee.ndjson"
+
+    def create_tracee(elapsed: float) -> None:
+        if elapsed >= 3.0:
+            tracee_path.touch()
+
+    clock = _FakeClock(create_tracee)
+    assert pick_source(
+        tracee_path=tracee_path,
+        proc_root=_matching_proc_root(tmp_path),
+        proc_pid1_comm="agent-sim",
+        wait_s=15.0,
+        now=clock.now,
+        sleep=clock.sleep,
+    ) == "tracee"
+    assert clock.sleeps == [1.0, 1.0, 1.0]
+
+
+def test_pick_source_gives_up_after_wait(tmp_path: Path) -> None:
+    clock = _FakeClock()
+    assert pick_source(
+        tracee_path=tmp_path / "missing.ndjson",
+        proc_root=_matching_proc_root(tmp_path),
+        proc_pid1_comm="agent-sim",
+        wait_s=15.0,
+        now=clock.now,
+        sleep=clock.sleep,
+    ) == "proc"
+    assert clock.elapsed == pytest.approx(15.0)
+
+
+def test_pick_source_ignores_stale_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    tracee_path = tmp_path / "tracee.ndjson"
+    tracee_path.touch()
+    clock = _FakeClock()
+    mtime = clock.now() - 600.0
+    os.utime(tracee_path, (mtime, mtime))
+
+    with caplog.at_level(logging.INFO):
+        chosen = pick_source(
+            tracee_path=tracee_path,
+            proc_root=_matching_proc_root(tmp_path),
+            proc_pid1_comm="agent-sim",
+            max_age_s=120.0,
+            now=clock.now,
+            sleep=clock.sleep,
+        )
+    assert chosen != "tracee"
+    assert any("stale" in record.getMessage().lower() for record in caplog.records)
+
+
+def test_pick_source_fresh_file_immediate(tmp_path: Path) -> None:
+    tracee_path = tmp_path / "tracee.ndjson"
+    tracee_path.touch()
+    clock = _FakeClock()
+    mtime = clock.now() - 5.0
+    os.utime(tracee_path, (mtime, mtime))
+
+    assert pick_source(
+        tracee_path=tracee_path,
+        proc_root=tmp_path / "no-proc",
+        wait_s=15.0,
+        max_age_s=120.0,
+        now=clock.now,
+        sleep=clock.sleep,
+    ) == "tracee"
+    assert clock.sleeps == []
+
+
+def test_pick_source_defaults_unchanged(tmp_path: Path) -> None:
+    tracee_path = tmp_path / "tracee.ndjson"
+    tracee_path.touch()
+    os.utime(tracee_path, (1_000_000.0, 1_000_000.0))
+    proc_root = _matching_proc_root(tmp_path)
+    missing_tracee = tmp_path / "missing.ndjson"
+
+    assert pick_source(
+        tracee_path=tracee_path, proc_root=proc_root, proc_pid1_comm="agent-sim"
+    ) == "tracee"
+    assert pick_source(
+        tracee_path=missing_tracee, proc_root=proc_root, proc_pid1_comm="agent-sim"
+    ) == "proc"
+    with pytest.raises(FileNotFoundError):
+        pick_source(tracee_path=missing_tracee, proc_root=tmp_path / "no-proc")
+
+
+def test_cli_tracee_flags_parsed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sentinel_edr.__main__ as main_mod
+
+    captured: list[Settings] = []
+
+    def fake_run(settings: Settings, *args: Any, **kwargs: Any) -> int:
+        captured.append(settings)
+        return 0
+
+    monkeypatch.setattr(main_mod.runner, "run", fake_run)
+    monkeypatch.setattr(main_mod, "pick_source", lambda **kwargs: "replay")
+    replay_path = tmp_path / "sample.ndjson"
+    replay_path.touch()
+    assert main_mod.main([
+        "run", "--source", "auto", "--tracee-wait-s", "15", "--tracee-max-age-s", "120",
+        "--replay", str(replay_path), "--dry-run", "--state-dir", str(tmp_path / "state"),
+    ]) == 0
+    settings, = captured
+    assert isinstance(settings.tracee_wait_s, float)
+    assert isinstance(settings.tracee_max_age_s, float)
+    assert settings.tracee_wait_s == 15.0
+    assert settings.tracee_max_age_s == 120.0
 
 
 def _ns_to_iso(ns: int) -> str:
