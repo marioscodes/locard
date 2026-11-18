@@ -643,7 +643,7 @@ def test_replay_ai_no_agent_no_flows():
     assert not failures, "ai-no-agent recordings produced unexpected taint flows:\n" + "\n".join(failures)
 
 
-def test_deduped_read_does_not_fire_later():
+def test_deduped_read_counts_after_dedupe_expires():
     root = ProcKey(100, 1)
     tree, netmap, watch, _ = _new_watch(roots={root}, dedupe_ns=600 * SEC, read_first_window_ns=120 * SEC)
 
@@ -662,7 +662,10 @@ def test_deduped_read_does_not_fire_later():
     t_reconnect = t_deduped + 2 * 60 * SEC
     _step(tree, netmap, watch, dns_answer(t_reconnect - SEC, root, "api.anthropic.com", "1.2.3.4"))
     flows = _step(tree, netmap, watch, connect(t=t_reconnect, proc=root, addr="1.2.3.4", port=443))
-    assert flows == []
+    # E164: the deduped read is remembered, so it counts once the dedupe window has expired.
+    assert len(flows) == 1
+    assert flows[0].label == "customer export"
+    assert flows[0].domain == "api.anthropic.com"
 
 
 def test_root_level_env_matches():
