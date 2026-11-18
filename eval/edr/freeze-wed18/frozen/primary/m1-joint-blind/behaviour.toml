@@ -1,0 +1,33 @@
+# E157 and E161 keep both workspace options off pending held-out evaluation.
+# source = "B25y lock, unfitted judgement; E157 requires default off"
+enabled = true  # variant m1-joint-blind (E157)
+# source = "B25v lock, unfitted judgement; E161 requires default off"
+loop_context = ["workspace"]  # variant m1-joint-blind (E161)
+
+[episode_s]
+value = 30.0
+source = "B25y lock, unfitted judgement"
+
+[workspace_reads]
+value = 8
+source = "B25y lock, unfitted judgement"
+
+[workspace_branches]
+value = 3
+source = "B25y lock, unfitted judgement"
+
+[workspace_exclude_dependencies]
+value = true
+source = "B25y lock, unfitted judgement"
+
+[buffer_events]
+value = 128
+source = "B25y lock, unfitted judgement"
+
+[buffer_roots]
+value = 256
+source = "B25y lock, unfitted judgement"
+
+[buffer_s]
+value = 30.0
+source = "B25y lock, unfitted judgement"

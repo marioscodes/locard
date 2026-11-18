@@ -1,0 +1,49 @@
+# Runtime settings for the Sentinel EDR sensor (task T22, E23 R4, E85).
+#
+# Read by sentinel_edr/settings.py (load_settings).
+# Precedence: command line (--kebab-case) > SENTINEL_EDR_<FIELD> env > this file > defaults.
+#
+# Every value here has its source and certainty documented (AGENTS.md "Accuracy").
+# Optional path settings without a universal default (config_dir, input_path) are left unset.
+
+# Sentinel server base URL. Source: T22 card (Docker Compose service name `server` on port 8080,
+# matching server/main.go port = "8080").
+server_url = "http://server:8080"
+
+# Directory for persisted sensor state (state.json: agent_id, token, hash_key).
+# Source: sentinel_edr/client.py docstring (Path("/var/lib/sentinel-edr/state.json")).
+state_dir = "/var/lib/sentinel-edr"
+
+# Event source backend ("tracee" or "replay"; "auto", "strace", "proc" arrive in T30).
+# Source: E79 level 1 (Tracee eBPF JSON stream is the primary live source).
+source = "tracee"
+
+# Reorder buffer window in milliseconds to tolerate per-CPU Tracee line ordering (E7, E13).
+# Source: T21 / sentinel_edr/sources.py docstring: Fable measured out-of-order displacement up to
+# 34.8 ms across 995,573 events in file order; 100 ms provides ~3x margin. Unverified under heavy load.
+reorder_ms = 100
+
+# Main loop tick interval in seconds for detector windows, tree pruning, and queue flushing.
+# Source: T22 card (matches sources.py poll_s = 1.0 and __main__.py TICK_INTERVAL_NS = 1 s).
+# Unverified judgement call balancing idle responsiveness against loop overhead.
+tick_s = 1.0
+
+# Heartbeat interval in seconds (POST /api/agents/{id}/heartbeat).
+# Source: T22 card and contract/schemas/policy.schema.json (heartbeat_seconds minimum: 30).
+heartbeat_s = 30
+
+# Per-request HTTP timeout in seconds so a stalled server cannot freeze the single-threaded loop.
+# Source: T22 card rule 3 / E53 (overrides ServerClient's 10 s default). Unverified judgement call.
+http_timeout_s = 2.0
+
+# Grace period in seconds before pruning an exited process with no live descendants.
+# Source: E16 draft (unverified) and sentinel_edr/pipeline.py (DEFAULT_PRUNE_GRACE_NS = 60 s).
+prune_grace_s = 60
+
+# When true, print emitted payloads as JSON lines to stdout and never contact the server.
+# Source: T22 card rule 6 (off in normal live operation).
+dry_run = false
+
+# Optional overrides (left unset by default; TOML has no null value):
+# config_dir = "/etc/sentinel-edr/config"
+# input_path = "/var/run/tracee/events.ndjson"

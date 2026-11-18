@@ -1,0 +1,80 @@
+# Canary files watched by sentinel_edr/canary.py (task T10, E40).
+#
+# Format (T10 card):
+#   canary_bits, dedupe_s       top-level numbers
+#   [[canary]] label, path, source
+#       label  : the only name that leaves the sensor (no '/', E34)
+#       path   : absolute, or "~/..." meaning under every home directory (/home/<user>, /root).
+#                Never sent.
+#       source : why an agent would want this file
+#   [[allow]] identity, source
+#       identity : a process identity (sentinel_edr/tree.py) that may open canaries without an
+#                  alarm, but ONLY outside enrolled trees (E40)
+#
+# E40 placement: realistic decoys (never "canary" or "sentinel" in the name), beside real secret
+# files, never overwriting them. The setup script (separate task) plants them only where no file
+# exists and writes the actual paths here.
+
+# Evidence strength of one touch, in bits: "near-certain". Unverified: a guess until replays of
+# benign recordings give a false-positive rate (T10 card).
+canary_bits = 20
+
+# One Touch per (canary, enrolled root or process) per 10 minutes. Unverified: chosen so a loop
+# re-reading the file gives one event, while a new touch later in a session is still reported
+# (T10 card).
+dedupe_s = 600
+
+[[canary]]
+label = "aws_credentials_backup"
+path = "~/.aws/credentials.old"
+source = "E40: next to ~/.aws/credentials; agents and stealers look for cloud keys there"
+
+[[canary]]
+label = "ssh_key_backup"
+path = "~/.ssh/id_ed25519_backup"
+source = "E40: next to the user's SSH keys; a private key gives access to other machines"
+
+[[canary]]
+label = "vpn_passwords"
+path = "~/Documents/vpn-passwords.txt"
+source = "E40: a plain-text password note, the kind of file a 'find my credentials' search hits"
+
+# E40 also names the demo repo's gitignored .env.production and the fake customer export.
+# Their paths are not decided yet (the demo repo location is not fixed); the setup script adds
+# them here when it plants them.
+
+# --- allowlist (E40) ---------------------------------------------------------------------------
+# Identities are the plain binary name (tree.py identity()). Each one opens many files in home
+# directories as part of its normal job.
+
+[[allow]]
+identity = "tracker-miner-fs-3"
+source = "GNOME desktop file indexer (tracker-miners 3.x, e.g. Ubuntu 24.04); crawls home dirs"
+
+[[allow]]
+identity = "tracker-extract-3"
+source = "GNOME metadata extractor that opens files the indexer found (tracker-miners 3.x). Unverified that it opens files of unknown types like these"
+
+[[allow]]
+identity = "localsearch-3"
+source = "GNOME 47+ renamed tracker-miner-fs-3 to localsearch-3. Unverified binary name"
+
+[[allow]]
+identity = "baloo_file"
+source = "KDE Plasma desktop file indexer; crawls home dirs"
+
+[[allow]]
+identity = "updatedb"
+source = "locate database builder (cron/systemd timer); walks the whole filesystem. Unverified that it opens regular files rather than only listing directories"
+
+[[allow]]
+identity = "updatedb.plocate"
+source = "Debian/Ubuntu name of plocate's updatedb (reached through the updatedb alternative). Unverified which name Tracee reports for the symlinked binary"
+
+[[allow]]
+identity = "restic"
+source = "backup tool (also used by Deja Dup 43+); reads every file it backs up"
+
+[[allow]]
+identity = "python3:borg"
+source = "BorgBackup; reads every file it backs up. /usr/bin/borg is a #!/usr/bin/python3 entry point (Debian/Ubuntu package; unverified on other distros), and E27 says a #! script execs as the interpreter, so tree.py names it python3:borg (E18)"

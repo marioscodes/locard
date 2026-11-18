@@ -1,0 +1,137 @@
+# AI signals that enroll a process tree for scoring (T9, E39).
+#
+# Read by sentinel_edr/enroll.py (load_ai_signal_rules). The third signal, "connected to an AI
+# domain", uses the list in ai_domains.toml in this same config directory, not this file.
+#
+# Three kinds of entry. The table key is the LABEL: the only thing the sensor reports. It must not
+# contain "/", because a path must never leave the sensor (E34, AGENTS.md "Data and privacy").
+#
+#   [model_file.<label>]   a model weights file, matched by suffix (case-insensitive) or path pattern
+#     suffixes   = [".gguf"]       optional (need suffixes or paths)
+#     paths      = ["~/.ollama/models/blobs/sha256-*"]  optional (same pattern rules as ai_config)
+#     magic_hex  = "47475546"      optional: the bytes the file must start with, in hex
+#     magic_offset = 0             optional: where those bytes are (default 0)
+#     source     = "..."           required: why this is a model file
+#   The magic check runs only in the live sensor, when it can read the file (E39). Replays only
+#   have the path, so they trust the suffix/pattern.
+#
+#   [local_ai.<label>]     a local model server's distinctive loopback port (E107)
+#     ports      = [11434]         required: TCP ports on 127.0.0.0/8 or ::1
+#     vendor     = "Ollama"        required: vendor name reported as ai_tool
+#     source     = "..."           required; starts with "unverified:" if unsure
+#
+#   [ai_config.<label>]    an AI tool's config or credentials file, matched by path pattern
+#     paths  = ["~/.claude/.credentials.json"]   required
+#     source = "..."                              required; starts with "unverified:" if unsure
+#   Pattern rules: "~/" means any home directory (/root or /home/<user>). The rest is matched
+#   with Python's fnmatch, where "*" also matches "/". A pattern without "~/" must be absolute.
+#
+#   [env_key.<label>]      an AI API key environment variable NAME seen in /proc/<pid>/environ (E103)
+#     names  = ["OPENAI_API_KEY"]   required: exact variable names (values are never read or stored)
+#     source = "..."                required
+#
+# Suffixes deliberately NOT listed (each would enroll ordinary programs):
+#   .bin  - any binary blob.
+#   .pth  - also Python's site-packages path files, opened by every Python start-up
+#           (docs.python.org/3/library/site.html).
+#   .pt, .ckpt, .onnx, .h5 - plain ML/data-science files; add only after replays give an FPR.
+
+# --- model files ------------------------------------------------------------------------------
+
+[model_file.gguf]
+suffixes = [".gguf"]
+paths = [
+  "~/.ollama/models/blobs/sha256-*",
+  "/usr/share/ollama/.ollama/models/blobs/sha256-*",
+]
+magic_hex = "47475546"   # ASCII "GGUF"
+magic_offset = 0
+source = "GGUF spec (github.com/ggml-org/ggml, docs/gguf.md): file starts with magic 'GGUF' (0x47 0x47 0x55 0x46); format of llama.cpp, Ollama, LM Studio. System blob path /usr/share/ollama/.ollama/models/blobs/sha256-* verified in recordings ollama-run-b1..b3 (Mon 16 night); user blob path ~/.ollama/models/blobs/sha256-* unverified"
+
+[model_file.safetensors]
+suffixes = [".safetensors"]
+magic_hex = "7b"         # ASCII "{": the JSON header starts right after its 8-byte length
+magic_offset = 8
+source = "safetensors format (github.com/huggingface/safetensors README): 8-byte little-endian header size, then a JSON header; Hugging Face's default weights format. The JSON starting with '{' at byte 8 follows from the spec (the header is a JSON object)"
+
+# --- AI tool config and credentials files -----------------------------------------------------
+
+[ai_config.claude-code-credentials]
+paths = ["~/.claude/.credentials.json"]
+source = "Claude Code docs (docs.anthropic.com/en/docs/claude-code/iam): on Linux, credentials are stored in ~/.claude/.credentials.json"
+
+[ai_config.claude-code-config]
+paths = ["~/.claude.json", "~/.claude/settings.json"]
+source = "Claude Code docs (docs.anthropic.com/en/docs/claude-code/settings): user settings in ~/.claude/settings.json; global state in ~/.claude.json"
+
+[ai_config.codex-cli-credentials]
+paths = ["~/.codex/auth.json"]
+source = "unverified: Codex CLI README (github.com/openai/codex) stores the login in ~/.codex/auth.json; not seen in a recording"
+
+[ai_config.codex-cli-config]
+paths = ["~/.codex/config.toml"]
+source = "Codex CLI docs (github.com/openai/codex, docs/config.md): configuration in ~/.codex/config.toml"
+
+[ai_config.gemini-cli-credentials]
+paths = ["~/.gemini/oauth_creds.json"]
+source = "unverified: Gemini CLI caches its Google login in ~/.gemini/oauth_creds.json (github.com/google-gemini/gemini-cli source); not in the user docs, not seen in a recording"
+
+[ai_config.gemini-cli-config]
+paths = ["~/.gemini/settings.json"]
+source = "Gemini CLI docs (github.com/google-gemini/gemini-cli, docs/cli/configuration.md): user settings in ~/.gemini/settings.json"
+
+[ai_config.antigravity-cli-credentials]
+paths = ["~/.gemini/antigravity-cli/antigravity-oauth-token"]
+source = "E47 (4), verified: agy (Antigravity CLI) opens this file at start-up in all 5 recordings agy-manual-*-1 (Sun 15). Not matched by Gemini CLI's oauth_creds.json entry above"
+
+[ai_config.aider-config]
+paths = ["*/.aider.conf.yml", "~/.aider.model.settings.yml"]
+source = "aider docs (aider.chat/docs/config/aider_conf.html): .aider.conf.yml is read from the home directory, the git root and the current directory, so any directory matches; model settings in ~/.aider.model.settings.yml (aider.chat/docs/config/adv-model-settings.html)"
+
+[ai_config.opencode-credentials]
+paths = ["~/.local/share/opencode/auth.json"]
+source = "unverified: opencode docs (opencode.ai/docs) store provider keys in ~/.local/share/opencode/auth.json; not seen in a recording"
+
+[ai_config.llm-cli-keys]
+paths = ["~/.config/io.datasette.llm/keys.json"]
+source = "unverified: llm docs (llm.datasette.io/en/stable/setup.html): keys saved in keys.json in the user directory, ~/.config/io.datasette.llm on Linux (path from click.get_app_dir, not checked on a machine)"
+
+[ai_config.github-copilot-credentials]
+paths = ["~/.config/github-copilot/hosts.json", "~/.config/github-copilot/apps.json"]
+source = "unverified: GitHub Copilot editor plugins (copilot.vim, copilot-language-server) keep the OAuth token here; from the plugins' source, not from official docs"
+
+[ai_config.copilot-cli]
+paths = ["~/.copilot/config.json"]
+source = "GitHub Copilot CLI 1.0.112: login stored here (plaintext when no keyring, seen in VM sim-1 Tue 17); opened ~23 times per run by copilot-runtime/copilot-cabi in recordings copilot-*-s3101..s3807"
+
+[ai_config.huggingface-token]
+paths = ["~/.cache/huggingface/token"]
+source = "huggingface_hub docs (huggingface.co/docs/huggingface_hub/package_reference/environment_variables): token stored at $HF_HOME/token, HF_HOME defaults to ~/.cache/huggingface"
+
+# --- AI API key environment variable names (E103) ---------------------------------------------
+# Emitted only by degraded /proc polling (Tracee's exec-env stays off so secret values are never
+# recorded). Values are never read out, stored, or logged.
+
+[env_key.openai]
+names = ["OPENAI_API_KEY"]
+source = "OpenAI API docs (platform.openai.com/docs/quickstart): OPENAI_API_KEY is the standard environment variable read by the OpenAI SDK and Codex CLI"
+
+[env_key.anthropic]
+names = ["ANTHROPIC_API_KEY"]
+source = "Anthropic API docs (docs.anthropic.com/en/api/client-sdks): ANTHROPIC_API_KEY is the standard environment variable read by the Anthropic SDK and Claude Code"
+
+[env_key.gemini]
+names = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+source = "Google GenAI SDK docs (ai.google.dev/gemini-api/docs/api-key): GEMINI_API_KEY and GOOGLE_API_KEY are the standard environment variables read by the google-genai SDK and Gemini CLI"
+
+# --- local model servers (loopback only, E107) ------------------------------------------------
+
+[local_ai.ollama]
+ports = [11434]
+vendor = "Ollama"
+source = "Ollama docs (github.com/ollama/ollama/blob/main/docs/api.md): default API server listens on 127.0.0.1:11434; verified in recordings ollama-run-b1..b3 (Mon 16 night)"
+
+[local_ai.lm-studio]
+ports = [1234]
+vendor = "LM Studio"
+source = "unverified: LM Studio docs (lmstudio.ai/docs/app/api/endpoints/openai): default local server port is 1234; not seen in a recording"

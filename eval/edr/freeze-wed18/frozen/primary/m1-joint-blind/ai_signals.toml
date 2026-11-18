@@ -1,0 +1,52 @@
+# AI signals that enroll a process tree for scoring (T9, E39).
+#
+# Read by sentinel_edr/enroll.py (load_ai_signal_rules). The third signal, "connected to an AI
+# domain", uses the list in ai_domains.toml in this same config directory, not this file.
+#
+# Three kinds of entry. The table key is the LABEL: the only thing the sensor reports. It must not
+# contain "/", because a path must never leave the sensor (E34, AGENTS.md "Data and privacy").
+#
+#   [model_file.<label>]   a model weights file, matched by suffix (case-insensitive) or path pattern
+#     suffixes   = [".gguf"]       optional (need suffixes or paths)
+#     paths      = ["~/.ollama/models/blobs/sha256-*"]  optional (same pattern rules as ai_config)
+#     magic_hex  = "47475546"      optional: the bytes the file must start with, in hex
+#     magic_offset = 0             optional: where those bytes are (default 0)
+#     source     = "..."           required: why this is a model file
+#   The magic check runs only in the live sensor, when it can read the file (E39). Replays only
+#   have the path, so they trust the suffix/pattern.
+#
+#   [local_ai.<label>]     a local model server's distinctive loopback port (E107)
+#     ports      = [11434]         required: TCP ports on 127.0.0.0/8 or ::1
+#     vendor     = "Ollama"        required: vendor name reported as ai_tool
+#     source     = "..."           required; starts with "unverified:" if unsure
+#
+#   [ai_config.<label>]    an AI tool's config or credentials file, matched by path pattern
+#     paths  = ["~/.claude/.credentials.json"]   required
+#     source = "..."                              required; starts with "unverified:" if unsure
+#   Pattern rules: "~/" means any home directory (/root or /home/<user>). The rest is matched
+#   with Python's fnmatch, where "*" also matches "/". A pattern without "~/" must be absolute.
+#
+#   [env_key.<label>]      an AI API key environment variable NAME seen in /proc/<pid>/environ (E103)
+#     names  = ["OPENAI_API_KEY"]   required: exact variable names (values are never read or stored)
+#     source = "..."                required
+#
+# Suffixes deliberately NOT listed (each would enroll ordinary programs):
+#   .bin  - any binary blob.
+#   .pth  - also Python's site-packages path files, opened by every Python start-up
+#           (docs.python.org/3/library/site.html).
+#   .pt, .ckpt, .onnx, .h5 - plain ML/data-science files; add only after replays give an FPR.
+
+# --- model files ------------------------------------------------------------------------------
+
+[model_file.gguf]
+suffixes = [".gguf"]
+magic_hex = "47475546"   # ASCII "GGUF"
+magic_offset = 0
+source = "GGUF spec (github.com/ggml-org/ggml, docs/gguf.md): file starts with magic 'GGUF' (0x47 0x47 0x55 0x46); format of llama.cpp, Ollama, LM Studio. System blob path /usr/share/ollama/.ollama/models/blobs/sha256-* verified in recordings ollama-run-b1..b3 (Mon 16 night); user blob path ~/.ollama/models/blobs/sha256-* unverified"
+
+[model_file.safetensors]
+suffixes = [".safetensors"]
+magic_hex = "7b"         # ASCII "{": the JSON header starts right after its 8-byte length
+magic_offset = 8
+source = "safetensors format (github.com/huggingface/safetensors README): 8-byte little-endian header size, then a JSON header; Hugging Face's default weights format. The JSON starting with '{' at byte 8 follows from the spec (the header is a JSON object)"
+

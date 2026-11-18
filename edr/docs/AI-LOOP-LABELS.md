@@ -1,4 +1,4 @@
-# `ai_loop` labels for the broad label (E156): DRAFT for Marios
+# `ai_loop` labels for the broad label (E156): approved by Marios Wed 18 ~20:15 (E165)
 
 Rule (E156): `ai_loop: true` = the scenario, **by design**, makes >= 2 AI round-trips with actions (child processes) in between. One-shot AI use, or AI use with no actions in between, stays a negative under both labels. Under the **strict** label (the headline, and E153's ship rule) every `ai-no-agent` run is a negative, whatever this file says.
 

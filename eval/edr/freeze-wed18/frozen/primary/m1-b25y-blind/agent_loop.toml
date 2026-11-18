@@ -1,0 +1,33 @@
+# Parameters for the agent-loop CUSUM detector (task T23, E23 R4, E73, E75, E78, E91).
+#
+# Read by sentinel_edr/detectors/agent_loop.py (load_agent_loop_config).
+# Every parameter uses a [param] table with `value` and `source` stating whether it was
+# fitted on data or chosen by judgement (E91).
+
+[window_s]
+value = 5.0
+source = "judgement: Fable's simulation alarms 4 of 5 agy runs and both Claude probes at 5 s, and misses Claude at 10 s (E75, E91)"
+
+[median]
+value = 0.0
+source = "fitted on non-agent enrolled trees of the fit split (E25, E42; all 99 AI-without-agent trees start 0 processes)"
+
+[mad]
+value = 0.0
+source = "fitted on non-agent enrolled trees of the fit split (E25, E42; all 99 AI-without-agent trees start 0 processes)"
+
+[sigma_min]
+value = 1.0
+source = "judgement (E78): natural unit of a process count (1 process) when MAD = 0"
+
+[c]
+value = 4.0
+source = "judgement (convention): cap robust z-score at +-4 so one huge window cannot alarm alone when h = 4"
+
+[delta]
+value = 2.0
+source = "judgement: detect a shift of 2 processes per 5 s window (k = delta / 2 = 1 gives occasional 1-process windows z - k = 0)"
+
+[h]
+value = 2.0
+source = "fitted (T55, E146/E147): grid {2,3,4} on tune real agents, h=2 chosen (tp 12/15, fp 0/80); primary config of E153"
