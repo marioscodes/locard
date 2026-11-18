@@ -835,3 +835,68 @@ def test_report_prints_both_false_alarm_lines() -> None:
     excluding = [line for line in text.splitlines() if "excluding idle" in line.lower()]
     assert len(excluding) == 1
     assert "1 in 1 h" in excluding[0]
+
+
+# --- T59 / E150: the held-out `prospective` split ---
+
+
+def test_assign_split_prospective_label_wins() -> None:
+    haiku = {
+        **_scripted_meta("agent", "claude-haiku", 30001),
+        "ai_agent": "claude",
+        "model": "haiku",
+        "runner": "night-claude-v0",
+        "split": "prospective",
+    }
+    assert assign_split(haiku) == "prospective"  # odd seed would be `tune` by E132 without the label
+    # Hand recordings and Copilot are fixed by rules too; the label still comes first.
+    assert assign_split({**haiku, "driver": "human"}) == "prospective"
+    assert assign_split({**haiku, "ai_agent": "copilot", "family": "copilot"}) == "prospective"
+    # Only a probe (E46) is stronger.
+    assert assign_split({**haiku, "split": "probe"}) == "excluded"
+
+
+def test_stratified_splits_keeps_prospective() -> None:
+    fit_run = _scripted_meta("ai-no-agent", "python-makefile-ai", 1)
+    prospective_run = {**_scripted_meta("ai-no-agent", "python-makefile-ai", 32001), "split": "prospective"}
+    table = {"ai-no-agent/python-makefile-ai": "fit"}
+    # With the append-only table (E144) the family is `fit`, but the labelled run is not.
+    assert evaluate_mod.stratified_splits([fit_run, prospective_run], table=table) == ["fit", "prospective"]
+    # Without a table, the per-class rank cut (E135) must not override the label either.
+    assert evaluate_mod.stratified_splits([fit_run, prospective_run])[1] == "prospective"
+    assert evaluate_mod.stratified_splits([prospective_run]) == ["prospective"]
+
+
+def test_report_has_prospective_rows() -> None:
+    results = [
+        _fake_result("p-claude-1", cls="agent", family="claude-haiku", split="prospective",
+                     payloads_by_type=DETECTED, ai_agent="claude"),
+        _fake_result("p-claude-2", cls="agent", family="claude-haiku", split="prospective",
+                     ai_agent="claude"),
+        _fake_result("p-benign", cls="benign", family="hardneg", split="prospective",
+                     duration_ns=NS_PER_HOUR, payloads_by_type={"agent_detected": 1}),
+        _fake_result("r-claude", cls="agent", family="claude-haiku", split="report",
+                     payloads_by_type=DETECTED, ai_agent="claude"),
+        _fake_result("r-benign", cls="benign", family="make", split="report", duration_ns=NS_PER_HOUR),
+    ]
+    report = build_report(results)
+    prospective = report["detection_by_split"]["prospective"]
+    assert (prospective["claude"]["detected"], prospective["claude"]["total"]) == (1, 2)
+    fa = report["false_alarms_by_split"]["prospective"]
+    assert fa["alarms"] == 1 and fa["host_hours"] == pytest.approx(1.0)
+    # Separate from the headline: the report split saw 1/1 and no false alarm.
+    assert report["detection"]["claude"]["total"] == 1
+    assert report["false_alarms"]["alarms"] == 0
+    text = format_report(report)
+    assert [line for line in _lines_with(text, "prospective") if "1/2" in line]
+    assert [line for line in _lines_with(text, "prospective") if "1 in 1 h" in line]
+
+
+@pytest.mark.skip(reason="T55 not merged; enable when it lands")
+def test_prospective_never_in_fit_or_tune_tune_agent_loop() -> None:
+    """tune_agent_loop half of `test_prospective_never_in_fit_or_tune` (T59 row 4).
+
+    Once tools/tune_agent_loop.py exists (branch edr/T55-tune-h), write: a recordings dir with
+    benign + agent runs, add a `split: prospective` recording, and assert the chosen h and the
+    replayed score list are identical with and without it.
+    """
