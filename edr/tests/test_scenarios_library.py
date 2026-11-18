@@ -746,3 +746,18 @@ def test_t56b_request_budget(tmp_path: Path):
                     assert host != domain and not host.endswith("." + domain), (
                         f"{rel} seed {seed}: {url} is on AI domain {domain}"
                     )
+
+
+# --- T56 fix round: the cloned repo's `make test` must not end the run ---------------------------
+
+
+def test_git_make_test_step_tolerates_missing_python(tmp_path: Path):
+    # Night log: tiny-regex-c's Makefile calls `python`, absent in the VM (only python3), so
+    # `make test` exited 127 and 2 of 6 runs ended "failed (exit 2)".
+    for seed in (1, 2, 3, 4, 5, 6):
+        lines = _t56_plan("benign/git-make/clone-build.sh", seed, tmp_path / f"s{seed}")
+        test_lines = [ln for ln in lines if "make test" in ln]
+        assert test_lines, f"seed {seed}: no `make test` step in the plan"
+        for ln in test_lines:
+            assert "PYTHON=python3" in ln, f"seed {seed}: no PYTHON=python3 in {ln!r}"
+            assert "|| true" in ln, f"seed {seed}: test step can end the run: {ln!r}"
