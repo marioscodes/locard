@@ -793,3 +793,60 @@ def test_taint_needs_own_lookup():
     flows = _step(tree, netmap, watch, connect(t=14, proc=root, addr="1.2.3.4", port=443))
 
     assert flows == []
+
+
+def _connected_agent(tree, netmap, watch, root):
+    """An enrolled claude process connected to api.anthropic.com since t=3 s."""
+    _step(tree, netmap, watch, exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    _step(tree, netmap, watch, dns_answer(2 * SEC, root, "api.anthropic.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=3 * SEC, proc=root, addr="1.2.3.4", port=443)) == []
+
+
+def test_deduped_read_still_counts_for_new_destination():
+    # T69 / E141. Real constants: look-back 120 s (E67), dedupe 600 s here (config has 2400 s;
+    # either is longer than the 130 s gap, so the second read is deduped).
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+    _connected_agent(tree, netmap, watch, root)
+    path = "/home/dev/work/customers.csv"
+
+    first = _step(tree, netmap, watch, open_(t=10 * SEC, proc=root, path=path))
+    assert len(first) == 1 and first[0].domain == "api.anthropic.com"
+    # 130 s later: the first read has aged out of the 120 s look-back; this one is deduped.
+    assert _step(tree, netmap, watch, open_(t=140 * SEC, proc=root, path=path)) == []
+
+    _step(tree, netmap, watch, dns_answer(140 * SEC + 1, root, "api.openai.com", "5.6.7.8"))
+    flows = _step(tree, netmap, watch, connect(t=141 * SEC, proc=root, addr="5.6.7.8", port=443))
+
+    assert len(flows) == 1
+    assert flows[0].domain == "api.openai.com" and flows[0].label == "customer export"
+
+
+def test_deduped_read_emits_nothing_for_same_destination():
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+    _connected_agent(tree, netmap, watch, root)
+    path = "/home/dev/work/customers.csv"
+
+    assert len(_step(tree, netmap, watch, open_(t=10 * SEC, proc=root, path=path))) == 1
+    assert _step(tree, netmap, watch, open_(t=140 * SEC, proc=root, path=path)) == []
+    # Reconnecting to the same destination a second later must not flow either.
+    _step(tree, netmap, watch, dns_answer(140 * SEC + 1, root, "api.anthropic.com", "1.2.3.4"))
+    assert _step(tree, netmap, watch, connect(t=141 * SEC, proc=root, addr="1.2.3.4", port=443)) == []
+
+
+def test_pending_reads_stay_bounded():
+    root = ProcKey(100, 1)
+    tree, netmap, watch, _ = _new_watch(roots={root})
+    _connected_agent(tree, netmap, watch, root)
+
+    n = 10_000
+    step_ns = 3600 * SEC // n  # 10,000 reads spread over one hour
+    times = [10 * SEC + i * step_ns for i in range(n)]
+    for t in times:
+        _step(tree, netmap, watch, open_(t=t, proc=root, path="/home/dev/work/customers.csv"))
+
+    # Pruning runs on every read, so only reads inside the look-back may remain.
+    # (Reads the private list: there is no public size accessor.)
+    in_window = sum(1 for t in times if t >= times[-1] - READ_FIRST_WINDOW_NS)
+    assert len(watch._reads) <= in_window
