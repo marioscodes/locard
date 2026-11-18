@@ -1906,7 +1906,9 @@ def test_lineage_grid_picks_smallest_feasible_tau_on_tie(tmp_path: Path) -> None
     assert best is not None and best.tau == 5.0
 
 
-def test_lineage_grid_none_feasible_reports_cut(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_lineage_grid_none_feasible_reports_cut(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools.fit_lineage import tune_grid
 
     fit_dir, tune_dir = _grid_dirs(tmp_path)
@@ -1927,6 +1929,8 @@ def test_lineage_grid_none_feasible_reports_cut(tmp_path: Path, capsys: pytest.C
     assert len(rows) == 12 and not any(r.feasible for r in rows)
 
     # CLI: the fit dir is the positional argument; the output says to cut lineage (E148), writes no config.
+    # One scenario fits an empty vocabulary (min_scenarios=2), so inject the handcrafted model for the fit step.
+    monkeypatch.setattr("tools.fit_lineage.fit_lineage", lambda *a, **k: (_grid_test_model(), 1.5))
     config_path_out = tmp_path / "lineage.toml"
     main([str(fit_dir), "--tune-dir", str(tune_dir), "--write-config", str(config_path_out)])
     out = capsys.readouterr().out.lower()
