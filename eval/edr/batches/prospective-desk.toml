@@ -1,0 +1,21 @@
+# T60 held-out desktop runs (E150). These seeds are reserved for prospective evaluation.
+
+[[run]]
+scenario = "benign/ide-git-poll/extension-host.sh"
+seeds = [33001, 33002, 33003, 33004, 33005, 33006]
+
+[[run]]
+scenario = "benign/human-shell/typed-session.sh"
+seeds = [33101, 33102, 33103, 33104, 33105, 33106]
+
+[[run]]
+scenario = "benign/ci-retry/runner-backoff.sh"
+seeds = [33201, 33202, 33203, 33204, 33205, 33206]
+
+[[run]]
+scenario = "benign/git-hooks/precommit-fanout.sh"
+seeds = [33301, 33302, 33303, 33304, 33305, 33306]
+
+[[run]]
+scenario = "benign/watch-node/nodemon-like.sh"
+seeds = [33401, 33402, 33403, 33404, 33405, 33406]
