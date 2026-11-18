@@ -1608,12 +1608,12 @@ def test_report_states_tau_tuned_on_agent_runs(
 # --- Fix round 3 (Tue 17; E116, E122; card "T38 fix round 3" table): LOSO at the shipped point ---
 
 
-def _write_loso_counts_corpus(directory: Path) -> str:
+def _write_loso_counts_corpus(directory: Path, *, common_tools: tuple[str, ...] = ("/usr/bin/git",)) -> str:
     """Two training scenarios plus a held-out one of 5 trees; return the held-out scenario name.
 
     Same shape as test_leave_one_scenario_out_counts_trees: fold-fitted tau is about 1.55 bits,
-    git is 1.55 bits, toolx/tooly/toolz are 2.60 bits each. Only the last held-out tree starts
-    the three tools; the other four start git only.
+    git is 1.55 bits, toolx/tooly/toolz are 2.60 bits each with the default common tools.
+    Only the last held-out tree starts the three tools; the other four start the common tools.
     """
     for idx in (1, 2):
         sh_key = ProcKey(1000 * idx, BASE_TS)
@@ -1625,7 +1625,7 @@ def _write_loso_counts_corpus(directory: Path) -> str:
             child = ProcKey(1000 * idx + 1 + j, t)
             events.append(fork(t=t, parent=sh_key, child=child))
             events.append(exec_(t=t + 1, proc=child, path=f"/usr/bin/{tool}"))
-        events.extend(_enrolled_python_events(1000 * idx + 100, BASE_TS + 10 * SEC, ["/usr/bin/git"]))
+        events.extend(_enrolled_python_events(1000 * idx + 100, BASE_TS + 10 * SEC, list(common_tools)))
         _write_recording(
             directory,
             f"train-s{idx}",
@@ -1638,7 +1638,7 @@ def _write_loso_counts_corpus(directory: Path) -> str:
     held_out = "benign/held/five-trees.sh"
     held_events: list[AnyEvent] = []
     for k in range(4):
-        held_events.extend(_enrolled_python_events(5000 + 100 * k, BASE_TS + 100 * k * SEC, ["/usr/bin/git"]))
+        held_events.extend(_enrolled_python_events(5000 + 100 * k, BASE_TS + 100 * k * SEC, list(common_tools)))
     held_events.extend(
         _enrolled_python_events(
             5400, BASE_TS + 400 * SEC, ["/usr/bin/toolx", "/usr/bin/tooly", "/usr/bin/toolz"]
@@ -1671,7 +1671,10 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
     tune_dir = tmp_path / "tune"
     fit_dir.mkdir()
     tune_dir.mkdir()
-    _write_loso_counts_corpus(fit_dir)
+    # Give the four common held-out trees enough edges to alarm at tau 2 for either grid min_edges.
+    held_out = _write_loso_counts_corpus(
+        fit_dir, common_tools=("/usr/bin/git", "/usr/bin/ls", "/usr/bin/cat")
+    )
     _write_multi_tree_recording(
         tune_dir,
         "tune-agent",
@@ -1695,12 +1698,14 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
     )
 
     model, fitted_tau = fit_lineage(fit_dir)
-    best, _ = tune_grid(tune_dir, model, fitted_tau)
-    assert best.tau != pytest.approx(fitted_tau)  # the grid picks a point other than the fitted tau
+    best, _ = tune_grid(tune_dir, model, fitted_tau, fit_dir=fit_dir)
+    assert best is not None
 
     expected = leave_one_scenario_out(fit_dir, tau=best.tau, min_edges=best.min_edges)
     at_fitted = leave_one_scenario_out(fit_dir)
-    assert expected != at_fitted  # the two operating points give different rates, so the test can tell
+    assert expected[held_out] != pytest.approx(at_fitted[held_out])
+    at_fold_tau = leave_one_scenario_out(fit_dir, min_edges=best.min_edges)
+    assert expected[held_out] != pytest.approx(at_fold_tau[held_out])
 
     assert main([str(fit_dir), "--tune-dir", str(tune_dir)]) == 0
     lines = capsys.readouterr().out.splitlines()
