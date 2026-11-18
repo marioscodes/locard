@@ -130,3 +130,46 @@ def test_smoke_recording_parses_completely():
     assert len(events) == stats.events > 0
     kinds = {type(e) for e in events}
     assert kinds == {Fork, Exec, Exit, FileOpen, Connect, Dns}
+
+
+# ---- T73: header fields must be integers -------------------------------------------------
+
+OPEN_ARGS = {"pathname": "/etc/hosts", "flags": "O_RDONLY", "dev": 25, "inode": 99}
+
+
+def test_string_timestamp_is_a_bad_line():
+    stats = ReadStats()
+    bad = line("security_file_open", "123", OPEN_ARGS)
+    out = list(parse_lines([bad, OPEN], stats))
+    assert stats.bad_lines == 1
+    assert [e.ts_ns for e in out] == [1794661133336925255]
+
+
+def test_non_int_header_fields_are_bad_lines():
+    stats = ReadStats()
+    ts = 1794661133336925255
+    lines = [
+        line("security_file_open", ts, OPEN_ARGS, hostProcessId="7"),
+        line("security_file_open", ts, OPEN_ARGS, threadStartTime=1.5),
+        line("security_file_open", ts, OPEN_ARGS, userId=None),
+        line("security_file_open", True, OPEN_ARGS),
+    ]
+    out = list(parse_lines(lines, stats))
+    assert out == []
+    assert stats.bad_lines == 4
+
+
+def test_bad_timestamp_does_not_crash_live_source():
+    import io
+
+    from sentinel_edr.sources import SourceStats, reorder, tracee_source
+
+    first = line("security_file_open", 1_000, OPEN_ARGS)
+    bad = line("security_file_open", "2000", OPEN_ARGS)
+    last = line("security_file_open", 3_000, OPEN_ARGS)
+    data = "\n".join([first, bad, last]).encode() + b"\n"
+    stats = SourceStats()
+    src = tracee_source(io.BytesIO(data), follow=False, stats=stats)
+    out = [e for e in reorder(src, stats=stats) if e is not None]
+    assert [e.ts_ns for e in out] == [1_000, 3_000]
+    assert stats.bad_lines == 1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -955,3 +956,127 @@ def test_retry_logs_once_per_failure_streak(
     assert seen == ["monitor"]
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warnings) == 1  # the streak starts at the failed fetch after register
+
+
+# ---- T73: replay drains its queue at source EOF -----------------------------------------
+
+
+class _BackoffClient(FakeClient):
+    """Fails the first ``failures`` sends (None = always), then backs off ``backoff_s`` on the
+    fake clock like ServerClient: ready() is False until the backoff is over."""
+
+    def __init__(self, *, clock: FakeClock, failures: int | None, backoff_s: float) -> None:
+        super().__init__(clock=clock)
+        self._failures = failures
+        self._backoff_s = backoff_s
+        self._next_try_at = 0.0
+
+    def ready(self) -> bool:
+        return self._clock() >= self._next_try_at
+
+    def send(self, events: list[dict[str, Any]]) -> BatchResult:
+        self.send_attempts += 1
+        if self._failures is None or self.send_attempts <= self._failures:
+            self._next_try_at = self._clock() + self._backoff_s
+            return BatchResult(delivered=0, ok=False)
+        self.send_batches.append(list(events))
+        self.sent_events.extend(events)
+        return BatchResult(delivered=len(events))
+
+
+def _one_event_source() -> Iterator[AnyEvent | None]:
+    yield exec_(t=10, proc=ProcKey(101, 1), path="/usr/bin/cat", argv=["cat"])
+    yield open_(t=11, proc=ProcKey(101, 1), path=CANARY_PATH)
+
+
+def _drain_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: _BackoffClient,
+    clock: FakeClock,
+    queue: EventQueue,
+    *,
+    source: Iterator[AnyEvent | None] | None = None,
+    stop: Any = lambda: False,
+    **settings: Any,
+) -> int:
+    def fake_sleep(dt: float) -> None:
+        clock.advance(dt)
+        assert clock.now < 100_000, "runaway wait loop"
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    return _run(
+        _make_settings(tmp_path, tick_s=10.0, **settings),
+        source if source is not None else _one_event_source(),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        queue,
+        clock=clock,
+        stop=stop,
+    )
+
+
+def test_eof_drain_retries_until_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(start=100.0)
+    client = _BackoffClient(clock=clock, failures=1, backoff_s=1.0)
+    queue = EventQueue()
+
+    rc = _drain_run(tmp_path, monkeypatch, client, clock, queue, eof_drain_s=60)
+
+    assert rc == 0
+    assert len(client.sent_events) == 1
+    assert len(queue) == 0
+
+
+def test_eof_drain_gives_up_and_returns_3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = FakeClock(start=100.0)
+    client = _BackoffClient(clock=clock, failures=None, backoff_s=1.0)
+    queue = EventQueue()
+    caplog.set_level(logging.INFO)
+
+    rc = _drain_run(tmp_path, monkeypatch, client, clock, queue, eof_drain_s=5)
+
+    assert rc == 3
+    assert "undelivered=1" in caplog.text
+    assert len(queue) == 1
+    # 5 s budget plus at most one backoff step (1 s here).
+    assert clock.now - 100.0 <= 5.0 + 1.0
+
+
+def test_eof_drain_waits_for_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(start=100.0)
+    client = _BackoffClient(clock=clock, failures=None, backoff_s=2.0)
+    queue = EventQueue()
+
+    _drain_run(tmp_path, monkeypatch, client, clock, queue, eof_drain_s=5)
+
+    # Tries at 0, 2 and 4 s; a busy retry loop would try far more often.
+    assert 1 <= client.send_attempts <= 3
+
+
+def test_stop_request_does_not_drain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(start=100.0)
+    client = _BackoffClient(clock=clock, failures=None, backoff_s=1.0)
+    queue = EventQueue()
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _one_event_source()
+        yield None
+        yield None
+
+    rc = _drain_run(
+        tmp_path,
+        monkeypatch,
+        client,
+        clock,
+        queue,
+        source=source(),
+        stop=lambda: len(queue) >= 1,
+        eof_drain_s=5,
+    )
+
+    assert rc == 0
+    assert client.send_attempts == 1
+    assert len(queue) == 1
