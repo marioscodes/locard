@@ -1,7 +1,11 @@
 """Score frozen sensor configs on prospective recordings.
 
-Use the evaluator's replay and metrics so the held-out score uses the same
-endpoints and timing rules as the earlier evaluation. Print only aggregates.
+Use one evaluator for the E153 configs and the E157 and E161 variants so
+held-out scores share the same endpoints and timing rules. Print only
+aggregates. The round-2 review found that desktop packs with a null split
+were silently skipped and empty input could produce a shipping verdict.
+Directory membership holds out the private packs, and the public cohort
+must contain prospective Codex runs before a verdict can be issued.
 """
 
 from __future__ import annotations
@@ -28,18 +32,22 @@ from tools.scenarios import find_scenario_root, load_schema
 
 Label = bool | Literal["per-run"]
 
-# E150: the metadata label alone selects the held-out split.
+# E150: the metadata label selects the public held-out split.
 PROSPECTIVE = "prospective"
 # E26 and E31: the fake AI service uses HTTPS.
 FAKE_AI_PORT = 443
 # The E156 TOML mirror lives in the sensor config directory (T63).
 LABEL_FILE = "ai_loop.toml"
+# T63 round 2 config names and E157's minimum Codex detection fraction.
+VARIANT_NAMES = frozenset({"m0", "m2-b25y", "m1-b25y-blind", "m2-joint", "m1-joint-blind", "e158"})
+CODEX_GATE_DETECTED = 24
+CODEX_GATE_TOTAL = 30
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config"
 
 
 @dataclass(frozen=True)
 class Run:
-    """Inputs selected once and shared by both frozen replays."""
+    """Inputs selected once and shared by all frozen replays."""
 
     path: Path
     meta: dict[str, Any]
@@ -186,6 +194,9 @@ def _group(meta: Mapping[str, Any], private: bool) -> str:
             return "T58"
         if 33001 <= seed <= 33999:
             return "T60"
+        # T63 round 2 reserves 35xxx seeds for the T65 benign cohort.
+        if meta["class"] == "benign" and 35001 <= seed <= 35999:
+            return "T65 VS Code"
     return "Other public negatives"
 
 
@@ -201,10 +212,14 @@ def _select_runs(
         if not sidecar.is_file():
             continue
         meta = json.loads(sidecar.read_text(encoding="utf-8"))
-        if meta.get("split") != PROSPECTIVE:
+        split = meta.get("split")
+        if private:
+            if split in ("fit", "tune", "report", "test"):
+                raise ValueError("Private recording has a conflicting split")
+        elif split != PROSPECTIVE:
             continue
-        if meta.get("class") not in evaluate.VALID_CLASSES or (private and meta["class"] != "benign"):
-            raise ValueError("Invalid prospective recording class")
+        if meta.get("class") not in evaluate.VALID_CLASSES:
+            raise ValueError("Invalid held-out recording class")
         broad_positive = False
         if meta["class"] == "ai-no-agent":
             if "uid" not in meta:
@@ -262,45 +277,61 @@ def _table(
     return lines
 
 
-@dataclass(frozen=True)
-class B25yReplay:
-    """The optional research replay, supplied by the B25y integration."""
-
-    execute: Any
-    configs: tuple[str, ...]
-    options: dict[str, Any]
-
-
-def _load_b25y(lock: Path) -> B25yReplay:
-    """Verify the B25y lock before selecting the shared prospective runs."""
-    # The B25y research branch owns the behavioural pipeline and lock schema.
-    from tools import b25y_replay
-
-    config_names = tuple(b25y_replay.CONFIGS)
-    options = {}
-    for name in config_names:
-        directory = b25y_replay.HERE / "configs" / name
-        config = b25y_replay.locked_config(lock, directory)
-        options[name] = b25y_replay.modes(config)["M1"]
-    return B25yReplay(b25y_replay.execute, config_names, options)
+def _group_lines(results: Sequence[tuple[Run, evaluate.RecordingResult]]) -> list[str]:
+    durations: dict[str, list[int]] = defaultdict(list)
+    for run, result in results:
+        durations[run.group].append(result.duration_ns)
+    return [
+        f"{group}: {len(values)} {'run' if len(values) == 1 else 'runs'}, "
+        f"{sum(values) / evaluate.NS_PER_HOUR:g} host-hours"
+        for group, values in sorted(durations.items())
+    ]
 
 
-def _b25y_lines(b25y: B25yReplay, runs: Sequence[Run]) -> list[str]:
-    lines = ["B25y vendor-blind M1 prospective results (strict labels)"]
-    # B25y's execute returns per-run research rows. Keep only the counters and
-    # exposure needed by the aggregate table. B25y times from harness exec.
-    for name in b25y.configs:
-        results = []
-        for run in runs:
-            row, = b25y.execute((
-                run.path, run.meta, PROSPECTIVE, (name,), {"M1": b25y.options[name]},
-            ))
-            results.append((run, evaluate.RecordingResult(
-                name="", cls=run.meta["class"], family="", split=PROSPECTIVE,
-                events=0, duration_ns=round(row["seconds"] * evaluate.NS_PER_S),
-                wall_s=0.0, payloads_by_type=row["counts"],
-            )))
-        lines.extend([name, *_table(results, broad=False)])
+def _alarming_runs(results: Sequence[tuple[Run, evaluate.RecordingResult]]) -> set[Path]:
+    return {
+        run.path
+        for run, result in results
+        if run.meta["class"] in ("benign", "ai-no-agent")
+        and any(result.payloads_by_type.get(kind, 0) > 0 for kind in evaluate.FALSE_ALARM_EVENT_TYPES)
+    }
+
+
+def _behaviour_gate(
+    scores: Mapping[str, Sequence[tuple[Run, evaluate.RecordingResult]]],
+    m2: str,
+    m1: str,
+) -> str | None:
+    """Return the reason the E157 gate is off, or None when it passes."""
+    if any(name not in scores for name in ("m0", m2, m1)):
+        return "missing gate variants"
+    added = len(_alarming_runs(scores[m2]) - _alarming_runs(scores["m0"]))
+    if added:
+        return f"M2 added {added} negative {'alarm' if added == 1 else 'alarms'}"
+
+    codex = [result for run, result in scores[m1] if run.group == "Codex"]
+    detected = sum(
+        any(result.payloads_by_type.get(kind, 0) > 0 for kind in evaluate.DETECTION_EVENT_TYPES)
+        for result in codex
+    )
+    # Apply the E157 fraction without rounding when the cohort differs from 30.
+    if detected * CODEX_GATE_TOTAL < len(codex) * CODEX_GATE_DETECTED:
+        return f"vendor-blind M1 detected {detected}/{len(codex)} Codex runs, below 24/30"
+    return None
+
+
+def _variant_verdicts(
+    scores: Mapping[str, Sequence[tuple[Run, evaluate.RecordingResult]]],
+) -> list[str]:
+    lines = []
+    b25y = _behaviour_gate(scores, "m2-b25y", "m1-b25y-blind")
+    if "m2-b25y" in scores or "m1-b25y-blind" in scores:
+        lines.append("E157 verdict: B25y: " + ("on" if b25y is None else f"off ({b25y})"))
+    if "m2-joint" in scores or "m1-joint-blind" in scores:
+        joint = "B25y failed" if b25y is not None else _behaviour_gate(
+            scores, "m2-joint", "m1-joint-blind",
+        )
+        lines.append("E161 verdict: WorkspaceJoint: " + ("on" if joint is None else f"off ({joint})"))
     return lines
 
 
@@ -315,7 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = ScoreParser(description=__doc__)
     for option in ("recordings", "private", "primary", "fallback", "frozen-hashes"):
         parser.add_argument(f"--{option}", type=Path, required=True)
-    parser.add_argument("--b25y-lock", type=Path)
+    parser.add_argument("--variant", action="append", default=[], metavar="NAME=CFGDIR")
     args = parser.parse_args(argv)
 
     # Replay and metric warnings can contain recording identifiers. Disable
@@ -325,12 +356,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     stage = "frozen config verification"
     try:
         configs = {"primary": args.primary, "fallback": args.fallback}
+        variants: dict[str, Path] = {}
+        for variant in args.variant:
+            name, separator, directory = variant.partition("=")
+            if not separator or not directory or name not in VARIANT_NAMES or name in variants:
+                raise ValueError("Invalid variant")
+            variants[name] = Path(directory)
+        configs.update(variants)
+
         manifest = _read_manifest(args.frozen_hashes)
-        # T63's flat fixture manifest is shared. The two real E153 configs can
-        # differ, so one file can also hold a complete manifest for each.
-        distinct = set(manifest) == set(configs) and all(
-            isinstance(value, dict) for value in manifest.values()
-        )
+        # A keyed manifest can cover multiple invocations with different variants.
+        distinct = all(isinstance(value, dict) for value in manifest.values())
         for name, config in configs.items():
             check_frozen(config, manifest[name] if distinct else manifest)
 
@@ -343,15 +379,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("Fake endpoint mismatch")
         uid_map = load_schema()["uid"]
 
-        stage = "optional B25y lock verification"
-        b25y = _load_b25y(args.b25y_lock) if args.b25y_lock is not None else None
-
         stage = "prospective run selection"
         runs = _select_runs(
             args.recordings, private=False, labels=labels, addresses=addresses, uid_map=uid_map,
-        ) + _select_runs(
-            args.private, private=True, labels=labels, addresses=addresses, uid_map=uid_map,
         )
+        if not runs:
+            raise ValueError("No prospective runs")
+        if not any(run.group == "Codex" for run in runs):
+            raise ValueError("No prospective Codex runs")
+        runs.extend(_select_runs(
+            args.private, private=True, labels=labels, addresses=addresses, uid_map=uid_map,
+        ))
 
         stage = "prospective scoring"
         scores = {
@@ -363,18 +401,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         alarms = {
             name: evaluate.false_alarm_rate([result for _, result in rows]).alarms
             for name, rows in scores.items()
+            if name not in variants
         }
-        lines = ["Strict prospective results"]
+        lines = _group_lines(scores["primary"])
+        lines.append("Strict prospective results")
         for name, rows in scores.items():
             lines.extend([name, *_table(rows, broad=False)])
         lines.append(ship_verdict(alarms["primary"], alarms["fallback"])[1])
         lines.append("Broad prospective results (E156, adopted after the T58 smoke runs fired)")
         for name, rows in scores.items():
             lines.extend([name, *_table(rows, broad=True)])
-
-        if b25y is not None:
-            stage = "optional B25y M1 scoring"
-            lines.extend(_b25y_lines(b25y, runs))
+        lines.extend(_variant_verdicts(scores))
     except (Exception, SystemExit):
         print(f"Score of record failed during {stage}.", file=sys.stderr)
         return 1
