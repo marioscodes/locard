@@ -420,21 +420,21 @@ class TaintWatch:
             live = self._live_connector_for(root, node.key)
             if live is not None:
                 conn_node, conn = live
-                if self._is_deduped(root, label, conn.domain, ev.ts_ns):
-                    return []  # unchanged: a deduped read is not remembered (T18)
-                flows.append(self._emit_flow(
-                    label=label,
-                    root=root,
-                    reader=node.identity,
-                    connector=conn_node.identity,
-                    connector_key=conn_node.key,
-                    domain=conn.domain,
-                    chain=chain,
-                    ts_ns=ev.ts_ns,
-                ))
+                if not self._is_deduped(root, label, conn.domain, ev.ts_ns):
+                    flows.append(self._emit_flow(
+                        label=label,
+                        root=root,
+                        reader=node.identity,
+                        connector=conn_node.identity,
+                        connector_key=conn_node.key,
+                        domain=conn.domain,
+                        chain=chain,
+                        ts_ns=ev.ts_ns,
+                    ))
 
-        # Remember the read for read-first-connect-later (E67) or late enrollment (E63). E141:
-        # also after a live flow, so a later connection to a different destination still counts.
+        # Remember the read for read-first-connect-later (E67) or late enrollment (E63).
+        # T69 / E141 / E164: keep it even when a live flow is deduped so a later connection
+        # (to a different destination, or to the same one once dedupe expires) still counts.
         self._reads.append(
             _PendingRead(
                 key=node.key,
