@@ -1681,7 +1681,8 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
         cls="agent",
         family="agent-sim",
         scenario="agent/agent-sim/tune.sh",
-        children_per_tree=["/usr/bin/a1", "/usr/bin/a2"],
+        children_per_tree=["/usr/bin/a1", "/usr/bin/a2", "/usr/bin/a3"],
+        tree_count=15,
         base_pid=1000,
         seed=1,
         ai_agent="agent-sim",
@@ -1693,6 +1694,7 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
         family="benign-tune",
         scenario="benign/tune/tune.sh",
         children_per_tree=["/usr/bin/a1", "/usr/bin/b1"],
+        tree_count=15,
         base_pid=2000,
         seed=2,
     )
@@ -1700,6 +1702,7 @@ def test_cli_loso_after_grid_at_chosen_point(tmp_path: Path, capsys: pytest.Capt
     model, fitted_tau = fit_lineage(fit_dir)
     best, _ = tune_grid(tune_dir, model, fitted_tau, fit_dir=fit_dir)
     assert best is not None
+    assert best.weight > 0
 
     expected = leave_one_scenario_out(fit_dir, tau=best.tau, min_edges=best.min_edges)
     at_fitted = leave_one_scenario_out(fit_dir)
