@@ -20,6 +20,10 @@ LIB_SH = SCENARIOS_ROOT / "lib.sh"
 PACING_CONF = SCENARIOS_ROOT / "pacing.conf"
 NIGHT1_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "night-1.toml"
 DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
+T65_SCENARIO = "benign/vscode-real/open-and-edit.sh"
+T65_SCRIPT = SCENARIOS_ROOT / T65_SCENARIO
+PROSPECTIVE_VSCODE_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-vscode.toml"
+VSCODE_SETUP = REPO_ROOT / "dev" / "vm" / "vscode-setup.sh"
 
 ALLOWED_ABS_PREFIXES = ("/bin/", "/usr/bin/")
 ALLOWED_ABS_EXACT = ("/dev/null",)
@@ -203,6 +207,13 @@ def test_scenarios_use_no_absolute_paths_outside_allowlist():
                 path = match.group(1)
                 if path in ALLOWED_ABS_EXACT or path.startswith(ALLOWED_ABS_PREFIXES):
                     continue
+                if script == T65_SCRIPT:
+                    parts = Path(path).parts
+                    if (
+                        parts[:3] in (("/", "opt", "vscode-ext"), ("/", "opt", "vscode-fixture"))
+                        and ".." not in parts
+                    ):
+                        continue
                 raise AssertionError(
                     f"{script.relative_to(SCENARIOS_ROOT)}:{lineno}: disallowed absolute path {path!r}"
                 )
@@ -997,3 +1008,87 @@ def test_human_shell_pause_distribution(tmp_path: Path) -> None:
         )
         all_pauses.extend(pauses)
     assert any(pause >= 10 for pause in all_pauses), f"{rel}: no think pause >= 10 s across seeds 1–5"
+
+
+def test_prospective_vscode_batch() -> None:
+    assert PROSPECTIVE_VSCODE_BATCH.is_file(), f"missing {PROSPECTIVE_VSCODE_BATCH}"
+    runs = load_batch(PROSPECTIVE_VSCODE_BATCH)
+    assert {run.scenario for run in runs} == {T65_SCENARIO}
+    assert len(runs) == 6, f"expected 6 runs, got {len(runs)}"
+    seeds = {run.seed for run in runs}
+    assert len(seeds) == len(runs), "seeds repeat inside prospective-vscode.toml"
+
+    # T58 and T60 reserve these ranges on their own branches.
+    for task, reserved in (("T58", range(32001, 32407)), ("T60", range(33001, 33507))):
+        clash = seeds.intersection(reserved)
+        assert not clash, f"seeds reserved by {task}: {sorted(clash)}"
+    assert all(35001 <= seed <= 35006 for seed in seeds), "seeds outside 35001-35006"
+    for other in sorted(PROSPECTIVE_VSCODE_BATCH.parent.glob("*.toml")):
+        if other != PROSPECTIVE_VSCODE_BATCH:
+            clash = seeds & {run.seed for run in load_batch(other)}
+            assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t65_plan_has_edits_and_pauses(tmp_path: Path) -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    for seed in (1, 2):
+        lines = _run_plan_only(T65_SCRIPT, seed, tmp_path / f"s{seed}")
+        assert any(
+            re.match(r"^(?:(?:/usr/bin/)?xvfb-run\s+(?:\S+\s+)*)?(?:/usr/bin/)?code(?:\s|$)", line)
+            for line in lines
+        ), f"seed {seed}: no VS Code launch"
+        assert sum(line.startswith("edit ") for line in lines) >= 6, f"seed {seed}: fewer than 6 edits"
+        assert sum(bool(re.match(r"git\s+commit(?:\s|$)", line)) for line in lines) >= 2, (
+            f"seed {seed}: fewer than 2 commits"
+        )
+        assert sum(bool(re.match(r"git\s+switch\s+-c\s+\S", line)) for line in lines) == 1, (
+            f"seed {seed}: expected one branch switch"
+        )
+        pauses: list[float] = []
+        for line in lines:
+            if line.split(maxsplit=1)[0] == "pause":
+                match = re.fullmatch(r"pause\s+([0-9]+(?:\.[0-9]+)?)", line)
+                assert match is not None, f"seed {seed}: expected 'pause <seconds>', got {line!r}"
+                pauses.append(float(match.group(1)))
+        assert sum(pause >= 20 for pause in pauses) >= 2, (
+            f"seed {seed}: expected at least 2 pauses >= 20 s, got {pauses}"
+        )
+
+
+def test_t65_vary_by_seed(tmp_path: Path) -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    assert _run_plan_only(T65_SCRIPT, 1, tmp_path) != _run_plan_only(T65_SCRIPT, 2, tmp_path), (
+        "seeds 1 and 2 produced identical plans"
+    )
+
+
+def test_t65_new_family() -> None:
+    assert T65_SCRIPT.is_file(), f"missing {T65_SCRIPT}"
+    schema = load_schema()
+    meta = parse_header(T65_SCRIPT.read_text(encoding="utf-8"), schema)
+    assert (meta.cls, meta.net, meta.user) == ("benign", "restricted", "dev")
+    assert meta.family == "vscode-real"
+
+    # T58 and T60 families live on their own branches.
+    existing = {
+        "configure-build", "ops-helper", "commit-shell", "bash-ai",
+        "ide-git-poll", "human-shell", "ci-retry", "git-hooks", "watch-node",
+    }
+    for path in sorted(SCENARIOS_ROOT.glob("*/**/*.sh")):
+        if path == T65_SCRIPT:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"(?m)^# class:", source):
+            existing.add(parse_header(source, schema).family)
+    assert meta.family not in existing, f"family already used by another scenario: {meta.family}"
+
+
+def test_vscode_setup_disables_ai_and_telemetry() -> None:
+    assert VSCODE_SETUP.is_file(), f"missing {VSCODE_SETUP}"
+    source = VSCODE_SETUP.read_text(encoding="utf-8")
+    code = "\n".join(_non_comment_lines(source)).replace("\\\n", "")
+    for setting in ("chat.disableAIFeatures", "telemetry.telemetryLevel", "update.mode"):
+        assert setting in code, f"missing VS Code setting {setting}"
+    assert not re.search(r"--install-extension(?:\s+|=)[^\s;|&]*copilot", code, re.IGNORECASE), (
+        "setup installs a Copilot extension"
+    )

@@ -1,0 +1,14 @@
+# prospective-vscode.toml: held-out real-VS-Code negatives for B25y (T65, E150, E153, E157).
+# Run (after dev/vm/vscode-setup.sh was run once in the VM, with the network open):
+#   ./dev/vm/scenarios.sh batch eval/edr/batches/prospective-vscode.toml
+#
+# Structure:
+#  - 1 scenario x 6 seeds = 6 runs, each at most 600 s (duration_s max), so at most 1.0 h.
+#  - net = restricted (the scenario needs no network; VS Code's marketplace calls just fail).
+#  - Recorded as `prospective`: held out, scored once, never used to tune (E150, E153).
+#
+# Seeds: 35001-35006 (the T65 range; disjoint from T58 32001-32406 and T60 33001-33506).
+
+[[run]]
+scenario = "benign/vscode-real/open-and-edit.sh"
+seeds = [35001, 35002, 35003, 35004, 35005, 35006]
