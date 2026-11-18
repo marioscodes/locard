@@ -511,3 +511,51 @@ def test_prints_run_counts_per_group(
         assert rows, head
         assert re.search(rf"\b{runs} runs?\b", rows[0]), rows[0]
         assert re.search(_hours(hours), rows[0]), rows[0]
+
+
+def test_e157_codex_gate_counts_agent_detected_only(
+    score_cli: list[str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """E163: 24 canary_touch-only or taint_flow-only Codex runs do not pass the gate; agent_detected does."""
+    from dataclasses import replace
+
+    from tools import evaluate
+
+    public = Path(score_cli[1])
+    _write_codex(public)
+    for index in range(3):
+        _write_run(public, f"t60-{index}", seed=33001 + index)
+    root = Path(score_cli[5]).parent / "variants"
+    argv = list(score_cli)
+    for name in ("m0", "m2-b25y", "m1-b25y-blind"):
+        shutil.copytree(score_cli[5], root / name)
+        argv += ["--variant", f"{name}={root / name}"]
+    original = evaluate.evaluate_recording
+
+    def run_with(detection: str) -> str:
+        def fake(path: Path, meta: Any, **kwargs: Any) -> Any:
+            result = original(path, meta, **kwargs)
+            config = kwargs.get("config_dir")
+            name = Path(config).name if config else ""
+            run_name = str(meta["name"])
+            counts: dict[str, int] = {}
+            if name == "m1-b25y-blind" and run_name.startswith("codex-") \
+                    and int(run_name[6:]) < 24:
+                counts[detection] = 1
+            elif name not in ("m0", "m2-b25y", "m1-b25y-blind"):
+                return result
+            return replace(result, payloads_by_type=counts)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(evaluate, "evaluate_recording", fake)
+            assert _run(argv) == 0
+        return capsys.readouterr().out
+
+    for other in ("canary_touch", "taint_flow"):
+        line = _line(run_with(other), "E157")
+        assert re.search(r"B25y: off\b", line), (other, line)
+        assert "codex" in line.lower(), (other, line)
+
+    out = run_with("agent_detected")
+    assert re.search(r"B25y: on\b", _line(out, "E157"))
