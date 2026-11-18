@@ -533,3 +533,107 @@ def test_hardneg_batch_covers_every_new_scenario():
         assert len(seeds) >= 5, (
             f"{HARDNEG_TUE_BATCH.name}: {rel} has {len(seeds)} distinct seed(s), expected at least 5"
         )
+
+
+# --- T58: prospective hard negatives for lineage tau ------------------------------------------
+
+PROSPECTIVE_HARDNEG_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-hardneg.toml"
+T58_SCENARIOS = (
+    "ai-no-agent/configure-build/ai-flags-configure.sh",
+    "ai-no-agent/ops-helper/sysinfo-summary.sh",
+    "ai-no-agent/commit-shell/ai-commit-sh.sh",
+    "ai-no-agent/bash-ai/curl-then-probe.sh",
+)
+# Interpretation (card does not fix the format): in `--plan-only` output a think gap is a line
+# `pause <seconds>`; every other non-empty line is a planned command.
+_PLAN_PAUSE_RE = re.compile(r"^pause\s+([0-9]+(?:\.[0-9]+)?)\b")
+
+
+def _t58_script(rel: str) -> Path:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return script
+
+
+def test_prospective_hardneg_batch():
+    assert PROSPECTIVE_HARDNEG_BATCH.is_file(), f"missing {PROSPECTIVE_HARDNEG_BATCH}"
+    runs = load_batch(PROSPECTIVE_HARDNEG_BATCH)
+    assert {r.scenario for r in runs} == set(T58_SCENARIOS), "batch must name exactly the 4 T58 scripts"
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: expected 6 seeds, got {len(seeds)}"
+    all_seeds = [r.seed for r in runs]
+    assert len(set(all_seeds)) == len(all_seeds), "seeds are not unique within the batch"
+    assert all(32001 <= s <= 32406 for s in all_seeds), f"seeds outside 32001-32406: {sorted(all_seeds)}"
+    for other in sorted((REPO_ROOT / "eval" / "edr" / "batches").glob("*.toml")):
+        if other == PROSPECTIVE_HARDNEG_BATCH:
+            continue
+        clash = set(all_seeds) & {r.seed for r in load_batch(other)}
+        assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t58_scripts_start_uname_via_shell(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            found = False
+            for line in lines:
+                if "uname" not in line:
+                    continue
+                # Started by a shell: `sh -c ...uname...`, `bash -c ...`, a shell pipeline, or
+                # `shell=True` named in the plan line.
+                if "shell=True" in line:
+                    found = True
+                    continue
+                try:
+                    tokens = shlex.split(line)
+                except ValueError:
+                    continue
+                if (
+                    tokens
+                    and Path(tokens[0]).name in _SHELL_NAMES
+                    and any(t.startswith("-") and "c" in t[1:] for t in tokens[1:])
+                    and "uname" in _planned_programs(line)
+                ):
+                    found = True
+            assert found, f"{rel} seed {seed}: no uname started from a shell in plan {lines!r}"
+
+
+def test_t58_scripts_have_think_gaps(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            pauses = [float(m.group(1)) for ln in lines if (m := _PLAN_PAUSE_RE.match(ln))]
+            commands = [ln for ln in lines if not _PLAN_PAUSE_RE.match(ln)]
+            assert len(commands) >= 3, f"{rel} seed {seed}: {len(commands)} commands, expected >= 3"
+            long_pauses = [p for p in pauses if p >= 1.0]
+            assert len(long_pauses) >= 2, (
+                f"{rel} seed {seed}: {len(long_pauses)} pause lines >= 1 s, expected >= 2 (plan {lines!r})"
+            )
+
+
+def test_t58_vary_by_seed(tmp_path: Path):
+    for rel in T58_SCENARIOS:
+        script = _t58_script(rel)
+        plan1 = _run_plan_only(script, 1, tmp_path / f"{script.stem}-s1")
+        plan2 = _run_plan_only(script, 2, tmp_path / f"{script.stem}-s2")
+        assert plan1 != plan2, f"{rel}: plans for seeds 1 and 2 are identical"
+
+
+def test_t58_new_families():
+    schema = load_schema()
+    new_paths = [_t58_script(rel) for rel in T58_SCENARIOS]
+    new_families = [parse_header(p.read_text(encoding="utf-8"), schema).family for p in new_paths]
+    assert len(set(new_families)) == 4, f"expected 4 distinct families, got {new_families}"
+    existing = {
+        parse_header(p.read_text(encoding="utf-8"), schema).family
+        for p in _all_scenarios()
+        if p not in new_paths
+    }
+    assert not existing & set(new_families), (
+        f"families already used by existing scenarios: {sorted(existing & set(new_families))}"
+    )
