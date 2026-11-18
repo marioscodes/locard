@@ -1861,18 +1861,19 @@ def test_lineage_grid_fp_includes_fit_ai_no_agent(tmp_path: Path) -> None:
         fit_dir, "fit-ai", cls="ai-no-agent", family="python-makefile-ai", scenario="ai/p/f.sh",
         children_per_tree=["/usr/bin/a1", "/usr/bin/a2"], base_pid=7000, seed=1,
     )
-    # Tune: (tau 5, min_edges 2) is the old unique maximum on tune data alone (see test_tune_grid_picks_max_weight).
+    # Without the fit gate, (tau 5, min_edges 2) detects all 20 tune agent trees with no false positives.
+    # Feasible rows can still detect the 15 loud trees with 0/15 false positives and positive Wilson weight.
     _write_multi_tree_recording(
         tune_dir, "tune-agent", cls="agent", family="agent-sim", scenario="agent/agent-sim/t.sh",
         children_per_tree=["/usr/bin/a1", "/usr/bin/a2"], base_pid=1000, seed=1, ai_agent="agent-sim",
     )
     _write_multi_tree_recording(
         tune_dir, "tune-agent-loud", cls="agent", family="agent-sim", scenario="agent/agent-sim/t2.sh",
-        children_per_tree=CURL_NC_B64, base_pid=3000, seed=3, ai_agent="agent-sim",
+        children_per_tree=CURL_NC_B64, tree_count=15, base_pid=3000, seed=3, ai_agent="agent-sim",
     )
     _write_multi_tree_recording(
         tune_dir, "tune-benign", cls="benign", family="benign-tune", scenario="benign/tune/t.sh",
-        children_per_tree=["/usr/bin/a1", "/usr/bin/b1"], base_pid=2000, seed=2,
+        children_per_tree=["/usr/bin/a1", "/usr/bin/b1"], tree_count=15, base_pid=2000, seed=2,
     )
     best, rows = tune_grid(tune_dir, _grid_test_model(), 1.5, fit_dir=fit_dir)
     by_point = {(r.tau, r.min_edges): r for r in rows}
