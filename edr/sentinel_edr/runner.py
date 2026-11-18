@@ -2,10 +2,10 @@
 
 What: ``run`` registers with the server (unless ``dry_run``), builds the ``Pipeline``,
 feeds events, runs periodic ``tick``/``flush``/``heartbeat``/health-log steps, updates
-``policy_version`` when the server bumps it, and performs a final flush on stop or EOF.
+``policy_version`` when the server bumps it, flushes once on stop, and drains at EOF.
 
 Why it is built this way:
-- **Never blocks (E53).** One thread drives everything in sequence: source read (bounded
+- **Bounded requests (E53).** One thread drives everything in sequence: source read (bounded
   by ``poll_s``), pipeline, flush, and heartbeat. ``ClientError`` and ``OSError`` around
   flush, heartbeat, and policy calls are logged and ignored so a server outage never
   stalls Tracee reading (E85).
@@ -118,6 +118,25 @@ def _flush_quietly(queue: EventQueue, client: ServerClient) -> int:
     except (ClientError, OSError) as exc:
         log.warning("queue flush failed: %s", exc)
         return 0
+
+
+def _drain_at_eof(
+    queue: EventQueue,
+    client: ServerClient,
+    clock: Callable[[], float],
+    budget_s: int,
+) -> int:
+    # T73 / Astra #5 / E88: give replay payloads time to clear the send backoff.
+    deadline = clock() + budget_s
+    sent = 0
+    while queue and clock() < deadline:
+        if client.ready():
+            sent += _flush_quietly(queue, client)
+        remaining = deadline - clock()
+        if queue and remaining > 0:
+            # Check readiness at the client's shortest backoff interval (E53).
+            time.sleep(min(BACKOFF_START_S, remaining))
+    return sent
 
 
 def _mode_from(policy_body: dict[str, Any], current_mode: str) -> str:
@@ -242,12 +261,14 @@ def run(
     last_health = last_tick
     last_health_events = 0
     total_sent = 0
+    source_ended = False
 
     source_iter = iter(source)
     while not stop():
         try:
             item = next(source_iter)
         except StopIteration:
+            source_ended = True
             break
 
         if item is not None:
@@ -302,8 +323,15 @@ def run(
             last_health = now
             last_health_events = pipeline.stats.events
 
+    exit_code = 0
     if not settings.dry_run:
-        total_sent += _flush_quietly(queue, client)
+        if source_ended:
+            total_sent += _drain_at_eof(queue, client, clock, settings.eof_drain_s)
+            if queue:
+                log.warning("source ended with undelivered=%d", len(queue))
+                exit_code = 3
+        else:
+            total_sent += _flush_quietly(queue, client)
 
     if thaw is not None:
         # E106 (e): a clean shutdown never leaves an agent stopped (whatever the mode).
@@ -322,4 +350,4 @@ def run(
         src_stats.forced,
         src_stats.dropped_own,
     )
-    return 0
+    return exit_code

@@ -28,6 +28,11 @@ reorder_ms = 100
 # Unverified judgement call balancing idle responsiveness against loop overhead.
 tick_s = 1.0
 
+# Queue drain budget in seconds after source EOF.
+# Source: T73 card / Astra #5.
+# Unverified judgement: longer than the client's longest backoff step; replay only.
+eof_drain_s = 60
+
 # Heartbeat interval in seconds (POST /api/agents/{id}/heartbeat).
 # Source: T22 card and contract/schemas/policy.schema.json (heartbeat_seconds minimum: 30).
 heartbeat_s = 30

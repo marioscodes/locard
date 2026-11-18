@@ -31,6 +31,8 @@ DEFAULT_STATE_DIR = Path("/var/lib/sentinel-edr")  # sentinel_edr/client.py docs
 DEFAULT_SOURCE = "tracee"  # E79 level 1
 DEFAULT_REORDER_MS = 100  # T21 / sources.py (~3x Fable's 34.8 ms measured max, unverified)
 DEFAULT_TICK_S = 1.0  # T22 card
+# T73 card / Astra #5: unverified judgement for the replay drain budget.
+DEFAULT_EOF_DRAIN_S = 60
 DEFAULT_HEARTBEAT_S = 30  # T22 card / contract policy.schema.json heartbeat_seconds min
 DEFAULT_HTTP_TIMEOUT_S = 2.0  # T22 card rule 3 / E53 (unverified)
 DEFAULT_PRUNE_GRACE_S = 60  # E16 draft (unverified) / pipeline.py DEFAULT_PRUNE_GRACE_NS
@@ -54,6 +56,7 @@ _VALID_TOML_KEYS = frozenset(
         "input_path",
         "reorder_ms",
         "tick_s",
+        "eof_drain_s",
         "heartbeat_s",
         "http_timeout_s",
         "prune_grace_s",
@@ -88,6 +91,7 @@ class Settings:
     canary_manifest: Path = DEFAULT_STATE_DIR / CANARY_MANIFEST_FILENAME
     tracee_wait_s: float = 0.0  # T62 card: waiting is opt-in.
     tracee_max_age_s: float | None = None  # T62 card: age filtering is opt-in.
+    eof_drain_s: int = DEFAULT_EOF_DRAIN_S
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
@@ -296,6 +300,7 @@ def resolve_settings(
             ),
             reorder_ms=_pick("reorder_ms", args, env, toml_data, DEFAULT_REORDER_MS, _parse_int),
             tick_s=_pick("tick_s", args, env, toml_data, DEFAULT_TICK_S, _parse_float),
+            eof_drain_s=_pick("eof_drain_s", args, env, toml_data, DEFAULT_EOF_DRAIN_S, _parse_int),
             heartbeat_s=_pick(
                 "heartbeat_s", args, env, toml_data, DEFAULT_HEARTBEAT_S, _parse_int
             ),
@@ -341,6 +346,8 @@ def resolve_settings(
         error(f"reorder_ms must be >= 0, got {settings.reorder_ms}")
     if settings.tick_s <= 0:
         error(f"tick_s must be > 0, got {settings.tick_s}")
+    if settings.eof_drain_s < 0:
+        error(f"eof_drain_s must be >= 0, got {settings.eof_drain_s}")
     if settings.heartbeat_s < 1:
         error(f"heartbeat_s must be >= 1, got {settings.heartbeat_s}")
     if settings.http_timeout_s <= 0:
