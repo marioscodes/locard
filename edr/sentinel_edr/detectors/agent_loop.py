@@ -132,9 +132,12 @@ class AgentLoopDetector:
         """Advance expired windows to ``ev.ts_ns`` and count non-thread ``Fork``s in ``root``."""
         del node  # root already identifies the enrolled tree; Finding.subject = root (E91).
         findings = self.tick(ev.ts_ns)
-        if root is None:
-            return findings
+        if root is not None:
+            findings.extend(self.observe_root(ev, root))
+        return findings
 
+    def observe_root(self, ev: AnyEvent, root: ProcKey) -> list[Finding]:
+        """Replay an observation without advancing the other roots' clocks."""
         state = self._roots.get(root)
         if state is None:
             state = _RootState(
@@ -143,9 +146,15 @@ class AgentLoopDetector:
             )
             self._roots[root] = state
 
+        findings = self._advance_root(root, state, ev.ts_ns)
         if isinstance(ev, Fork) and not ev.is_thread:
             state.window_count += 1
         return findings
+
+    def tick_root(self, root: ProcKey, now_ns: int) -> list[Finding]:
+        """Finish reconstructing a root's windows up to prefix delivery."""
+        state = self._roots.get(root)
+        return self._advance_root(root, state, now_ns) if state is not None else []
 
     def tick(self, now_ns: int) -> list[Finding]:
         """Close any windows whose end is at or before ``now_ns``."""

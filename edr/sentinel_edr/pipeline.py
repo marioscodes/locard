@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Literal
 
 from sentinel_edr import report
+from sentinel_edr.behaviour import Behaviour, load_behaviour
 from sentinel_edr.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
 from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from sentinel_edr.detectors.base import Detector, Finding
@@ -69,10 +70,11 @@ from sentinel_edr.enroll import (
     Signal,
     load_ai_signal_rules,
 )
-from sentinel_edr.events import AnyEvent, Dns, FileOpen, ProcKey
+from sentinel_edr.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
 from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
+from sentinel_edr.loop_context import LoopContext
 from sentinel_edr.netmap import NetMap
-from sentinel_edr.tree import ProcessTree
+from sentinel_edr.tree import Node, ProcessTree
 
 # E106 (b): only these near-certain detections may freeze an agent.
 FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})
@@ -193,6 +195,9 @@ class Pipeline:
         self._fusion_cfg: FusionConfig = fusion_cfg
 
         self.tree = ProcessTree()
+        behaviour = load_behaviour(config_dir)
+        self._behaviour = Behaviour(behaviour, self.tree) if behaviour.enabled or behaviour.loop_context else None
+        self._loop_context = LoopContext() if behaviour.loop_context else None
         # E66: protect every AI destination (including enroll=false shared Google domains).
         # E133: policy domains (set later by the runner) are checked after the local list.
         self._policy_domains: dict[str, str] = {}  # domain -> tool name from the policy
@@ -293,12 +298,20 @@ class Pipeline:
             # E89 (T33): attribute DNS answers to the receiving process (node.key).
             self._netmap.apply(ev, node.key)
 
+        if self._loop_context is not None and isinstance(ev, Exec):
+            self._loop_context.forget(node.key)
+
         sig = self._enroll.observe(ev, node)
         if sig is not None:
             self._sync_enrolled_roots(node.key)
 
-        root = self._enroll.root_of(node.key)
+        behaviour = self._behaviour
         payloads: list[dict] = []
+        if behaviour is not None:
+            payloads.extend(self._behavioural_enrollment(behaviour, ev, node))
+        root = self._enroll.root_of(node.key)
+        if behaviour is not None and behaviour.cfg.enabled and root is None:
+            behaviour.remember(ev, node)
 
         if (
             sig is not None
@@ -340,6 +353,8 @@ class Pipeline:
         enrollment (for all pruned keys) so state stays bounded over long runs.
         """
         payloads: list[dict] = []
+        if self._behaviour is not None:
+            self._behaviour.expire(now_ns)
         for detector in self._detectors:
             for finding in detector.tick(now_ns):
                 payloads.extend(self._record_finding(finding))
@@ -363,6 +378,10 @@ class Pipeline:
                         self._enrolled_roots.discard(key)
                     # Forget every pruned process in enrollment so _roots and _seen stay bounded.
                     self._enroll.forget(key)
+                    if self._behaviour is not None:
+                        self._behaviour.forget(key)
+                    if self._loop_context is not None:
+                        self._loop_context.forget(key)
                 self.stats.live_roots = len(self._enrolled_roots)
 
         return payloads
@@ -372,6 +391,37 @@ class Pipeline:
         return self._enroll.root_of(key)
 
     # --- internals ---------------------------------------------------------------------------
+
+    def _behavioural_enrollment(self, behaviour: Behaviour, ev: AnyEvent, node: Node) -> list[dict]:
+        payloads: list[dict] = []
+        for candidate in behaviour.observe(ev, node):
+            root = self.root_of(candidate)
+            if self._loop_context is not None and root in (None, candidate):
+                self._loop_context.observe_workspace(candidate, ev.ts_ns)
+            if root is not None or not behaviour.cfg.enabled:
+                continue
+            previous_count = len(self._enrolled_roots)
+            self._enroll.observe_behaviour(candidate, ev.ts_ns)
+            self._sync_enrolled_roots(candidate)
+            prefix = behaviour.take(candidate, ev.ts_ns)
+            # B25x: an absorbed tree already has ledger evidence. Avoid double counting.
+            if not prefix or len(self._enrolled_roots) <= previous_count:
+                continue
+            for old, snapshot in prefix:
+                for detector in self._detectors:
+                    if isinstance(detector, AgentLoopDetector):
+                        findings = detector.observe_root(old, candidate)
+                    elif isinstance(detector, LineageDetector):
+                        findings = detector.observe(old, snapshot, candidate)
+                    else:
+                        continue
+                    for finding in findings:
+                        payloads.extend(self._record_finding(finding, emit_ns=ev.ts_ns))
+            for detector in self._detectors:
+                if isinstance(detector, AgentLoopDetector):
+                    for finding in detector.tick_root(candidate, ev.ts_ns):
+                        payloads.extend(self._record_finding(finding, emit_ns=ev.ts_ns))
+        return payloads
 
     def _sync_enrolled_roots(self, key: ProcKey) -> None:
         """Keep ``self._enrolled_roots`` aligned with ``Enrollment`` top roots after a signal."""
@@ -393,6 +443,8 @@ class Pipeline:
                     self._local_model_sent.discard(lower)
                     self._local_model_sent.add(root)
                 self._enrolled_roots.discard(lower)
+                if self._loop_context is not None:
+                    self._loop_context.forget(lower)
             self._enrolled_roots.add(root)
             self.stats.enrolled_roots += 1
             self.stats.live_roots = len(self._enrolled_roots)
@@ -496,7 +548,10 @@ class Pipeline:
         *,
         chain: Sequence[str] | None = None,
         trigger: ProcKey | None = None,
+        emit_ns: int | None = None,
     ) -> list[dict]:
+        if self._loop_context is not None:
+            finding = self._loop_context.adjust(finding, emit_ns)
         self.stats.findings[finding.detector] = self.stats.findings.get(finding.detector, 0) + 1
         payloads: list[dict] = []
 
@@ -531,7 +586,7 @@ class Pipeline:
                 detector=agent_finding.detector,
                 root=agent_finding.root,
                 subject=agent_finding.subject,
-                ts_ns=agent_finding.ts_ns,
+                ts_ns=agent_finding.ts_ns if emit_ns is None else emit_ns,
                 bits=agent_finding.bits,
                 detail=agent_finding.detail,
                 event_type=agent_finding.event_type,

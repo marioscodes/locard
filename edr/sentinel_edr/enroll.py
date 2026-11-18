@@ -396,7 +396,7 @@ def _is_loopback(addr: str) -> bool:
 
 @dataclass(frozen=True)
 class Signal:
-    kind: str  # "ai_domain" | "model_file" | "ai_config" | "local_ai"
+    kind: str  # "ai_domain" | "model_file" | "ai_config" | "local_ai" | "behaviour"
     label: str  # a domain, a model format, a config label, or a local_ai label: never a path (E34)
     key: ProcKey  # the process that showed the signal
     ts_ns: int
@@ -438,6 +438,10 @@ class Enrollment:
             log.info("enroll: %s %s from %s (%s)", kind, label, node.identity, node.key)
             return sig
         return None
+
+    def observe_behaviour(self, key: ProcKey, ts_ns: int) -> None:
+        """Enroll a previously unenrolled process on the B25y workspace rule."""
+        self._enroll(Signal("behaviour", "workspace", key, ts_ns))
 
     def root_of(self, key: ProcKey) -> ProcKey | None:
         """The enrolled tree this process belongs to, or None if it is in none."""
