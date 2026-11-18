@@ -12,11 +12,11 @@
 #   (docs/S1-FINDINGS.md), writing a regular file on the shared `tracee-out` volume.
 
 services:
+  # T71: Parallel builds of sentinel-edr raced in containerd's unpack.
+  # Compose builds all images before creating containers, so only edr builds this tag.
   edr-mock-ai:  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
     image: sentinel-edr
-    build:
-      context: ..
-      dockerfile: edr/Dockerfile
+    pull_policy: never
     # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
     # allows non-root uid 1000 to bind port 443 (E99) without root or cap_add.
     sysctls:
@@ -98,9 +98,7 @@ services:
 
   edr-replay:
     image: sentinel-edr
-    build:
-      context: ..
-      dockerfile: edr/Dockerfile
+    pull_policy: never
     restart: "no"
     hostname: edr-replay-demo
     user: "1000:1000"
