@@ -307,8 +307,10 @@ def test_prefix_buffer_seeds_agent_loop(tmp_path: Path) -> None:
 def test_prefix_buffer_caps(tmp_path: Path) -> None:
     """300 candidate roots with 200 forks each: 256 roots and 128 events per root are kept.
 
-    Roots 0..43 are the 44 least recently updated and must have been evicted. After the
-    candidates' own forks, roots 299, 44 and 43 become enrolled (reads, then branch execs) and
+    Roots 0..43 are the 44 least recently updated and must have been evicted. Each child exec of an
+    enrolling root opens its own prefix entry (reference LRU), evicting the oldest retained root, so
+    the kept roots are the two most recent ones (299, 298): the 9 child entries only reach roots 44..52. After the
+    candidates' own forks, roots 299, 298 and 43 become enrolled (reads, then branch execs) and
     each forks a live burst of 5 at 19 s. A seeded root sees window 1 = its kept forks, window 2 =
     the burst, S = 3 then 6 > 4: alarm. An evicted root sees the burst alone: S = 3, no alarm.
     """
@@ -325,7 +327,7 @@ def test_prefix_buffer_caps(tmp_path: Path) -> None:
             kids.append(kid)
             events.append(fork(t, root, kid))
         children[i] = kids
-    plan = {299: 14.0, 44: 15.5, 43: 16.5}
+    plan = {299: 14.0, 298: 15.5, 43: 16.5}
     for i, start in plan.items():
         root = ProcKey(10_000 + i, _t(10.0 + 0.01 * i))
         events += _reads(start, root, 8, base=f"/home/dev/work/r{i}/src")
@@ -338,9 +340,9 @@ def test_prefix_buffer_caps(tmp_path: Path) -> None:
     for i in plan:
         assert _enrolled_by_behaviour(pipeline, ProcKey(10_000 + i, _t(10.0 + 0.01 * i)))
     by_root = {i: [p for p in _detected(payloads) if f"python3:a{i}" in p["process_chain"]] for i in plan}
-    assert len(by_root[299]) == 1 and len(by_root[44]) == 1   # kept
+    assert len(by_root[299]) == 1 and len(by_root[298]) == 1   # kept
     assert by_root[43] == []                                  # evicted: least recently updated
-    for i in (299, 44):
+    for i in (299, 298):
         item = next(e for e in by_root[i][0]["evidence"] if e["detector"] == "agent_loop")
         n = int(re.fullmatch(r"(\d+) commands in \d+ s", item["detail"]).group(1))
         assert 100 <= n - 5 <= 128                            # at most 128 events kept per root
