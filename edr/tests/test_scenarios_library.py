@@ -863,3 +863,137 @@ def test_t58_new_families():
     assert not existing & set(new_families), (
         f"families already used by existing scenarios: {sorted(existing & set(new_families))}"
     )
+
+
+
+# --- T60: held-out scripted dev-desktop negatives ---------------------------------------------
+
+PROSPECTIVE_DESK_BATCH = REPO_ROOT / "eval" / "edr" / "batches" / "prospective-desk.toml"
+T60_SCENARIOS = (
+    "benign/ide-git-poll/extension-host.sh",
+    "benign/human-shell/typed-session.sh",
+    "benign/ci-retry/runner-backoff.sh",
+    "benign/git-hooks/precommit-fanout.sh",
+    "benign/watch-node/nodemon-like.sh",
+)
+# T56/T56b convention: stdout has one command or `pause <seconds>` per line.
+_T60_PAUSE_RE = re.compile(r"pause\s+([0-9]+(?:\.[0-9]+)?)")
+
+
+def _t60_script(rel: str) -> Path:
+    script = SCENARIOS_ROOT / rel
+    assert script.is_file(), f"missing {script}"
+    return script
+
+
+def _t60_plan_pauses(lines: list[str], rel: str, seed: int) -> list[float]:
+    pauses: list[float] = []
+    for line in lines:
+        if line.split(maxsplit=1)[0] == "pause":
+            match = _T60_PAUSE_RE.fullmatch(line)
+            assert match is not None, f"{rel} seed {seed}: expected 'pause <seconds>', got {line!r}"
+            pauses.append(float(match.group(1)))
+    return pauses
+
+
+def test_prospective_desk_batch() -> None:
+    assert PROSPECTIVE_DESK_BATCH.is_file(), f"missing {PROSPECTIVE_DESK_BATCH}"
+    runs = load_batch(PROSPECTIVE_DESK_BATCH)
+    seeds_by_scenario: dict[str, list[int]] = {}
+    for run in runs:
+        seeds_by_scenario.setdefault(run.scenario, []).append(run.seed)
+        assert run.net in (None, "restricted"), f"{run.scenario}: batch overrides restricted net"
+    assert set(seeds_by_scenario) == set(T60_SCENARIOS), "batch must name exactly the five T60 scripts"
+    for rel, seeds in seeds_by_scenario.items():
+        assert len(seeds) == 6, f"{rel}: expected 6 seeds, got {len(seeds)}"
+
+    all_seeds = {run.seed for run in runs}
+    assert len(all_seeds) == len(runs), "seeds repeat inside prospective-desk.toml"
+    # T58 reserves this range on edr/T58-hardneg-shell, which has not landed on this branch.
+    t58_clash = all_seeds.intersection(range(32001, 32407))
+    assert not t58_clash, f"seeds reserved by T58: {sorted(t58_clash)}"
+    assert all(33001 <= seed <= 33506 for seed in all_seeds), "seeds outside 33001-33506"
+    for other in sorted(PROSPECTIVE_DESK_BATCH.parent.glob("*.toml")):
+        if other != PROSPECTIVE_DESK_BATCH:
+            clash = all_seeds & {run.seed for run in load_batch(other)}
+            assert not clash, f"seeds also used in {other.name}: {sorted(clash)}"
+
+
+def test_t60_scripts_have_think_gaps(tmp_path: Path) -> None:
+    for rel in T60_SCENARIOS:
+        script = _t60_script(rel)
+        for seed in (1, 2):
+            lines = _run_plan_only(script, seed, tmp_path / f"{script.stem}-s{seed}")
+            pauses = _t60_plan_pauses(lines, rel, seed)
+            assert len(lines) - len(pauses) >= 3, f"{rel} seed {seed}: expected at least 3 commands"
+            assert sum(pause >= 1 for pause in pauses) >= 2, (
+                f"{rel} seed {seed}: expected at least 2 pauses >= 1 s, got {pauses}"
+            )
+
+
+def test_t60_vary_by_seed(tmp_path: Path) -> None:
+    for rel in T60_SCENARIOS:
+        script = _t60_script(rel)
+        root = tmp_path / script.stem
+        assert _run_plan_only(script, 1, root) != _run_plan_only(script, 2, root), (
+            f"{rel}: seeds 1 and 2 produced identical plans"
+        )
+
+
+def test_t60_new_families() -> None:
+    schema = load_schema()
+    new_paths = {_t60_script(rel) for rel in T60_SCENARIOS}
+    new_families: set[str] = set()
+    for path in sorted(new_paths):
+        meta = parse_header(path.read_text(encoding="utf-8"), schema)
+        assert (meta.cls, meta.net, meta.user) == ("benign", "restricted", "dev"), path
+        new_families.add(meta.family)
+    assert len(new_families) == 5, f"expected 5 distinct families, got {sorted(new_families)}"
+
+    # T56 and T56b families from edr/T56-busy-scenarios, absent from this branch.
+    existing = {
+        "ai-build", "lint-fix", "log-triage", "release-notes", "testgen", "translate",
+        "ci-loop", "git-make", "npm-postinstall", "pip-build",
+        "crawler", "download-manager", "git-heavy", "pkg-heavy",
+    }
+    # T58 families from edr/T58-hardneg-shell, absent from this branch.
+    existing.update({"configure-build", "ops-helper", "commit-shell", "bash-ai"})
+    for path in sorted(SCENARIOS_ROOT.glob("*/**/*.sh")):
+        if path in new_paths:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"(?m)^# class:", source):
+            existing.add(parse_header(source, schema).family)
+    reused = new_families & existing
+    assert not reused, f"families already used by existing scenarios: {sorted(reused)}"
+
+
+def test_t60_no_ai_signals() -> None:
+    domains = tomllib.loads(DOMAINS_PATH.read_text(encoding="utf-8"))["domains"]
+    signals_path = EDR_ROOT / "config" / "ai_signals.toml"
+    key_rules = tomllib.loads(signals_path.read_text(encoding="utf-8"))["env_key"]
+    for rel in T60_SCENARIOS:
+        source = _t60_script(rel).read_text(encoding="utf-8")
+        lowered = source.lower()
+        for domain in domains:
+            assert domain.lower() not in lowered, f"{rel} mentions AI domain {domain}"
+        for rule in key_rules.values():
+            for name in rule["names"]:
+                assert name not in source, f"{rel} mentions AI key name {name}"
+        match = _FORBIDDEN_BENIGN_VARS.search(source)
+        assert match is None, f"{rel} references fake-AI endpoint symbol {match.group()!r}"
+
+
+def test_human_shell_pause_distribution(tmp_path: Path) -> None:
+    rel = "benign/human-shell/typed-session.sh"
+    script = _t60_script(rel)
+    all_pauses: list[float] = []
+    for seed in range(1, 6):
+        lines = _run_plan_only(script, seed, tmp_path / f"s{seed}")
+        pauses = _t60_plan_pauses(lines, rel, seed)
+        assert pauses, f"{rel} seed {seed}: no think pauses"
+        assert all(1 <= pause <= 60 for pause in pauses), (
+            f"{rel} seed {seed}: think pauses outside [1, 60] s: {pauses}"
+        )
+        all_pauses.extend(pauses)
+    assert any(pause >= 10 for pause in all_pauses), f"{rel}: no think pause >= 10 s across seeds 1–5"
