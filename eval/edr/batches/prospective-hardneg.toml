@@ -1,0 +1,24 @@
+# prospective-hardneg.toml: T58 shell-probing hard negatives for the lineage tau decision (E150).
+# Run: ./dev/vm/scenarios.sh batch eval/edr/batches/prospective-hardneg.toml   (dev/vm/SCENARIOS.md)
+#
+# 4 new ai-no-agent families x 6 seeds = 24 runs, all net = "restricted" (fake AI endpoint only).
+# Each script starts a shell that runs `uname` (build, ops, commit and banner tooling), the shell
+# -> uname edge that tau 5's separation leans on. Meant to be held out of fitting (split: prospective).
+#
+# Seeds: 32001-32406 (disjoint from every other batch file; checked by test_prospective_hardneg_batch).
+
+[[run]]
+scenario = "ai-no-agent/configure-build/ai-flags-configure.sh"
+seeds = [32001, 32002, 32003, 32004, 32005, 32006]
+
+[[run]]
+scenario = "ai-no-agent/ops-helper/sysinfo-summary.sh"
+seeds = [32101, 32102, 32103, 32104, 32105, 32106]
+
+[[run]]
+scenario = "ai-no-agent/commit-shell/ai-commit-sh.sh"
+seeds = [32201, 32202, 32203, 32204, 32205, 32206]
+
+[[run]]
+scenario = "ai-no-agent/bash-ai/curl-then-probe.sh"
+seeds = [32301, 32302, 32303, 32304, 32305, 32306]
