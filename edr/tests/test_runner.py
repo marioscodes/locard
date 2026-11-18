@@ -323,7 +323,8 @@ def test_heartbeat_every_interval(tmp_path: Path) -> None:
         client,
         queue,
         clock=clock,
-        stop=lambda: False,
+        # T73: end through stop(); at EOF the replay drain would return 3 with events still queued.
+        stop=lambda: clock.now >= 165.0,
     )
 
     assert rc == 0
