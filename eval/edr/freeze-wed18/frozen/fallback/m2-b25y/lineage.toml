@@ -1,0 +1,19 @@
+# Parameters for the process-lineage detector (task T38, E23 R4, E104, E122).
+#
+# Read by sentinel_edr/detectors/lineage.py (load_lineage_config).
+# Every parameter uses a [param] table with `value` and `source` stating whether it was
+# fitted on data or chosen by judgement (E91).
+# Fitting parameters (`alpha`, `vocab_cap`) belong to tools/fit_lineage.py (`alpha` is
+# stored in lineage_model.json), not this detector config (E122).
+
+[tau]
+value = 3.0
+source = "judgement (Fable, Mon 16): unverified edge-surprise threshold in bits until tuned on the tune split (E122)"
+
+[min_edges]
+value = 3
+source = "judgement (Fable, Mon 16): minimum distinct surprising edges per enrolled tree before alarming until tuned on the tune split (E122)"
+
+[weight]
+value = 2.0
+source = "judgement (Fable, Mon 16): evidence weight in bits until fitted from Wilson 95% bounds on the tune split (0 if not green on replay)"

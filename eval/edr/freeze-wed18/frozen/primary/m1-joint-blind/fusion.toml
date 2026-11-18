@@ -1,0 +1,25 @@
+# Parameters for the fusion evidence ledger (task T24, E23 R4, E73, E93, E94).
+#
+# Read by sentinel_edr/fusion.py (load_fusion_config).
+# Every parameter uses a [param] table with `value` and `source` stating whether it was
+# fitted on data or chosen by judgement (E91, E93).
+
+[threshold_bits]
+value = 10.0
+source = "judgement (E73, E93, E105): one agent-loop alarm (>= 11.5 bits, E91) or taint (8) + canary (4) = 12 reaches 10 bits; taint alone (8) or canary alone (4) does not"
+
+[half_life_s]
+value = 600.0
+source = "judgement (E93): 10-minute exponential decay half-life; items older than 4 half-lives (< 1/16 weight) are dropped to bound memory"
+
+[counts]
+value = ["agent_loop", "taint", "canary", "lineage"]
+source = "judgement (E93), lineage added for the E153 primary (E148): v1 detectors that count toward agent_detected (model_load is excluded because loading a model is not agentic behaviour)"
+
+[weights]
+value = { canary = 4.0 }
+source = "judgement (E105): canary_touch still sends on its own at 20 bits, while its contribution to agent_detected is 4 bits so one canary alone does not emit agent_detected and taint (8) + canary (4) = 12 >= 10 does"
+
+[local_model_bits]
+value = 10.0
+source = "judgement (E94): placeholder set by hand (unverified) matching contract local_model base score 10; retuned from replays later"

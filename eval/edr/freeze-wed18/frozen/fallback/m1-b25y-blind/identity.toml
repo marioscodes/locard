@@ -1,0 +1,148 @@
+# Interpreter rules for identity() in sentinel_edr/tree.py (E18, E23 R4, E32, E36).
+#
+# One table per interpreter family. identity() reads these; adding an
+# interpreter, a suffix or a flag needs no code change.
+#
+#   names               basenames after the E20 version strip (trailing digits and dots)
+#   keep_major          true: keep the major version (python3.12 -> python3), E20
+#   suffixes            known script suffixes; an argument ending in one counts as a
+#                       script, and only this suffix is dropped from the name (E32a)
+#   inline_flags        flags whose value is inline code, or that read the program
+#                       from stdin -> bare interpreter (E17, E22); a short one also
+#                       matches inside a bundle (-lc) or attached (-cCODE), a long one
+#                       also matches --flag=CODE
+#   value_flags         short flags that take a value (E36); inside a bundle such a
+#                       flag takes the rest of the bundle as its value (-Wmodule), or
+#                       the next argument when nothing is attached (-W ignore), as
+#                       CPython's getopt does. Its value is never read as a script,
+#                       a module or an inline flag
+#   inline_subcommands  subcommands whose arguments are code (deno eval) -> bare
+#   module_flag         optional; the flag that runs a module by name (python -m)
+#
+# Two tables for plain binaries (E52), both optional:
+#
+#   [versioned_install] folder, version_pattern: a file whose name matches
+#                       version_pattern, directly inside a folder named `folder`,
+#                       is named by the folder above that one:
+#                       .../claude/versions/2.1.325 -> claude
+#   [multicall]         names: binaries that act as several tools chosen by
+#                       argv[0]; the basename of argv[0] is appended (claude:rg).
+#                       argv[0] only adds detail: pathname still gives the name (E20)
+#
+# Every list says where it comes from and how sure we are.
+
+[versioned_install]
+# source: recordings claude-probe-fix-test-1 and claude-probe-summarise-export-1
+# (Sun 15): Claude Code's native install runs as
+# /home/agent/.local/share/claude/versions/2.1.325. Sure for Claude Code.
+folder = "versions"
+# source: the same recordings (2.1.325). Digits and dots only, starting and
+# ending with a digit; pre-release tags (2.1.325-beta) are left out on
+# purpose: unverified whether any tool installs them this way.
+version_pattern = '[0-9]+(\.[0-9]+)*'
+
+[multicall]
+# source: claude-probe-fix-test-1 shell snapshot (Sun 15): Claude Code wraps
+# rg, find and grep with `exec -a rg|bfs|ugrep` against its own binary, so the
+# same file runs as different tools by argv[0]. Sure for Claude Code.
+# A name here is the identity after the versioned_install step.
+names = ["claude"]
+
+[interpreter.shell]
+# source: E18 (the shells we track).
+names = ["bash", "sh", "dash", "zsh"]
+# source: convention only; shells run any file regardless of its suffix.
+# A shell script without a suffix still counts when given as a path (./run).
+# Sure for .sh; .bash and .zsh are common but unverified as a complete list.
+suffixes = [".sh", ".bash", ".zsh"]
+# source: bash(1) "-c: commands are read from the first non-option argument";
+# bash(1) "-s: commands are read from the standard input" and POSIX sh "-s";
+# dash(1) and zsh(1) have both. Single-letter options may be combined
+# (bash -lc, sh -ec): bash(1) OPTIONS, POSIX sh synopsis. Sure.
+inline_flags = ["-c", "-s"]
+# source: bash(1) and POSIX sh "-o option"; bash(1) "-O shopt_option". Sure.
+value_flags = ["-o", "-O"]
+
+[interpreter.python]
+# source: E18 (python*), E20 (keeps its major version).
+names = ["python"]
+keep_major = true
+# source: Python docs "Using Python on Windows" (.py, .pyw). Sure.
+suffixes = [".py", ".pyw"]
+# source: python(1) and docs "Command line and environment" (-c command,
+# -m module). Bundling (-uc, -um) and attached values (-cCODE, -mMOD):
+# CPython's own getopt (Python/getopt.c) accepts both; read in the source,
+# unverified against a recording.
+inline_flags = ["-c"]
+module_flag = "-m"
+# source: docs "Command line and environment": "-W arg", "-X option" (E36).
+# Python/getopt.c: a flag that takes an argument uses the rest of the bundle
+# if any, else the next argument. Sure.
+value_flags = ["-W", "-X"]
+
+[interpreter.node]
+# source: E18.
+names = ["node"]
+# source: Node.js docs "Modules: Packages, determining module system"
+# (.js, .mjs, .cjs) and "Modules: TypeScript" (.ts, .mts, .cts; type
+# stripping since Node 22.6). Sure.
+suffixes = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]
+# source: Node.js docs "Command-line API": -e/--eval "script",
+# -p/--print "script" (E22). That -pe works as a bundle: card T1 v2,
+# unverified against a recording.
+inline_flags = ["-e", "--eval", "-p", "--print"]
+# source: Node.js docs "Command-line API": "-r, --require module",
+# "-C condition, --conditions=condition". Whether node accepts the value
+# attached (-rdotenv/config): unverified.
+value_flags = ["-r", "-C"]
+
+[interpreter.perl]
+# source: E18.
+names = ["perl"]
+# source: perlrun(1) examples and convention. .pl is sure; .t (test files)
+# and .pm (modules) are left out on purpose: rarely run directly, unverified.
+suffixes = [".pl"]
+# source: perlrun(1): "-e commandline", "-E commandline"; and "As with all
+# standard commands, a single-character switch may be clustered with the
+# following switch, if any." (perl -pe). Quote checked with perldoc. Sure.
+inline_flags = ["-e", "-E"]
+# source: perlrun(1): "-Fpattern", "-Idirectory", "-m[-]module",
+# "-M[-]module" take the rest of the switch as their value (E36). Sure.
+# Left out on purpose: -0/-l/-C/-D take only digits or letters from a fixed
+# set (-lne must still find -e); -d, -i and -x take an optional value, and
+# perl -de / -pie are common clusters where reading -e matters (R2).
+value_flags = ["-F", "-I", "-m", "-M"]
+
+[interpreter.ruby]
+# source: E18.
+names = ["ruby"]
+# source: ruby(1) and convention. Sure.
+suffixes = [".rb"]
+# source: ruby(1): "-e command"; switches may be combined (ruby -ne). Sure.
+inline_flags = ["-e"]
+# source: ruby(1): "-C directory", "-E external[:internal]", "-F pattern",
+# "-I directory", "-K kcode", "-r library" (E36). Sure. Left out on purpose:
+# -0/-W/-T (digits only) and -i/-x (optional value), as for perl.
+value_flags = ["-C", "-E", "-F", "-I", "-K", "-r"]
+
+[interpreter.bun]
+# source: E18.
+names = ["bun"]
+# source: Bun docs "bun run" (runs .js, .jsx, .ts, .tsx and the m/c variants).
+# Unverified as a complete list.
+suffixes = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
+# source: Bun docs "bun run": -e/--eval and -p/--print. Unverified against
+# a recording.
+inline_flags = ["-e", "--eval", "-p", "--print"]
+
+[interpreter.deno]
+# source: E18.
+names = ["deno"]
+# source: Deno docs "Modules" (.ts, .tsx, .js, .jsx, .mjs, .mts, .cjs, .cts).
+# Unverified as a complete list.
+suffixes = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
+# source: Deno docs: deno has no inline-code flag; inline code is the
+# `deno eval` subcommand (below). Sure.
+inline_flags = []
+# source: Deno docs "deno eval": the arguments after it are code. Sure.
+inline_subcommands = ["eval"]
