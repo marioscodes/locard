@@ -97,3 +97,17 @@ In degraded mode (`--source proc`, or `--source auto` without eBPF):
 ## Freeze response (E106)
 
 The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the demo overlay, `demo/config/response.toml`) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
+
+## Workspace enrollment and loop context
+
+Both options ship off in `config/behaviour.toml` and the demo overlay. With
+`enabled = true`, a process can enroll after opening at least eight distinct
+source-like files read-only outside dependency directories and observing execs
+in three immediate child branches within 30 seconds. The sensor can reconstruct
+detector history from up to 128 recent fork and exec events per candidate across
+256 roots, with a 30-second age limit.
+
+Set `loop_context = ["workspace"]` to add an unfitted 1.5 bits to the first
+agent-loop finding per root image with qualifying workspace context. Vendor
+enrollment also supports this adjustment when the root meets the same rule.
+The demo activation gates are recorded in E157 and E161.
