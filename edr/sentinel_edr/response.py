@@ -39,9 +39,8 @@ Honest limit (E106):
     Tracee reports events after the kernel syscall completes, so freezing **contains** the
     agent (stops whatever it tries next) rather than preventing the very first read or send;
     blocking the first operation inline needs ``fanotify`` permission events or BPF-LSM
-    (roadmap). Processes found only by the ``/proc`` re-scan are not checked against the
-    ``protect`` identity list (they are not in ``ProcessTree``), and a child reparented
-    before the re-scan can escape.
+    (roadmap). The re-scan can check the ``protect`` identity list when the process has a
+    matching node in ``ProcessTree``. A child reparented before the re-scan can escape.
 """
 
 from __future__ import annotations
@@ -310,6 +309,8 @@ class Freezer:
 
         for desc_key in self._live_descendants_bfs(target_key, tree):
             if self._is_protected(desc_key, tree, protected_pids):
+                # T74 / Astra #7: carry first-pass protection forward by PID.
+                protected_pids.add(desc_key.pid)
                 continue
             if self._try_stop(desc_key):
                 stopped.append(desc_key)
@@ -319,24 +320,28 @@ class Freezer:
 
         # Re-scan /proc to catch children forked between the tree snapshot and SIGSTOP.
         for _ in range(self._cfg.max_passes):
-            candidates: dict[int, tuple[int, int]] = {}
+            candidates: dict[int, ProcStat] = {}
             for pid in self._list_pids():
                 if pid <= 1 or pid in stopped_pids or pid in protected_pids:
                     continue
                 stat = self._read_stat(pid)
                 if stat is not None:
-                    candidates[pid] = (stat[0], stat[1])
+                    candidates[pid] = stat
 
             pass_stopped = False
             progress = True
             while progress:
                 progress = False
-                for pid, (ppid, proc_start) in list(candidates.items()):
-                    if ppid not in stopped_pids:
+                for pid, stat in list(candidates.items()):
+                    if stat[0] not in stopped_pids:
                         continue
                     del candidates[pid]
-                    cand_key = ProcKey(pid, proc_start)
-                    if cand_key in failed_keys or self._is_protected(cand_key, tree, protected_pids):
+                    cand_key = ProcKey(pid, stat[1])
+                    # T74 / Astra #7 / T68: check both start bases when supplied.
+                    if cand_key in failed_keys or any(
+                        self._is_protected(ProcKey(pid, start), tree, protected_pids)
+                        for start in stat[1:]
+                    ):
                         continue
                     if self._try_stop(cand_key):
                         stopped.append(cand_key)

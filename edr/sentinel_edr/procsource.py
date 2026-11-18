@@ -5,8 +5,8 @@ What:
   schedule and emits ``events.py`` objects (``Fork``, ``Exec``, ``Exit``, ``FileOpen``,
   ``Connect``, ``EnvKey``) by diffing consecutive process snapshots.
 - ``InotifyCanaryWatch`` uses Linux ``inotify`` via stdlib ``ctypes`` to detect ``IN_OPEN``
-  on planted canary files and on files matching ``sensitive.toml`` without extra privileges
-  (E101, E102, E137). ``resolve_sensitive_paths`` finds those files with a bounded walk of the
+  on planted canaries and ``IN_ACCESS`` on files matching ``sensitive.toml`` without extra privileges
+  (E101, E102, E137, E168). ``resolve_sensitive_paths`` finds those files with a bounded walk of the
   homes, and the watch re-resolves every ``RESOLVE_EVERY_S`` so files created later are added.
 - ``seed_ai_domains`` resolves listed AI domains with a 2 s timeout and seeds private/loopback
   addresses into ``NetMap`` (E108); ``resolve_canary_paths`` and ``build_canary_watch`` wire
@@ -27,8 +27,8 @@ Why it is built this way:
   missed; ``environ`` reflects exec-time environment only (not later ``setenv`` or config
   files); ``setproctitle`` rewrites of ``cmdline`` trigger a synthetic ``Exec``; parent of a
   process whose parent never appeared in ``/proc`` is unknown.
-- **Who an inotify hit is blamed on (E101, E137).** inotify says *that* a file was opened, not
-  *who* opened it, and the opener (often a short ``cat``/``head``) is usually gone before the
+- **Who an inotify hit is blamed on (E101, E137).** inotify reports an open or access without
+  identifying the process, and short-lived processes like ``cat``/``head`` can exit before the
   next scan. The rule: when **exactly one** enrolled agent tree is live (``attribute_to``, which
   ``__main__`` wires to ``Pipeline.live_agent_root``), the hit goes to that agent's root;
   with zero or several, to the container's root process as before. Why exactly one: with one
@@ -143,6 +143,9 @@ _EXTRA_OPEN_FLAGS = tuple(
 )
 
 # Linux inotify ABI constants (include/uapi/linux/inotify.h):
+# IN_ACCESS: file was accessed, e.g. read(2) or execve(2) (inotify(7); sure).
+# Reads through mmap do not raise IN_ACCESS (inotify(7)); whether any agent reads that way: unverified.
+_IN_ACCESS = 0x00000001
 _IN_OPEN = 0x00000020
 # IN_IGNORED: the watch was removed (file deleted, fs unmounted); always delivered, never asked
 # for (include/uapi/linux/inotify.h and inotify(7); sure).
@@ -177,20 +180,23 @@ def _load_libc_inotify() -> ctypes.CDLL:
 
 
 class InotifyCanaryWatch:
-    """Non-blocking ``inotify`` watcher for ``IN_OPEN`` on canary and sensitive files (E101, E137).
+    """Watch canaries with ``IN_OPEN`` and sensitive files with ``IN_ACCESS``.
 
-    ``resolve`` (optional) returns the paths that should be watched now. ``poll`` calls it again
-    every ``resolve_every_s`` seconds of ``clock`` and adds the paths it has not watched yet, so a
-    file created after the sensor started (``loop.sh`` copies ``customers.csv`` after the canary
-    plant) is still seen (E137). Paths are only ever handed back to ``proc_source``, which turns
-    them into ``FileOpen`` events; the pipeline then reports a label, never the path (E34).
+    Any canary open counts. Sensitive files require access because a write-only open is not
+    a read (E168). Attribution stays container-level (E101/E137).
+    ``poll`` calls the optional ``resolve`` and ``resolve_sensitive`` callbacks every
+    ``resolve_every_s`` seconds of ``clock`` to pick up files created after startup (E137).
+    Paths go back to ``proc_source`` as input for ``FileOpen`` events. The pipeline reports
+    only a label (E34).
     """
 
     def __init__(
         self,
         paths: Sequence[Path],
         *,
+        sensitive_paths: Sequence[Path] = (),
         resolve: Callable[[], Sequence[Path]] | None = None,
+        resolve_sensitive: Callable[[], Sequence[Path]] | None = None,
         clock: Callable[[], float] = time.monotonic,
         resolve_every_s: float = RESOLVE_EVERY_S,
     ) -> None:
@@ -200,59 +206,66 @@ class InotifyCanaryWatch:
             err = ctypes.get_errno()
             raise OSError(err, os.strerror(err))
         self._fd: int = fd
-        self._wd_to_path: dict[int, Path] = {}
+        self._watches: dict[int, tuple[Path, int]] = {}
         self._resolve = resolve
+        self._resolve_sensitive = resolve_sensitive
         self._clock = clock
         self._resolve_every_s = resolve_every_s
         self._last_resolve_s = clock()
 
-        self._add_paths(paths)
+        self._add_paths(paths, _IN_OPEN)
+        self._add_paths(sensitive_paths, _IN_ACCESS)
 
-    def _add_paths(self, paths: Sequence[Path]) -> None:
-        """Add an ``IN_OPEN`` watch for each path not watched yet; skip ones that fail."""
-        watched = set(self._wd_to_path.values())
+    def _add_paths(self, paths: Sequence[Path], mask: int) -> None:
+        """Add watches and give canaries precedence when both lists contain a path."""
+        watched = dict(self._watches.values())
         for raw_path in paths:
             path = Path(raw_path)
-            if path in watched:
+            if watched.get(path) in (mask, _IN_OPEN):
                 continue
+            # inotify_add_watch(2) replaces the mask on an existing inode. This also
+            # upgrades an IN_ACCESS watch when a later canary resolution finds the path.
             wd = self._libc.inotify_add_watch(
                 self._fd,
                 os.fsencode(path),
-                _IN_OPEN,
+                mask,
             )
             if wd < 0:
                 err = ctypes.get_errno()
                 log.debug("inotify_add_watch(%s) skipped: %s", path, os.strerror(err))
                 continue
-            self._wd_to_path[wd] = path
-            watched.add(path)
+            self._watches[wd] = (path, mask)
+            watched[path] = mask
 
     def _maybe_resolve(self) -> None:
-        """Re-run ``resolve`` once ``resolve_every_s`` has passed since the last run (E137)."""
-        if self._resolve is None:
+        """Re-run both configured resolvers on the existing schedule (E137)."""
+        if self._resolve is None and self._resolve_sensitive is None:
             return
         now = self._clock()
         if now - self._last_resolve_s < self._resolve_every_s:
             return
         self._last_resolve_s = now
-        try:
-            self._add_paths(self._resolve())
-        except OSError as exc:
-            # A failed walk must not stop the sensor; the paths already watched stay watched.
-            log.warning("re-resolving watched paths failed: %s", exc)
+        for resolve, mask in ((self._resolve, _IN_OPEN), (self._resolve_sensitive, _IN_ACCESS)):
+            if resolve is None:
+                continue
+            try:
+                self._add_paths(resolve(), mask)
+            except OSError as exc:
+                # A failed walk leaves existing watches in place.
+                log.warning("re-resolving watched paths failed: %s", exc)
 
     def poll(self, timeout_s: float = 0.0) -> list[Path]:
-        """Return watched paths opened within ``timeout_s`` seconds (non-blocking at 0.0)."""
+        """Return paths with matching inotify events, waiting up to ``timeout_s`` seconds."""
         if self._fd < 0:
             return []
         self._maybe_resolve()
-        if not self._wd_to_path:
+        if not self._watches:
             return []
         ready, _, _ = select.select([self._fd], [], [], max(0.0, timeout_s))
         if not ready:
             return []
 
-        opened: list[Path] = []
+        hits: list[Path] = []
         while True:
             try:
                 buf = os.read(self._fd, _INOTIFY_READ_SIZE)
@@ -267,13 +280,14 @@ class InotifyCanaryWatch:
                 if mask & _IN_IGNORED:
                     # The file was deleted (or its filesystem unmounted): the kernel dropped the
                     # watch. Forget it so the next re-resolve can watch a re-created file.
-                    self._wd_to_path.pop(wd, None)
+                    self._watches.pop(wd, None)
                     continue
-                if mask & _IN_OPEN:
-                    path = self._wd_to_path.get(wd)
-                    if path is not None and path not in opened:
-                        opened.append(path)
-        return opened
+                watch = self._watches.get(wd)
+                if watch is not None:
+                    path, watch_mask = watch
+                    if mask & watch_mask and path not in hits:
+                        hits.append(path)
+        return hits
 
     def close(self) -> None:
         """Close the inotify file descriptor."""
@@ -1307,7 +1321,13 @@ def build_canary_watch(
         if config_dir is not None
         else load_canary_rules(manifest_path=manifest_path)
     )
+    def resolve_canaries() -> list[Path]:
+        return resolve_canary_paths(rules)
+
+    paths = resolve_canaries()
     resolve: Callable[[], list[Path]] | None = None
+    resolve_sensitive: Callable[[], list[Path]] | None = None
+    sensitive_paths: list[Path] = []
     if sensitive:
         sensitive_rules = (
             load_sensitive_rules(path=config_dir / "sensitive.toml")
@@ -1315,16 +1335,20 @@ def build_canary_watch(
             else load_sensitive_rules()
         )
 
-        def resolve() -> list[Path]:
-            return resolve_canary_paths(rules) + resolve_sensitive_paths(sensitive_rules)
+        def resolve_sensitive() -> list[Path]:
+            return resolve_sensitive_paths(sensitive_rules)
 
-        paths = resolve()
-    else:
-        paths = resolve_canary_paths(rules)
-        if not paths:
-            return None
+        resolve = resolve_canaries
+        sensitive_paths = resolve_sensitive()
+    elif not paths:
+        return None
     try:
-        return InotifyCanaryWatch(paths, resolve=resolve)
+        return InotifyCanaryWatch(
+            paths,
+            sensitive_paths=sensitive_paths,
+            resolve=resolve,
+            resolve_sensitive=resolve_sensitive,
+        )
     except OSError as exc:
         log.warning("cannot start inotify canary watch: %s", exc)
         return None

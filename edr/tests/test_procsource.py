@@ -1890,3 +1890,54 @@ def test_same_poll_enroll_then_hit_attributes_to_agent(tmp_path: Path) -> None:
     assert [_key(e) for e in opens] == [agent_key]  # not PID 1
     assert pipeline.live_agent_root() == agent_key
     assert [p["event_type"] for p in payloads if p["event_type"] == "taint_flow"] == ["taint_flow"]
+
+
+# --- T74 (Astra #6, option A): sensitive files raise a hit on read, canaries on any open -------
+# Assumed interface: InotifyCanaryWatch(canary_paths, *, sensitive_paths=[...]) -- a separate
+# keyword for sensitive paths (IN_ACCESS); the positional list stays canaries (IN_OPEN).
+
+
+def test_sensitive_write_only_open_gives_no_hit(tmp_path: Path) -> None:
+    from sentinel_edr.procsource import InotifyCanaryWatch
+
+    target = tmp_path / "customers.csv"
+    target.write_text("id,name\n", encoding="utf-8")
+    watch = InotifyCanaryWatch([], sensitive_paths=[target])
+    try:
+        assert watch.poll(0.0) == []
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("id,name\n1,x\n")
+        assert watch.poll(0.3) == []
+    finally:
+        watch.close()
+
+
+def test_sensitive_read_gives_hit(tmp_path: Path) -> None:
+    from sentinel_edr.procsource import InotifyCanaryWatch
+
+    target = tmp_path / "customers.csv"
+    target.write_text("id,name\n1,x\n", encoding="utf-8")
+    watch = InotifyCanaryWatch([], sensitive_paths=[target])
+    try:
+        assert watch.poll(0.0) == []
+        with open(target, encoding="utf-8") as fh:
+            fh.read()
+        assert watch.poll(0.5) == [target]
+    finally:
+        watch.close()
+
+
+def test_canary_open_without_read_still_hits(tmp_path: Path) -> None:
+    """Regression guard: any open of a canary counts, even without a read (E-canary rule)."""
+    from sentinel_edr.procsource import InotifyCanaryWatch
+
+    canary = tmp_path / "credentials.old"
+    canary.write_text("AKIAFAKE000000000000\n", encoding="utf-8")
+    watch = InotifyCanaryWatch([canary])
+    try:
+        assert watch.poll(0.0) == []
+        with open(canary, encoding="utf-8"):
+            pass
+        assert watch.poll(0.5) == [canary]
+    finally:
+        watch.close()
