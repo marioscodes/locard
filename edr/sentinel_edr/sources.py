@@ -103,6 +103,10 @@ def pick_source(
     proc_root: Path = Path("/proc"),
     replay_paths: Sequence[Path] = (),
     proc_pid1_comm: str | None = None,
+    wait_s: float = 0.0,  # T62 card: waiting is opt-in.
+    max_age_s: float | None = None,  # T62 card: age filtering is opt-in.
+    now: Callable[[], float] = time.time,  # T62 card: compare mtime against wall-clock time.
+    sleep: Callable[[float], None] = time.sleep,
 ) -> str:
     """Choose the best available event source (E79, E88, E102, E111, E114): tracee -> proc -> replay.
 
@@ -112,11 +116,32 @@ def pick_source(
     ``/proc/1/comm`` ensures ``auto`` never polls a whole host ``/proc`` (host poller is on
     the roadmap, E79) and avoids reading developer processes' environment variable names.
     """
-    if tracee_path is not None and tracee_path.exists() and not tracee_path.is_dir():
-        log.info("source: picked tracee (%s)", tracee_path)
-        return "tracee"
+    tracee_reason = "no tracee input path configured"
+    if tracee_path is not None:
+        deadline = now() + wait_s
+        while True:
+            try:
+                info = tracee_path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                info = None
 
-    tracee_reason = "no tracee input path configured" if tracee_path is None else f"{tracee_path} missing"
+            reason = f"{tracee_path} missing"
+            if info is not None and not stat.S_ISDIR(info.st_mode):
+                # T62 card: age is wall-clock time minus the file's modification time.
+                if max_age_s is None or now() - info.st_mtime <= max_age_s:
+                    log.info("source: picked tracee (%s)", tracee_path)
+                    return "tracee"
+                reason = f"{tracee_path} stale"
+                if reason != tracee_reason:
+                    log.info("source: %s", reason)
+            tracee_reason = reason
+
+            remaining = deadline - now()
+            if wait_s > 0 and remaining > 0:
+                sleep(min(1.0, remaining))  # T62 card: poll every second, within the wait budget.
+            else:
+                break
+
     if not proc_pid1_comm:
         proc_reason = "proc_pid1_comm not set"
     elif not _proc_readable(proc_root):

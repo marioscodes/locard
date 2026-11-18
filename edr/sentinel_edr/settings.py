@@ -86,6 +86,8 @@ class Settings:
     # state.json stays in edr's private state dir. Unset -> <state_dir>/canaries.json (resolved
     # in resolve_settings, so the VM and T42 behaviour are unchanged).
     canary_manifest: Path = DEFAULT_STATE_DIR / CANARY_MANIFEST_FILENAME
+    tracee_wait_s: float = 0.0  # T62 card: waiting is opt-in.
+    tracee_max_age_s: float | None = None  # T62 card: age filtering is opt-in.
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
@@ -324,6 +326,8 @@ def resolve_settings(
                 state_dir / CANARY_MANIFEST_FILENAME,
                 _parse_path,
             ),
+            tracee_wait_s=getattr(args, "tracee_wait_s", 0.0),  # T62 card: CLI only.
+            tracee_max_age_s=getattr(args, "tracee_max_age_s", None),  # T62 card: CLI only.
         )
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         error(str(exc))

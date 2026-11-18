@@ -7,7 +7,7 @@
 #   agent-sim's healthcheck (E124), and runs `--source auto` (E88: /proc polling with PID 1 comm
 #   `bash`, or Tracee when `--profile ebpf` is active).
 #
-# Opt-in eBPF profile (`docker compose --profile ebpf up --build`):
+# Opt-in eBPF profile (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`, T62 card):
 # - `tracee`: pinned aquasec/tracee:0.24.1 with the 4 capabilities measured in S1-FINDINGS
 #   (docs/S1-FINDINGS.md), writing a regular file on the shared `tracee-out` volume.
 
@@ -84,9 +84,13 @@ services:
       - sentinel_edr
       - run
       - --source
-      - auto                  # E88, E124: tracee if /out/tracee.ndjson exists, else /proc
+      - auto                  # E88, E124, T62: prefer fresh Tracee output, then /proc
       - --input-path
       - /out/tracee.ndjson    # S1-FINDINGS experiment C: Tracee shared file path
+      - --tracee-wait-s
+      - "${EDR_TRACEE_WAIT_S:-0}"  # T62 card: the default stack never waits
+      - --tracee-max-age-s
+      - "120"                 # T62 card: skip Tracee output older than 120 seconds
       - --proc-pid1-comm
       - bash                  # agent-sim CMD /opt/agent-sim/loop.sh (#!/usr/bin/env bash) -> PID 1 comm is bash
       - --server-url
