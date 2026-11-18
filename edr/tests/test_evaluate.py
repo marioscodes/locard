@@ -900,3 +900,98 @@ def test_prospective_never_in_fit_or_tune_tune_agent_loop() -> None:
     benign + agent runs, add a `split: prospective` recording, and assert the chosen h and the
     replayed score list are identical with and without it.
     """
+
+
+# --- T59 round 2: replay wiring and the saved split table ---
+
+
+def test_replay_lineage_follows_root_merges(tmp_path: Path) -> None:
+    import shutil
+
+    from sentinel_edr.detectors.lineage import LineageModel, save_lineage_model
+    from sentinel_edr.pipeline import Pipeline
+    from sentinel_edr.reader import replay
+    from tests.factories import connect, dns_answer, exec_, fork
+    from tests.test_lineage import BASE_TS, SEC, _to_tracee_line
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for toml_path in (EDR_ROOT / "config").glob("*.toml"):
+        shutil.copy2(toml_path, config_dir / toml_path.name)
+    param = 'source = "test: pinned"'
+    (config_dir / "lineage.toml").write_text(
+        f"[tau]\nvalue = 3.0\n{param}\n\n[min_edges]\nvalue = 2\n{param}\n\n[weight]\nvalue = 12.0\n{param}\n",
+        encoding="utf-8",
+    )
+    fusion = (config_dir / "fusion.toml").read_text(encoding="utf-8")
+    assert '["agent_loop", "taint", "canary"]' in fusion
+    (config_dir / "fusion.toml").write_text(
+        fusion.replace('["agent_loop", "taint", "canary"]', '["agent_loop", "taint", "canary", "lineage"]'),
+        encoding="utf-8",
+    )
+    save_lineage_model(
+        LineageModel(vocab=frozenset({"shell"}), n1={}, n0={("other", "shell"): 50}, alpha=5.0),
+        config_dir / "lineage_model.json",
+    )
+
+    t = BASE_TS
+    parent, lower = (100, t), (200, t + 10 * SEC)
+    events = [
+        exec_(t=t, proc=parent, path="/usr/bin/bash", argv=["bash"]),
+        fork(t=t + 5 * SEC, parent=parent, child=lower),
+        exec_(t=t + 10 * SEC, proc=lower, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]),
+        dns_answer(t + 11 * SEC, lower, "api.anthropic.com", "1.2.3.4"),
+        connect(t=t + 12 * SEC, proc=lower, addr="1.2.3.4", port=443),
+        # the child tree makes one surprising edge before its parent enrolls ...
+        fork(t=t + 20 * SEC, parent=lower, child=(300, t + 20 * SEC)),
+        exec_(t=t + 20 * SEC + 1, proc=(300, t + 20 * SEC), path="/usr/bin/curl", argv=["curl"]),
+        # ... the parent enrolls and absorbs it (E110) ...
+        dns_answer(t + 40 * SEC, parent, "api.openai.com", "5.6.7.8"),
+        connect(t=t + 41 * SEC, proc=parent, addr="5.6.7.8", port=443),
+        # ... and the merged tree makes the second one.
+        fork(t=t + 50 * SEC, parent=parent, child=(301, t + 50 * SEC)),
+        exec_(t=t + 50 * SEC + 1, proc=(301, t + 50 * SEC), path="/usr/bin/nc", argv=["nc"]),
+    ]
+    ndjson = tmp_path / "merge.ndjson"
+    ndjson.write_text("\n".join(_to_tracee_line(ev) for ev in events) + "\n", encoding="utf-8")
+
+    live = Pipeline(agent_id="00000000-0000-4000-8000-000000000000", policy_version=lambda: 1,
+                    config_dir=config_dir, detectors=None)
+    live_counts: dict[str, int] = {}
+    replayed = list(replay(ndjson))
+    for ev in replayed:
+        for payload in live.feed(ev):
+            live_counts[payload["event_type"]] = live_counts.get(payload["event_type"], 0) + 1
+    for payload in live.tick(replayed[-1].ts_ns):
+        live_counts[payload["event_type"]] = live_counts.get(payload["event_type"], 0) + 1
+    assert live_counts.get("agent_detected") == 1  # sanity: the live wiring sees the merged lineage
+
+    meta = {"name": "merge", "class": "benign", "family": "merge-fam"}
+    result = evaluate_mod.evaluate_recording(ndjson, meta, uid_map={}, config_dir=config_dir)
+    assert result.payloads_by_type == live_counts
+
+
+def test_save_split_table_keeps_loaded_families(tmp_path: Path) -> None:
+    known = _six_benign_metas()
+    table = evaluate_mod.split_table(known)
+    table_path = tmp_path / "T.json"
+    evaluate_mod.save_split_table(table_path, table)
+
+    rec_dir = tmp_path / "rec"
+    rec_dir.mkdir()
+    present = [m for m in known if m["family"] in ("benign-fam0", "benign-fam1")]
+    new = [_scripted_meta("benign", "benign-brand-new", seed) for seed in (1, 2)]
+    for i, meta in enumerate(present + new):
+        (rec_dir / f"{i:03d}.ndjson").write_text("", encoding="utf-8")
+        (rec_dir / f"{i:03d}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    out_path = tmp_path / "OUT.json"
+    rc = evaluate_mod.main([
+        "--recordings", str(rec_dir), "--split-table", str(table_path), "--save-split-table", str(out_path),
+    ])
+    assert rc == 0
+    saved = evaluate_mod.load_split_table(out_path)
+    for key, split in table.items():  # E144 append-only: every loaded family, unchanged
+        assert saved[key] == split, key
+    assert "benign/benign-brand-new" in saved
+    assert set(saved) == set(table) | {"benign/benign-brand-new"}
