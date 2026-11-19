@@ -1000,6 +1000,7 @@ def _drain_run(
     *,
     source: Iterator[AnyEvent | None] | None = None,
     stop: Any = lambda: False,
+    thaw: Any = None,
     **settings: Any,
 ) -> int:
     def fake_sleep(dt: float) -> None:
@@ -1015,6 +1016,7 @@ def _drain_run(
         queue,
         clock=clock,
         stop=stop,
+        thaw=thaw,
     )
 
 
@@ -1082,3 +1084,34 @@ def test_stop_request_does_not_drain(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert rc == 0
     assert client.send_attempts == 1
     assert len(queue) == 1
+
+
+# ---- T75: thaw before the EOF drain (E169 (b), E106 (e)) ----------------------------------
+
+
+def test_eof_thaws_before_drain_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(start=100.0)
+    client = _BackoffClient(clock=clock, failures=None, backoff_s=1.0)
+    queue = EventQueue()
+    thaw_at: list[float] = []
+    ended_at: list[float] = []
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _one_event_source()
+        ended_at.append(clock.now)
+
+    rc = _drain_run(
+        tmp_path,
+        monkeypatch,
+        client,
+        clock,
+        queue,
+        source=source(),
+        thaw=lambda: thaw_at.append(clock.now),
+        eof_drain_s=5,
+    )
+
+    assert rc == 3
+    assert len(thaw_at) == 1
+    # Thawed when the source ended, before the drain slept on the backoff (it ends ~5 s later).
+    assert thaw_at[0] - ended_at[0] < 1.0
