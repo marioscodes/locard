@@ -584,3 +584,62 @@ def test_shared_image_services_never_pull() -> None:
     for name, service in sharers.items():
         if name not in non_never:
             assert "build" not in service, f"{name} has build and pull_policy: never"
+
+
+# ---- T76: three fictional demo AI services (E173) ----------------------------------------
+
+DEMO_MOCKS = {
+    "edr-mock-ai": "Demo LLM API",
+    "edr-mock-code": "Demo Code Assistant",
+    "edr-mock-chat": "Demo Chat Assistant",
+}
+
+
+def test_three_demo_mock_services() -> None:
+    services = _load_compose()["services"]
+    reference = services["edr-mock-ai"]
+    for name in DEMO_MOCKS:
+        assert name in services, f"missing demo mock service {name}"
+        svc = services[name]
+        assert svc.get("image") == "sentinel-edr"
+        assert svc.get("pull_policy") == "never"
+        assert _command_str(svc) == _command_str(reference)
+        assert svc.get("sysctls") == reference.get("sysctls")
+        nets = svc.get("networks")
+        assert "panopticon-net" in (nets if isinstance(nets, (list, dict)) else [])
+        for forbidden in ("privileged", "cap_add", "ports"):
+            assert forbidden not in svc, f"{name} must not set {forbidden}"
+
+
+def test_agent_sim_waits_for_all_mocks() -> None:
+    deps = _load_compose()["services"]["agent-sim"].get("depends_on")
+    names = set(deps) if isinstance(deps, (list, dict)) else set()
+    assert set(DEMO_MOCKS) <= names
+
+
+def test_agent_sim_rotates_mock_urls() -> None:
+    env = _env_dict(_load_compose()["services"]["agent-sim"])
+    urls = env.get("MOCK_AI_URLS", "").split()
+    assert {urlparse(u).hostname for u in urls} == set(DEMO_MOCKS)
+    assert len(urls) == len(DEMO_MOCKS)
+    loop = AGENT_SIM_LOOP.read_text(encoding="utf-8")
+    assert re.search(r"urls=\(\$\{MOCK_AI_URLS:-", loop), "loop.sh must build urls from MOCK_AI_URLS"
+    assert re.search(r'--base-url\s+"\$\{urls\[', loop), "loop.sh must pass a rotating --base-url"
+
+
+def test_demo_overlay_names_each_mock() -> None:
+    demo_rules = load_ai_signal_rules(
+        path=MAIN_CONFIG_DIR / "ai_signals.toml",
+        domains_path=DEMO_CONFIG_DIR / "ai_domains.toml",
+    )
+    main_rules = load_ai_signal_rules(
+        path=MAIN_CONFIG_DIR / "ai_signals.toml",
+        domains_path=MAIN_CONFIG_DIR / "ai_domains.toml",
+    )
+    vendors = {}
+    for host, vendor in DEMO_MOCKS.items():
+        assert demo_rules.ai_destination_for(host) == host
+        vendors[host] = demo_rules.vendor_for(host)
+        assert main_rules.ai_destination_for(host) is None
+    assert vendors == DEMO_MOCKS
+    assert all(v.startswith("Demo ") for v in vendors.values())
