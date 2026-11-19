@@ -14,6 +14,10 @@ COPY edr/config ./config
 # Build the demo overlay by copying base config first, then overlaying differing files (E74).
 COPY edr/config ./demo/config
 COPY edr/demo/config ./demo/config
+# E171: opt-in freeze overlay = the demo overlay plus response.toml with freeze = true.
+COPY edr/config ./demo/config-freeze
+COPY edr/demo/config ./demo/config-freeze
+COPY edr/demo/config-freeze ./demo/config-freeze
 COPY eval/edr/samples/claude-taint-sample.ndjson ./demo/replay/claude-taint-sample.ndjson
 COPY edr/tools/fakeai.py ./tools/fakeai.py
 COPY edr/tools/fakeai_responses ./tools/fakeai_responses

@@ -22,7 +22,7 @@ Run this from the repository root. The root `docker-compose.yaml` includes `edr/
 
 ### One-shot labelled replay
 
-The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor (watching `agent-sim`) registers as a seeded engineer's Linux laptop, `NET-LIN-011` (`netemployee11` in `server/seed/demo.sql`, default policy) (E170).
+The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor watches `agent-sim`, a scripted agent that gives the unprivileged demo something real to catch, so its data is demo data too: it registers as Demo Workstation on the demo laptop `demo-linux-01`, next to the agent team's `agent-headless` (E170, E171). Demo Workstation's policy is `block`, so the default demo is log-only; the freeze is opt-in (below).
 
 ### Opt-in eBPF mode (`--profile ebpf`)
 
@@ -42,22 +42,24 @@ After using the `ebpf` profile, run `docker compose --profile ebpf down -v` from
 
 ### Freeze in the ebpf stack (`EDR_PID_MODE=host`, T39c)
 
-Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, give it the host PID namespace, only when you ask:
+Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, opt into the freeze config and give it the host PID namespace, only when you ask:
 
 ```bash
-EDR_PID_MODE=host docker compose --profile ebpf up --build
+EDR_CONFIG_DIR=/app/demo/config-freeze EDR_PID_MODE=host docker compose --profile ebpf up --build
 ```
+
+`EDR_CONFIG_DIR` picks the sensor's config folder inside the image: `/app/demo/config` (default, log-only) or `/app/demo/config-freeze` (the same plus `freeze = true`, E171).
 
 `compose.yaml` reads it as `pid: "${EDR_PID_MODE:-service:agent-sim}"` (Compose variable substitution with a default). Without `--profile ebpf` there is no Tracee file, so `--source auto` sees PID 1 = `systemd` instead of `bash` and refuses `/proc` polling (existing guard in `sources.pick_source`, per the T39c card), so nothing polls the whole host.
 
-**Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With the demo's `freeze = true` and the server policy `block`, a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
+**Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With `EDR_CONFIG_DIR=/app/demo/config-freeze` (`freeze = true`) and the server policy `block` (Demo Workstation's policy), a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
 
 **Recovery** (any one of these):
 1. Set the policy to `monitor` on the dashboard: the sensor resumes (`SIGCONT`) everything it froze.
 2. `docker compose exec edr python -m sentinel_edr thaw` (from the repo root) (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
 3. `kill -CONT <pid>` from your own shell.
 
-The default stack (no `EDR_PID_MODE`) is not affected.
+The default stack (no `EDR_CONFIG_DIR`, no `EDR_PID_MODE`) never freezes.
 
 ## Results (held-out, scored once; see the E159 exposure note below)
 
@@ -186,7 +188,7 @@ In degraded mode (`--source proc`, or `--source auto` without eBPF):
 
 ## Freeze response (E106)
 
-The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the demo overlay, `demo/config/response.toml`) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
+The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the opt-in overlay `demo/config-freeze/response.toml`, selected with `EDR_CONFIG_DIR`; E171) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
 
 ## Workspace enrollment and loop context
 

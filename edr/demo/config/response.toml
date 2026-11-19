@@ -7,8 +7,8 @@
 # Every setting uses one [<param>] table with `value` and `source` (E91, E113).
 
 [freeze]
-value = true
-source = "E106: demo only; the freeze still needs policy mode block from the dashboard"
+value = false
+source = "E171: the default demo is log-only (agent-sim registers as Demo Workstation, whose policy is block); the freeze demo uses demo/config-freeze (EDR_CONFIG_DIR)"
 
 [protect]
 value = [
