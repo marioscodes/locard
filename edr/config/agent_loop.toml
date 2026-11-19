@@ -30,4 +30,4 @@ source = "judgement: detect a shift of 2 processes per 5 s window (k = delta / 2
 
 [h]
 value = 4.0
-source = "judgement: initial CUSUM alarm threshold (~11.5 bits minimum) until T26 tunes it on hard negatives"
+source = "judgement, kept as the E153 fallback (h = 4, lineage off): smallest alarm S=5 = 14.4 bits alone"

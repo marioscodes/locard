@@ -81,7 +81,7 @@ Measured in S1 (`docs/S1-FINDINGS.md`, Experiment B): without `SYS_ADMIN`, Trace
 ## Event Sources (`--source`)
 
 - `tracee` — live Tracee eBPF NDJSON stream (`--input-path`).
-- `proc` — degraded mode: unprivileged `/proc` polling in `agent-sim`'s shared PID namespace plus `inotify` (`IN_OPEN`) on planted canary files (no eBPF, no extra capabilities).
+- `proc` — degraded mode: unprivileged `/proc` polling in `agent-sim`'s shared PID namespace plus `inotify` (`IN_OPEN` on planted canary files, `IN_ACCESS` reads on `sensitive.toml` files) (no eBPF, no extra capabilities).
 - `replay` — rebased live replay of recorded NDJSON files (`--replay PATH...`).
 - `auto` — chooses `tracee` if `--input-path` exists and passes any configured `--tracee-max-age-s` check. Set `--tracee-wait-s` to wait for eligible output at startup. Falls back to `proc` if `/proc/1/comm` matches `--proc-pid1-comm` (never polls a whole host `/proc`), then to `replay` if `--replay` files exist.
 
@@ -90,7 +90,7 @@ Measured in S1 (`docs/S1-FINDINGS.md`, Experiment B): without `SYS_ADMIN`, Trace
 In degraded mode (`--source proc`, or `--source auto` without eBPF):
 
 - **Demo container scope:** `/proc` polling runs only inside `agent-sim`'s shared PID namespace (`pid: "service:agent-sim"`, matching UID for `fd/`, `exe`, and `environ`).
-- **Container-level canary attribution:** in degraded mode, canary attribution is by container (`inotify` `IN_OPEN` events do not identify the opening PID, so canary opens are attributed to `agent-sim`'s root process).
+- **Container-level attribution (canaries and sensitive reads):** in `/proc` mode, `inotify` attribution is container-level: `inotify` events (`IN_OPEN` on canaries, `IN_ACCESS` on sensitive files) do not identify the opening or reading PID, so the hit goes to the single live enrolled agent tree if there is exactly one, else to `agent-sim`'s root process (E101, E137, E168). We know the tree, never the reader. Reads through `mmap` raise no `IN_ACCESS` (inotify(7)).
 - **Short-lived processes, opens, and connects:** processes, file opens, and TCP connects shorter than the polling gap (50 ms to 1 s exponential backoff) are missed; the parent of a process whose parent never appeared in `/proc` is unknown.
 - **Memory-mapped model weights:** model weights that are `mmap`ped and then closed are missed (only open file descriptors in `/proc/<pid>/fd` are visible).
 - **UDP and QUIC traffic:** only TCP sockets in `SYN_SENT` or `ESTABLISHED` in `/proc/<pid>/net/tcp{,6}` are observed; UDP/QUIC and DNS packets are not visible.
