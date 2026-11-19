@@ -1,7 +1,8 @@
 # Sentinel EDR Docker Compose services (T25, E88, E97, E123, E124).
 #
 # Default stack (`docker compose up --build`) runs unprivileged with zero extra capabilities:
-# - `edr-mock-ai`: plain HTTP on port 443 (E99, E123) as non-root uid 1000, reusing tools.fakeai.make_server.
+# - `edr-mock-ai`, `edr-mock-code`, `edr-mock-chat`: three identical fictional AI services (E173), plain HTTP
+#   on port 443 (E99, E123) as non-root uid 1000, reusing tools.fakeai.make_server.
 # - `agent-sim`: plants canaries at start into shared volumes (E124) and loops scripted scenarios as uid 1000.
 # - `edr`: shares agent-sim's PID namespace and uid 1000 (S1-FINDINGS experiment A), waits for
 #   agent-sim's healthcheck (E124), and runs `--source auto` (E88: /proc polling with PID 1 comm
@@ -14,7 +15,7 @@
 services:
   # T71: Parallel builds of sentinel-edr raced in containerd's unpack.
   # Compose builds all images before creating containers, so only edr builds this tag.
-  edr-mock-ai:  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
+  edr-mock-ai: &edr-mock  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
     image: sentinel-edr
     pull_policy: never
     # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
@@ -31,6 +32,11 @@ services:
         logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
         make_server("0.0.0.0", 443, "/app/tools/fakeai_responses", random.Random(), time.sleep).serve_forever()
 
+  # E173: two more fictional AI services, identical to edr-mock-ai (same anchor), so the demo shows
+  # more than one vendor. Their names map to vendors in demo/config/ai_domains.toml.
+  edr-mock-code: *edr-mock
+  edr-mock-chat: *edr-mock
+
   agent-sim:
     build:
       context: ..
@@ -38,6 +44,7 @@ services:
     user: "1000:1000"  # must match edr user for unprivileged /proc polling (S1-FINDINGS experiment A)
     environment:
       MOCK_AI_URL: http://edr-mock-ai:443       # E123: renamed mock service
+      MOCK_AI_URLS: "http://edr-mock-ai:443 http://edr-mock-code:443 http://edr-mock-chat:443"  # E173: loop.sh rotates by seed
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: planter writes canaries.json here (canary-state volume)
     volumes:
       - agent-home:/home/agent                  # E124: shared decoy home
@@ -50,6 +57,8 @@ services:
       start_period: 1s
     depends_on:
       - edr-mock-ai
+      - edr-mock-code
+      - edr-mock-chat
     networks: [panopticon-net]  # E123: resolve edr-mock-ai on shared network
 
   edr:

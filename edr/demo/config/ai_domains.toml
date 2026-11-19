@@ -78,3 +78,12 @@ source = "GitHub Copilot CLI 1.0.112 model API: seen in recordings copilot-*-s31
 [domains."api.githubcopilot.com"]
 vendor = "GitHub"
 source = "CNAME target of api.individual.githubcopilot.com in the same recordings (Tue 17); listed so a resolver that reports the CNAME name still matches"
+
+# E173: two more fictional AI services so the demo shows several vendors. Same Compose mock as edr-mock-ai.
+[domains."edr-mock-code"]
+vendor = "Demo Code Assistant"
+source = "E173: Docker Compose mock AI service (copy of edr-mock-ai) playing a fictional coding assistant, demo stack only"
+
+[domains."edr-mock-chat"]
+vendor = "Demo Chat Assistant"
+source = "E173: Docker Compose mock AI service (copy of edr-mock-ai) playing a fictional chat assistant, demo stack only"
