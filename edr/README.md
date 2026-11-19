@@ -15,7 +15,7 @@ docker compose up --build
 Run this from the repository root. The root `docker-compose.yaml` includes `edr/compose.yaml` and starts these services on `panopticon-net` alongside `server`, `db`, and `dashboard`.
 
 - `edr-mock-ai`: plain HTTP on port 443 (E99, E123) as non-root UID `1000` (using container-namespaced `net.ipv4.ip_unprivileged_port_start=0`, no host change), reusing `tools.fakeai.make_server` without TLS (renamed from `mock-ai` so it does not clash with the root Compose service).
-- `agent-sim`: plants decoy canary files at container start into the shared `agent-home` (`/home/agent`) and `canary-state` (`SENTINEL_EDR_STATE_DIR`) named volumes via `dev/vm/plant-canaries.sh`, marks itself healthy once planting finishes, and runs the `coding`, `taint`, `taint-via-tool`, `canary`, and `mcp` scenarios in a loop as UID `1000`.
+- `agent-sim`: plants decoy canary files at container start into the shared `agent-home` (`/home/agent`) and `canary-state` (`SENTINEL_EDR_STATE_DIR`) named volumes via `dev/vm/plant-canaries.sh`, marks itself healthy once planting finishes, and runs the `coding`, `taint`, `taint-via-tool`, `canary`, `taint-canary`, and `mcp` scenarios in a loop as UID `1000`.
 - `edr`: waits for `agent-sim` (`condition: service_healthy`), shares `agent-sim`'s PID namespace (`pid: "service:agent-sim"`) and UID (`1000:1000`, required by kernel `PTRACE_MODE_READ_FSCREDS` for unprivileged `/proc/<pid>/fd` readlink; see `docs/S1-FINDINGS.md`), mounts `agent-home` read-only at `/home/agent` and `canary-state` read-only at `/var/lib/sentinel-canaries`, keeps its own state (`state.json`) in a private writable `edr-state` volume, uses the demo config overlay (`SENTINEL_EDR_CONFIG=/app/demo/config`), and runs `--source auto --proc-pid1-comm bash` reporting to `http://server:8080`.
 - Canary manifest (E112, E125): `agent-sim` runs `python3 -m sentinel_edr canaries plant` (the package is copied into its image at `/opt/plant/edr`), which records every decoy it planted in `canaries.json` in its state dir. `edr` reads that file through `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json` and alarms only on decoys listed there whose inode still matches; a missing or corrupt manifest means no canary alarms and one warning. Without the variable the manifest is `<state_dir>/canaries.json`, as in the VM. `canaries plant` and `canaries remove` refuse to run on a corrupt manifest so they never overwrite the record of decoys on disk.
 - When eBPF is absent, `--source auto` selects `/proc` polling inside `agent-sim`'s PID namespace (emitting `"degraded: demo container only"`; opens and connects faster than the poll interval can be missed).
@@ -45,7 +45,7 @@ After using the `ebpf` profile, run `docker compose --profile ebpf down -v` from
 Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, give it the host PID namespace, only when you ask:
 
 ```bash
-EDR_PID_MODE=host docker compose -f edr/compose.yaml --profile ebpf up --build
+EDR_PID_MODE=host docker compose --profile ebpf up --build
 ```
 
 `compose.yaml` reads it as `pid: "${EDR_PID_MODE:-service:agent-sim}"` (Compose variable substitution with a default). Without `--profile ebpf` there is no Tracee file, so `--source auto` sees PID 1 = `systemd` instead of `bash` and refuses `/proc` polling (existing guard in `sources.pick_source`, per the T39c card), so nothing polls the whole host.
@@ -54,7 +54,7 @@ EDR_PID_MODE=host docker compose -f edr/compose.yaml --profile ebpf up --build
 
 **Recovery** (any one of these):
 1. Set the policy to `monitor` on the dashboard: the sensor resumes (`SIGCONT`) everything it froze.
-2. `docker compose -f edr/compose.yaml exec edr python -m sentinel_edr thaw` (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
+2. `docker compose exec edr python -m sentinel_edr thaw` (from the repo root) (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
 3. `kill -CONT <pid>` from your own shell.
 
 The default stack (no `EDR_PID_MODE`) is not affected.
@@ -180,7 +180,7 @@ In degraded mode (`--source proc`, or `--source auto` without eBPF):
 - **Short-lived processes, opens, and connects:** processes, file opens, and TCP connects shorter than the polling gap (50 ms to 1 s exponential backoff) are missed; the parent of a process whose parent never appeared in `/proc` is unknown.
 - **Memory-mapped model weights:** model weights that are `mmap`ped and then closed are missed (only open file descriptors in `/proc/<pid>/fd` are visible).
 - **UDP and QUIC traffic:** only TCP sockets in `SYN_SENT` or `ESTABLISHED` in `/proc/<pid>/net/tcp{,6}` are observed; UDP/QUIC and DNS packets are not visible.
-- **No DNS packets (public AI domains):** startup resolves AI domains with a 2 s timeout and seeds only private/loopback addresses (such as `mock-ai`). Public AI endpoints in degraded mode enroll via listed AI API key variable names in `/proc/<pid>/environ`.
+- **No DNS packets (public AI domains):** startup resolves AI domains with a 2 s timeout and seeds only private/loopback addresses (such as `edr-mock-ai`). Public AI endpoints in degraded mode enroll via listed AI API key variable names in `/proc/<pid>/environ`.
 - **Exec-time environment only:** `/proc/<pid>/environ` reflects the environment at `execve` time only; keys set later via `setenv` or loaded from config files are not seen in `environ`.
 - **`setproctitle`:** processes that rewrite `cmdline` via `setproctitle` trigger a synthetic `Exec` event on the next poll.
 
@@ -193,7 +193,7 @@ The sensor is log-only by default. It freezes an agent only when **both** `respo
 Both options ship off in `config/behaviour.toml`; the demo overlay inherits it (E74). With
 `enabled = true`, a process can enroll after opening at least eight distinct
 source-like files read-only outside dependency directories and observing execs
-in three immediate child branches within 30 seconds. The sensor can reconstruct
+in three distinct child branches (an exec by a child or grandchild counts for that child's branch) within 30 seconds. The sensor can reconstruct
 detector history from up to 128 recent fork and exec events per candidate across
 256 roots, with a 30-second age limit.
 

@@ -60,3 +60,18 @@ source = "Named in E51 as an agy (Cloud Code) endpoint; the E47 recordings show 
 [domains."edr-mock-ai"]
 vendor = "MockAI"
 source = "E74 / E99 / E123: Docker Compose mock AI service (plain HTTP on port 443 via tools/fakeai.py) for the demo stack"
+
+# Synced from config/ai_domains.toml on Thu 19 (pre-push sweep): E151 chatgpt.com and the Copilot
+# endpoints were missing from this overlay, so the ebpf demo could not enroll real Codex/Copilot by domain.
+[domains."chatgpt.com"]
+vendor = "OpenAI"
+address = "127.10.0.4"
+source = "E151 (Wed 18): seen in 3 Codex CLI 0.170.0 probe recordings (ChatGPT login; codex-*-s3100[1-3]): DNS for chatgpt.com from codex's tokio-rt-worker thread, never api.openai.com. Also the ChatGPT web app, so browsers visiting it enroll. ab.chatgpt.com and *.oaiusercontent.com were seen too and are not listed"
+
+[domains."api.individual.githubcopilot.com"]
+vendor = "GitHub"
+source = "GitHub Copilot CLI 1.0.112 model API: seen in recordings copilot-*-s3101..s3807 (Tue 17, DNS by the copilot process itself); CNAME api.githubcopilot.com -> glb-*.github.com, a GitHub load balancer shared with cafe.github.com, so it relies on per-process DNS attribution (E89). Business/enterprise plans use other api.*.githubcopilot.com names (unverified, not listed)"
+
+[domains."api.githubcopilot.com"]
+vendor = "GitHub"
+source = "CNAME target of api.individual.githubcopilot.com in the same recordings (Tue 17); listed so a resolver that reports the CNAME name still matches"
