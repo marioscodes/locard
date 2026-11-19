@@ -58,7 +58,10 @@ source = "Named in E51 as an agy (Cloud Code) endpoint; the E47 recordings show 
 # Demo Compose overlay (E74, E99, E123): edr-mock-ai service on the Compose network (plain HTTP on port 443).
 # Kept out of config/ai_domains.toml so real deployments never treat "edr-mock-ai" as an AI endpoint.
 [domains."edr-mock-ai"]
-vendor = "MockAI"
+# E172: a distinct, self-explanatory demo name (was "MockAI", which looked like a duplicate of the
+# agent team's catalogued "Mock AI"). Deliberately not in the server catalog: it plays the unlisted AI
+# service a terminal agent talks to, so the dashboard shows it as shadow AI.
+vendor = "Demo LLM API"
 source = "E74 / E99 / E123: Docker Compose mock AI service (plain HTTP on port 443 via tools/fakeai.py) for the demo stack"
 
 # Synced from config/ai_domains.toml on Thu 19 (pre-push sweep): E151 chatgpt.com and the Copilot
