@@ -136,6 +136,18 @@ Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export
 
 After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a killed sensor never leaves an agent stopped.
 
+## Research (not shipped): vendor-blind detection (B31)
+
+Everything above detects agents partly through known AI domains and key names. B31 asked whether an agent can be found **without knowing the vendor**, from behaviour alone: a process that reads several source files, starts short child branches and opens its own connection, followed by the shipped agent-loop CUSUM. It is **off by default and not part of the shipped config**. Rules were locked before the data they were tested on existed (E167), and each was scored once on a fresh held-out round of 76 runs (seeds 40001-49999; s40601 excluded as an incomplete recording, E169). Counts are runs, with Wilson 95% intervals.
+
+| Rule (locked) | Codex, complete runs | aider, local model | Fixed AI scripts (T58), false alarms | Benign incl. real VS Code (2.96 h) |
+|---|---|---|---|---|
+| Shipped config (vendor-aware, for comparison) | 23/23 | 0/10 | 8/12 | 0/30 |
+| B31 vendor-blind (Codex study, locked 18 Nov 22:26 UTC) | 23/23 (85.7%-100%) | 1/10 | 0/12 with its veto | 0/30 |
+| Revised candidate (Gemini study, locked 19 Nov 10:04 UTC) | 23/23 (85.7%-100%) | 9/10 (59.6%-98.2%), median 5.6 s | 0/12 with its veto | 0/30 |
+
+What this suggests: behaviour alone matched the vendor-aware config on Codex, and the veto removed every false alarm on AI-assisted fixed scripts in two independent rounds (round 1: 17 -> 0 of 24). Limits: one VM population and small groups; the runs are not independent (shared task families), so the intervals are optimistic; no Haiku or Copilot in round 2. **Disclosure:** the prompt for the revised candidate mentioned that aider "rarely reaches agent_detected", which the advisor partly knew from B31's round-2 score, so its aider rule was not designed fully blind.
+
 ## Honesty notes
 
 - **Held-out exposure (E159).** The advisor put 64 held-out T58, T60, and T61 recordings in the directory used by the test suite. Before formal scoring, tests replayed them with the repo config and printed T58 findings. This exposed some detector behaviour early. The threshold choices and ship rule were pre-registered, and the lineage fitting rule and inputs were fixed before fitting. E159 records that no pending choice depended on this exposure. The recordings were moved out of the test directory, and since T67 (`58c5ad7`) the tests skip held-out runs.
