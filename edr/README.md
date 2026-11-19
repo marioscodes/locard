@@ -48,14 +48,14 @@ Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `a
 EDR_CONFIG_DIR=/app/demo/config-freeze EDR_PID_MODE=host docker compose --profile ebpf up --build
 ```
 
-`EDR_CONFIG_DIR` picks the sensor's config folder inside the image: `/app/demo/config` (default, log-only) or `/app/demo/config-freeze` (the same plus `freeze = true`, E171).
+`EDR_CONFIG_DIR` picks the sensor's config folder inside the image: `/app/demo/config` (default, log-only) or `/app/demo/config-freeze` (the same plus `freeze = true`, E171). Demo Workstation's seeded policy is already `block`, so with the freeze config the first canary or taint hit freezes at once.
 
 `compose.yaml` reads it as `pid: "${EDR_PID_MODE:-service:agent-sim}"` (Compose variable substitution with a default). Without `--profile ebpf` there is no Tracee file, so `--source auto` sees PID 1 = `systemd` instead of `bash` and refuses `/proc` polling (existing guard in `sources.pick_source`, per the T39c card), so nothing polls the whole host.
 
 **Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With `EDR_CONFIG_DIR=/app/demo/config-freeze` (`freeze = true`) and the server policy `block` (Demo Workstation's policy), a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
 
 **Recovery** (any one of these):
-1. Set the policy to `monitor` on the dashboard: the sensor resumes (`SIGCONT`) everything it froze.
+1. Set Demo Workstation's policy (its employee override on the Policies page) to `monitor`: the sensor resumes (`SIGCONT`) everything it froze. Changing the default policy is not enough, because the employee override wins (D6).
 2. `docker compose exec edr python -m sentinel_edr thaw` (from the repo root) (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
 3. `kill -CONT <pid>` from your own shell.
 
