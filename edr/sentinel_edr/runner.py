@@ -323,6 +323,11 @@ def run(
             last_health = now
             last_health_events = pipeline.stats.events
 
+    if thaw is not None:
+        # T75 / E169 (b) / E106 (e): thaw BEFORE the drain wait, so a SIGKILL during the
+        # drain never leaves an agent stopped.
+        _thaw_quietly(thaw, "clean shutdown")
+
     exit_code = 0
     if not settings.dry_run:
         if source_ended:
@@ -332,10 +337,6 @@ def run(
                 exit_code = 3
         else:
             total_sent += _flush_quietly(queue, client)
-
-    if thaw is not None:
-        # E106 (e): a clean shutdown never leaves an agent stopped (whatever the mode).
-        _thaw_quietly(thaw, "clean shutdown")
 
     log.info(
         "totals: events=%d payloads=%d sent=%d dropped=%d "
