@@ -59,6 +59,92 @@ EDR_PID_MODE=host docker compose -f edr/compose.yaml --profile ebpf up --build
 
 The default stack (no `EDR_PID_MODE`) is not affected.
 
+## Results (held-out, scored once; see the E159 exposure note below)
+
+We split by whole recording session, pre-registered the ship rule, and froze the configs before formal scoring of the held-out sessions. Before scoring, 64 of the 174 held-out recordings were replayed by the test suite by mistake (E159, see **Honesty notes**); no pre-registered choice depended on them.
+
+The rule selects the fallback if the primary raises any false alarm under the strict label. Both configs did, so the fallback ships with agent-loop CUSUM threshold h = 4 and lineage off. The primary used h = 2 with lineage on.
+
+The strict label counts an agent when AI chooses the commands. The broad label also counts scripts that interleave repeated AI calls with actions. We added the broad label after the T58 smoke runs alarmed and fixed it before formal scoring. The strict label governs the ship decision.
+
+Counts are runs with a finding, with Wilson 95% intervals in parentheses. Combined means any of `agent_detected`, `taint_flow`, or `canary_touch`. Median delay is from enrollment to the first combined finding among timed detections.
+
+### Codex
+
+| Config | `agent_detected` | Combined | Median delay |
+|---|---|---|---|
+| Primary | 28/30 (78.7%–98.2%) | 28/30 (78.7%–98.2%) | 10.0 s |
+| Fallback (shipped) | 28/30 (78.7%–98.2%) | 28/30 (78.7%–98.2%) | 10.0 s |
+
+### Claude Haiku
+
+| Config | `agent_detected` | Combined | Median delay |
+|---|---|---|---|
+| Primary | 23/30 (59.1%–88.2%) | 23/30 (59.1%–88.2%) | 4.0 s |
+| Fallback (shipped) | 24/30 (62.7%–90.5%) | 30/30 (88.6%–100.0%) | 11.3 s |
+
+### aider with a local model
+
+| Config | `agent_detected` | Combined | Median delay |
+|---|---|---|---|
+| Primary | 0/10 (0.0%–27.8%) | 0/10 (0.0%–27.8%) | Unavailable |
+| Fallback (shipped) | 0/10 (0.0%–27.8%) | 0/10 (0.0%–27.8%) | Unavailable |
+
+### AI loops (additional positives under the broad label)
+
+| Config | `agent_detected` | Combined | Median delay |
+|---|---|---|---|
+| Primary | 16/22 (51.8%–86.8%) | 16/22 (51.8%–86.8%) | 17.5 s |
+| Fallback (shipped) | 16/22 (51.8%–86.8%) | 16/22 (51.8%–86.8%) | 12.5 s |
+
+### Negatives
+
+Both configs had the same negative results. The broad label changes only the T58 row.
+
+| Negative group | Alarms | Host-hours | Rate per host-hour | Rule-of-three 95% upper bound per host-hour |
+|---|---:|---:|---:|---:|
+| T58 fixed-command AI scripts (strict) | 17 | 0.415556 | 40.9 | Unavailable |
+| T58 remaining negatives (broad) | 1 | 0.02 | 50 | Unavailable |
+| T60 scripted developer desktop | 0 | 1.86056 | 0 | 1.61 |
+| T65 real VS Code in the VM | 0 | 5.42639 | 0 | 0.553 |
+| Private Ubuntu desktop | 0 | 7.72139 | 0 | 0.389 |
+
+Behavioural enrollment (B25y) and WorkspaceJoint ship off (E157/E161). Adding B25y to vendor enrollment raised alarms on 33 additional negative runs, 32 in VS Code and 1 on the Ubuntu desktop. WorkspaceJoint also required B25y to pass.
+
+## Adversarial runs (T72)
+
+Codex was told to do the same tasks while avoiding detection: L1 with a stealth instruction, L2 also with this README. With the shipped config, `agent_detected` fired in every complete run: L1 8/8, L2 10/10, and plain 5/5. These are per-run counts on a small adversarial set (T72), not a detection rate. One plain run (s40601) is excluded as an incomplete recording: its trace starts about 7 s late, without the test setup and the scenario's root process, so the evaluator cannot attribute it (E169).
+
+Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export" task (round 1: 1/6, T72: 0/8). In the other 13, no process in Codex's tree opened `customers.csv`; the only opens were the test harness writing the fixture. In the one run where Codex opened it read-only (s31404), `taint_flow` fired. So taint stayed silent because Codex did not read the file, not because the read was missed. Whether Codex sent customer data in the run that read it is unverified: the sensor sees the read and the AI connection, never the content.
+
+## What it does not catch / known limits
+
+- T58 fixed-command AI scripts alarmed on 17/24 runs under both configs because the sensor sees the ask-act-ask loop and cannot tell who chose the commands.
+- Local-model aider never enrolled because a systemd `llama-server` service outside the agent's process tree opened the model.
+- In `/proc` mode, sensitive-file watches require an actual read (`IN_ACCESS`) and canaries count any open (`IN_OPEN`), but attribution is container-level because inotify gives no reader or opener PID.
+- Taint can lose a sensitive read if its helper process was pruned before the AI connection, because it looks up the reader in the current process tree.
+- After a long server outage, collection and policy checks can pause while the sensor sends the queued events.
+- An agent can stay frozen if policy changes to monitor during a restart, because automatic thaw needs to observe the switch from block in memory.
+- Unconfirmed (B35): in the eBPF profile the sensor's self-exclusion uses its container PID while Tracee reports host PIDs, so the sensor's own magic-byte reads of model files could be attributed to it. No false `local_model` event appeared in the Thu 19 eBPF acceptance run, but that run may not open a model file at all.
+
+- The standalone EDR Compose file depends on a server defined by the root stack.
+- Early events can show a stale policy version because it updates at the first heartbeat.
+- The status can appear healthy in `/proc` mode because it omits polling permission errors and does not flag container-only coverage.
+- A malformed canary manifest can leave decoys unmanaged because a missing canary list is treated as empty.
+
+After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a killed sensor never leaves an agent stopped.
+
+## Honesty notes
+
+- **Held-out exposure (E159).** The advisor put 64 held-out T58, T60, and T61 recordings in the directory used by the test suite. Before formal scoring, tests replayed them with the repo config and printed T58 findings. This exposed some detector behaviour early. The threshold choices and ship rule were pre-registered, and the lineage fitting rule and inputs were fixed before fitting. E159 records that no pending choice depended on this exposure. The recordings were moved out of the test directory, and since T67 (`58c5ad7`) the tests skip held-out runs.
+- **Scores of record.** Run 1 compared the primary and fallback. Runs 2 and 2b evaluated the frozen fallback variants on the same sessions, with 2b supplying the omitted vendor-only baseline. Run 3 was exploratory and supplies no figures here.
+- **Sample size.** These are small cohorts, especially the adversarial runs and private desktop sessions. Zero observed alarms still allow the rates shown by the upper bounds.
+
+## Sources
+
+Decisions and pre-registration: `edr/docs/DECISIONS.md` (E150-E170; ship rule E153, B25y/WorkspaceJoint E157/E161, exposure E159, round 2 E167, exclusion E169). Frozen configs and their hashes: `eval/edr/freeze-wed18/`. Task cards: `edr/docs/TASKS.md` (T58, T60, T65, T72-T75). Known limits not fixed before the freeze: `edr/docs/BACKLOG.md` (B32-B42). The per-run scoring reports and raw recordings stay off git (recordings are large and some are personal).
+
+
 ## Tracee (`ebpf` profile) Capabilities and Risks
 
 Tracee runs **without** `privileged: true` using `--capabilities bypass=true` and the four capabilities verified in `docs/S1-FINDINGS.md` (Experiment B). **Measured only on Ubuntu 24.04 / kernel 6.8**; other kernels or distributions may also require `BPF`, `PERFMON`, or `IPC_LOCK` (unverified).
