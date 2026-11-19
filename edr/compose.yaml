@@ -63,9 +63,13 @@ services:
     # reports (the freeze, E106). Only on request; see README "Freeze in the ebpf stack".
     pid: "${EDR_PID_MODE:-service:agent-sim}"
     user: "1000:1000"         # must match agent-sim user (S1-FINDINGS experiment A)
+    # E170: show up on the dashboard as a seeded engineer's Linux laptop (server/seed/demo.sql:
+    # netemployee11 = Engineering, linux, hostname NET-LIN-011, default policy "warn", so the demo
+    # config never sees "block" and agent-sim is never frozen in the default stack).
+    hostname: NET-LIN-011
     environment:
       SENTINEL_EDR_CONFIG: /app/demo/config
-      SENTINEL_OS_USER: sentinel
+      SENTINEL_OS_USER: netemployee11
       SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
       SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
@@ -104,7 +108,9 @@ services:
     user: "1000:1000"
     environment:
       SENTINEL_EDR_CONFIG: /app/config  # E88: the base response config keeps replay log-only
-      SENTINEL_OS_USER: sentinel
+      # E170: recorded data, so it registers as the seeded "Demo Workstation" (department Demo),
+      # like agent-headless (docker-compose.yaml A105); its block policy is harmless: base config never freezes.
+      SENTINEL_OS_USER: demo
       SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
     volumes:

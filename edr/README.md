@@ -22,7 +22,7 @@ Run this from the repository root. The root `docker-compose.yaml` includes `edr/
 
 ### One-shot labelled replay
 
-The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor. The replay logs detections, runs through the recording once, and exits.
+The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor (watching `agent-sim`) registers as a seeded engineer's Linux laptop, `NET-LIN-011` (`netemployee11` in `server/seed/demo.sql`, default policy) (E170).
 
 ### Opt-in eBPF mode (`--profile ebpf`)
 
