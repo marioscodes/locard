@@ -169,16 +169,17 @@ class SentinelApp(App[None]):
                 elapsed = (ts_ns - self._first_ns) / NS_PER_S
                 for payload in payloads:
                     log.write(sent_text(log, elapsed, payload), animate=False)
-            if self._speed is None and (event is None or payloads):
-                # Keep the rise and alarm visible even when replay takes less than a frame.
-                self._take_snapshot()
+            if event is None or payloads:
+                # Sample the trace on recording ticks, even when S stays flat or replay
+                # takes less than a frame. Payloads can mark a between-tick alarm.
+                self._take_snapshot(trace_tick=event is None)
 
         if self.finished or now >= self._next_frame:
             self._take_snapshot()
             self._render_views()
             self._next_frame = now + FRAME_S
 
-    def _take_snapshot(self) -> None:
+    def _take_snapshot(self, trace_tick: bool = False) -> None:
         if self.replay_clock_ns is None or not self._snapshot_dirty:
             return
         self._snapshot_dirty = False
@@ -207,7 +208,7 @@ class SentinelApp(App[None]):
             ):
                 self._alarms[root.key] = loop.last_alarm_ns
                 trace.append((loop.last_alarm_s, True))
-            if not trace or trace[-1] != (loop.s, False):
+            if trace_tick or not trace or trace[-1] != (loop.s, False):
                 trace.append((loop.s, False))
 
     def on_resize(self) -> None:
@@ -221,7 +222,7 @@ class SentinelApp(App[None]):
         evidence = self.query_one("#evidence", Palette)
         agents.update(agents_text(agents, roots, self._selected_key))
         history = self._traces.get(selected.key, ()) if selected is not None else ()
-        evidence.update(evidence_text(evidence, selected, history))
+        evidence.update(evidence_text(evidence, selected, history, self._first_ns))
 
         status = self.query_one("#status", Palette)
         elapsed = 0.0

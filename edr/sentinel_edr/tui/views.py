@@ -12,12 +12,13 @@ from textual.widgets import Static
 
 from sentinel_edr.events import ProcKey
 from sentinel_edr.snapshot import RootSnapshot
+from sentinel_edr.sources import NS_PER_S
 
 # T1c design caps the selected tree preview and the horizontal meter.
 CHILD_LIMIT = 6
 METER_WIDTH = 44
+METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
-HOLLOW = "░▒▱▯┆┊"
 SPARK = "▁▂▃▄▅▆▇█"
 EVENT_MARKS = {"taint_flow": "→", "agent_detected": "◆", "canary_touch": "◇", "local_model": "▪"}
 
@@ -54,7 +55,7 @@ def agents_text(
             key, indent = todo.pop()
             node = by_key[key]
             last = key == children_by_parent[node.parent][-1]
-            text.append("  " + indent + ("└ " if last else "├ "), quiet)
+            text.append(indent + ("└ " if last else "├ "), quiet)
             text.append(f"{node.identity}\n", style)
             prefix = indent + ("  " if last else "│ ")
             todo.extend((k, prefix) for k in reversed(children_by_parent.get(key, [])))
@@ -68,7 +69,7 @@ def agents_text(
 
 
 def evidence_text(
-    widget: Palette, root: RootSnapshot | None, history: Iterable[tuple[float, bool]]
+    widget: Palette, root: RootSnapshot | None, history: Iterable[tuple[float, bool]], first_ns: int
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
@@ -77,15 +78,18 @@ def evidence_text(
     text = Text("Evidence")
     text.stylize(quiet)
     if root is None:
+        text.append("\n\nAgent loop  no turns yet", quiet)
         return text
 
     total, threshold = root.total_bits, root.threshold_bits
     ratio = total / threshold
     crossed = ratio >= 1
     label = signal + Style(bold=True) if crossed else signal
-    text.append(f"   {total:.1f} of {threshold:.1f} bits", label)
-    if ratio > 1:
-        text.append(f"   ▸ {ratio:.1f}x", signal)
+    text.append("   ")
+    text.append(f"{total:.1f} of {threshold:.1f} bits", label)
+    if ratio > METER_CAP:
+        text.append("   ")
+        text.append(f"▸ {ratio:.1f}x", signal)
     text.append("\n")
 
     bits: dict[str, float] = {}
@@ -95,47 +99,59 @@ def evidence_text(
     remainder = total - fsum(bits.values())
     if remainder >= 0.05:
         bits["other"] = remainder
-    glyphs = dict(zip(bits, SOLID if crossed else HOLLOW))
+    glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
     width = max(1, min(METER_WIDTH, widget.size.width - 1))
-    filled = min(width, max(len(bits), round(ratio * width))) if total > 0 else 0
+    marker = round(width / METER_CAP)
+    filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
+    bar = Text()
     edge = 0
     cumulative = 0.0
-    for i, (detector, bit_count) in enumerate(bits.items()):
+    for detector, bit_count in bits.items():
         cumulative += bit_count
-        proportional = round(cumulative / total * filled) if total > 0 else 0
-        remaining = max(0, filled - (len(bits) - i - 1))
-        end = min(max(edge + 1, proportional), remaining)
-        text.append(glyphs[detector] * (end - edge), signal)
+        end = min(filled, round(cumulative / total * filled)) if total > 0 else 0
+        bar.append(glyphs[detector] * (end - edge), signal)
         edge = end
-    text.append("─" * (width - edge), rule)
-    text.append("│\n", signal)
-    for item in root.evidence:
-        text.append(f"{glyphs[item.detector]} {item.detector} ", quiet)
-        text.append(f"{item.bits:.1f} bits", signal)
-        text.append(f"  {item.detail}\n")
+    bar.append("─" * (width - edge), rule)
+    # Insert the threshold in its own cell so it never hides a filled cell.
+    text.append(bar[:marker])
+    text.append("│", signal)
+    text.append(bar[marker:])
+    text.append("\n")
+
+    rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
     if "other" in bits:
-        text.append(f"{glyphs['other']} other ", quiet)
-        text.append(f"{remainder:.1f} bits\n", signal)
+        rows.append(("other", f"{remainder:.1f} bits", ""))
+    names = {detector: detector.replace("_", " ") for detector in bits}
+    # Keep the detail column still as the usual detector labels and scores come and go.
+    name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
+    bits_width = max(len("00.0 bits"), max((len(score) for _, score, _ in rows), default=0))
+    for detector, score, detail in rows:
+        # Keep padding outside the start of the next colored SVG text run.
+        padding = " " * (1 + bits_width - len(score))
+        text.append(f"{glyphs[detector]} {names[detector]:<{name_width}}{padding}", quiet)
+        text.append(f"{score} ", signal)
+        text.append(f"{detail}\n")
 
     loop = root.loop
-    if loop is not None:
-        text.append("\nAgent loop  ", quiet)
-        text.append(f"S {loop.s:.1f}", trace)
-        if loop.last_alarm_s is not None:
-            text.append(f"   last alarm {loop.last_alarm_s:.1f}", signal)
-        text.append("\n")
-        points = list(history)[-max(1, width - 8):]
-        if any(is_alarm for _, is_alarm in points):
-            text.append("".join("◆" if is_alarm else " " for _, is_alarm in points) + "\n", signal)
-        text.append("┄" * max(8, len(points)) + f" h {loop.h:.1f}\n", signal)
-        text.append(
-            "".join(
-                " " if is_alarm else SPARK[round(min(1.0, s / loop.h) * (len(SPARK) - 1))]
-                for s, is_alarm in points
-            ),
-            trace,
-        )
-    text.rstrip()
+    text.append("\nAgent loop  ", quiet)
+    if loop is None:
+        text.append("no turns yet", quiet)
+        return text
+
+    suffix = Text("  ")
+    suffix.append(f"h {loop.h:.1f}", quiet)
+    if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
+        elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
+        suffix.append("  ")
+        suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
+    # Keep h and the alarm on the same line by trimming the oldest points first.
+    point_width = max(1, widget.size.width - len("Agent loop  ") - suffix.cell_len)
+    points = list(history) or [(loop.s, False)]
+    scale = max(loop.h, loop.last_alarm_s or 0.0)
+    for s, is_alarm in points[-point_width:]:
+        level = round(min(1.0, s / scale) * (len(SPARK) - 1)) if scale else 0
+        text.append(SPARK[level], signal if is_alarm else trace)
+    text.append(suffix)
     return text
 
 
@@ -145,9 +161,13 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     signal = widget.get_component_rich_style("signal")
     trace = widget.get_component_rich_style("trace")
     clock = f"+{elapsed:.1f} s"
-    text = Text(f"{clock:<9} ")
-    text.stylize(quiet)
-    text.append(f"{EVENT_MARKS[kind]} {kind:<14} ", signal)
+    text = Text()
+    text.append(f"{clock:<9}", quiet)
+    text.append("  ")
+    # Give the type its own column even when an SVG renderer uses a fallback glyph.
+    text.append(f"{EVENT_MARKS[kind]} ", signal)
+    text.append(f"{kind:<14}", signal)
+    text.append("  ")
     if kind == "taint_flow":
         detail = payload["evidence"][0]["detail"]
         domain = payload["domain"]
@@ -155,5 +175,6 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     else:
         bits = fsum(item["bits"] for item in payload["evidence"])
         text.append(payload["process"], trace)
-        text.append(f"  {bits:.1f} bits", signal)
+        text.append("  ")
+        text.append(f"{bits:.1f} bits", signal)
     return text
