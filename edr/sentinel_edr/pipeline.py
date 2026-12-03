@@ -236,16 +236,20 @@ class Pipeline:
         Enrollment is untouched: these names never enroll a process.
         """
         found: dict[str, str] = {}
-        for tool, hosts in sorted(domains.items()):  # sorted: same answer on every run
+        for tool, hosts in domains.items():
             # A bad entry is skipped with one warning; valid entries still work. The 64-char cap
             # is maxLength of ai_tool_name in contract/schemas/common.schema.json (checked).
-            if not tool or len(tool) > 64 or not isinstance(hosts, (list, tuple)):
+            if not isinstance(tool, str) or not tool or len(tool) > 64 or not isinstance(hosts, (list, tuple)):
                 log.warning("pipeline: skipping malformed policy domain entry %r", str(tool)[:64])
                 continue
             for host in hosts:
+                if not isinstance(host, str):
+                    log.warning("pipeline: skipping non-string policy domain for %r", tool)
+                    continue
                 name = host.strip().rstrip(".").lower()
-                if name:
-                    found.setdefault(name, tool)
+                # E145: the tool that comes first in sorted order owns a shared domain.
+                if name and (name not in found or tool < found[name]):
+                    found[name] = tool
         self._policy_domains = found
 
     def _destination_for(self, name: str) -> str | None:
