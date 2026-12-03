@@ -13,6 +13,11 @@
     "os_version": { "type": "string", "minLength": 1, "maxLength": 64 },
     "agent_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "os_user": { "type": "string", "minLength": 1 },
-    "enroll_code": { "type": "string", "minLength": 1 }
+    "enroll_code": {
+      "description": "Deployment enrollment code. Sent only when configured; the sensor never stores or logs it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
   }
 }

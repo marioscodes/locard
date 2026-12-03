@@ -838,3 +838,202 @@ def test_queue_full_drops_oldest(fake_server: FakeServer, tmp_path: Path) -> Non
     event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
     assert len(event_reqs) == 1
     assert [e["event_id"] for e in event_reqs[0].body] == [e["event_id"] for e in events[2:]]
+
+
+# ---------------------------------------------------------------------- P6: enrollment code
+
+ENROLL_CODE = "s3cr3t-enroll-XYZ"
+REFUSED_HINT = "check SENTINEL_ENROLL_CODE"
+
+
+def _coded_info(tmp_path: Path, env: dict[str, str]) -> dict[str, Any]:
+    """registration_info() with fixed host files, so only `env` varies between tests."""
+    passwd = tmp_path / "passwd"
+    passwd.write_text("alice:x:1000:1000::/home/alice:/bin/bash\n", encoding="utf-8")
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+    return registration_info(env=env, passwd_path=passwd, os_release_path=os_rel)
+
+
+def _register_error(fake_server: FakeServer, tmp_path: Path, status: int) -> str:
+    fake_server.script((status, {"error": "no"}))
+    client = _make_client(fake_server, tmp_path)
+    with pytest.raises(ClientError) as excinfo:
+        client.ensure_registered(_coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": ENROLL_CODE}))
+    return str(excinfo.value)
+
+
+def test_enroll_code_absent_when_not_set(tmp_path: Path) -> None:
+    """P6 item 1: without SENTINEL_ENROLL_CODE the body has no enroll_code key."""
+    info = _coded_info(tmp_path, {})
+
+    assert "enroll_code" not in info
+
+
+@pytest.mark.parametrize("value", ["", "  \n"])
+def test_enroll_code_blank_means_not_configured(tmp_path: Path, value: str) -> None:
+    """P6 item 2: an empty or whitespace-only code leaves the key out."""
+    info = _coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": value})
+
+    assert "enroll_code" not in info
+    validator_for("register-request.schema.json").validate(info)
+
+
+def test_enroll_code_stripped_and_valid(tmp_path: Path) -> None:
+    """P6 item 3: surrounding whitespace is stripped and the body validates against the schema."""
+    info = _coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": "  abc-123\n"})
+
+    assert info["enroll_code"] == "abc-123"
+    validator_for("register-request.schema.json").validate(info)
+
+
+def test_enroll_code_257_chars_rejected_without_echo(tmp_path: Path) -> None:
+    """P6 item 4: 257 characters raise ClientError and the message never holds the value."""
+    value = "Z" * 257
+
+    with pytest.raises(ClientError) as excinfo:
+        _coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": value})
+
+    assert "SENTINEL_ENROLL_CODE is longer than 256 characters" in str(excinfo.value)
+    assert value not in str(excinfo.value)
+    assert "ZZZZZ" not in str(excinfo.value)
+
+
+def test_enroll_code_256_chars_accepted(tmp_path: Path) -> None:
+    """P6 item 4: exactly 256 characters are accepted and validate against the schema."""
+    value = "Z" * 256
+
+    info = _coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": value})
+
+    assert info["enroll_code"] == value
+    validator_for("register-request.schema.json").validate(info)
+
+
+def test_enroll_code_sent_on_register_and_reregister(fake_server: FakeServer, tmp_path: Path) -> None:
+    """P6 item 5: the first register and the re-register after a 401 both carry the code."""
+    fake_server.script(
+        (201, _reg_response(token=TOKEN_1)),
+        (401, {"error": "unknown token"}),
+        (201, _reg_response(token=TOKEN_2)),
+        (200, _batch_ok(1)),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": ENROLL_CODE}))
+    queue = EventQueue()
+    queue.put(_make_event(1))
+
+    assert queue.flush(client) == 1
+
+    registers = [r for r in fake_server.requests if r.path == "/api/agents/register"]
+    assert len(registers) == 2
+    for req in registers:
+        assert req.body["enroll_code"] == ENROLL_CODE
+        validator_for("register-request.schema.json").validate(req.body)
+    for req in fake_server.requests:
+        if req.path != "/api/agents/register":
+            assert ENROLL_CODE not in json.dumps(req.body)
+            assert ENROLL_CODE not in json.dumps(req.headers)
+
+
+def test_state_file_does_not_hold_enroll_code(fake_server: FakeServer, tmp_path: Path) -> None:
+    """P6 item 6: after a successful register, state.json (raw bytes) lacks the code."""
+    fake_server.script((201, _reg_response()))
+    client = _make_client(fake_server, tmp_path)
+
+    client.ensure_registered(_coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": ENROLL_CODE}))
+
+    assert fake_server.requests[0].body["enroll_code"] == ENROLL_CODE
+    raw = (tmp_path / "state.json").read_bytes()
+    assert raw
+    assert ENROLL_CODE.encode() not in raw
+
+
+def test_enroll_code_never_logged(
+    fake_server: FakeServer,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """P6 item 7: no DEBUG record across register, 401 re-register and a refused register has the code."""
+    caplog.set_level(logging.DEBUG, logger="sentinel_edr")
+    caplog.set_level(logging.DEBUG)
+    info = _coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": ENROLL_CODE})
+    fake_server.script(
+        (201, _reg_response(token=TOKEN_1)),
+        (401, {"error": "unknown token"}),
+        (201, _reg_response(token=TOKEN_2)),
+        (200, _batch_ok(1)),
+        (401, {"error": "unknown token"}),
+        (403, {"error": "bad code"}),
+    )
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(info)
+    queue = EventQueue()
+    queue.put(_make_event(1))
+    assert queue.flush(client) == 1
+
+    queue.put(_make_event(2))
+    queue.flush(client)  # 401 on events, then the re-register is refused (403)
+
+    registers = [r for r in fake_server.requests if r.path == "/api/agents/register"]
+    assert len(registers) == 3
+    assert caplog.records
+    for rec in caplog.records:
+        assert ENROLL_CODE not in rec.getMessage()
+        assert ENROLL_CODE not in str(rec.args)
+    assert ENROLL_CODE not in caplog.text
+
+
+@pytest.mark.parametrize("status", [403, 401])
+def test_refused_register_hints_at_setting_not_value(
+    fake_server: FakeServer, tmp_path: Path, status: int
+) -> None:
+    """P6 item 8: a 401 or 403 on register names SENTINEL_ENROLL_CODE and never the value."""
+    message = _register_error(fake_server, tmp_path, status)
+
+    assert message == (
+        f"POST /api/agents/register: HTTP {status}; "
+        "the server refused registration (check SENTINEL_ENROLL_CODE)"
+    )
+    assert ENROLL_CODE not in message
+
+
+def test_register_503_keeps_plain_message(fake_server: FakeServer, tmp_path: Path) -> None:
+    """P6 item 8: a 503 on register keeps today's message, with no enrollment hint."""
+    message = _register_error(fake_server, tmp_path, 503)
+
+    assert message == "POST /api/agents/register: HTTP 503"
+    assert REFUSED_HINT not in message
+    assert ENROLL_CODE not in message
+
+
+def test_repr_hides_enroll_code(fake_server: FakeServer, tmp_path: Path) -> None:
+    """P6 item 9: repr() of the client and of its registration never contains the code."""
+    fake_server.script((201, _reg_response()))
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_coded_info(tmp_path, {"SENTINEL_ENROLL_CODE": ENROLL_CODE}))
+
+    assert client.registration is not None
+    assert ENROLL_CODE not in repr(client)
+    assert ENROLL_CODE not in repr(client.registration)
+    assert ENROLL_CODE not in str(client.registration)
+
+
+@pytest.mark.parametrize(("length", "ok"), [(0, False), (1, True), (256, True), (257, False)])
+def test_schema_enroll_code_length_limits(length: int, ok: bool) -> None:
+    """P6 item 10: enroll_code lengths 1 and 256 validate; 0 and 257 are rejected."""
+    body = {**_reg_info(), "enroll_code": "a" * length}
+    validator = validator_for("register-request.schema.json")
+
+    if ok:
+        validator.validate(body)
+    else:
+        with pytest.raises(Exception) as excinfo:
+            validator.validate(body)
+        assert type(excinfo.value).__name__ == "ValidationError"
+
+
+def test_schema_example_still_validates() -> None:
+    """P6 item 10: the register-request example still validates after the schema change."""
+    example = json.loads((SCHEMA_DIR / "examples" / "register-request.json").read_text())
+
+    validator_for("register-request.schema.json").validate(example)
