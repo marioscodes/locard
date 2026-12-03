@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from locard.events import AnyEvent
+from locard.events import AnyEvent, ProcKey
 from locard.pipeline import Pipeline
 
 # T20 card: fixed placeholder identity and policy version for offline replay.
@@ -21,7 +21,11 @@ TICK_INTERVAL_NS = 1_000_000_000
 
 
 def replay_pipeline(
-    config_dir: Path | None = None, wire_name: Callable[[str], str] | None = None
+    config_dir: Path | None = None,
+    wire_name: Callable[[str], str] | None = None,
+    *,
+    responder: Callable[[ProcKey], bool] | None = None,
+    freeze_enabled: Callable[[], bool] = lambda: False,
 ) -> Pipeline:
     """Build the configured pipeline so offline callers can reproduce the live wire names."""
     return Pipeline(
@@ -30,6 +34,8 @@ def replay_pipeline(
         config_dir=config_dir,
         detectors=None,
         wire_name=wire_name,
+        responder=responder,
+        freeze_enabled=freeze_enabled,
     )
 
 

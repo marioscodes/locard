@@ -55,9 +55,13 @@ VerticalScroll, #events {
     background-tint: transparent;
 }
 
-#status {
+#status, #keys {
     color: $quiet;
     height: 1;
+}
+
+#keys {
+    display: none;
 }
 
 .quiet { color: $quiet; }
