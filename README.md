@@ -25,12 +25,17 @@ Nothing the sensor sends contains file contents, prompts or environment values. 
 
 <p align="center"><img src="docs/assets/diagrams/edr-pipeline.svg" alt="Three sources (Tracee eBPF, /proc polling, a recording) feed one replayable pipeline: process tree, enrollment (only trees with an AI signal are scored), detectors, fusion in bits. Findings become events on stdout or sent to a server; a canary or taint trigger can optionally freeze the agent." width="100%"></p>
 
-- **One pipeline, three sources.** Tracee (eBPF), `/proc` polling and recorded traces all produce the same typed events. The pipeline runs on the events' own timestamps and reaches the outside world only through callbacks, so every detector can be tested and tuned by **replaying real recordings**.
-- **A process tree that survives the kernel's quirks.** A process is identified by its PID *and* start time, because PIDs get reused. Its parent is recorded when it is spawned, because orphans get re-parented. Its name changes with every `execve` and says what is really running (`node:claude`, `python3:pytest`).
-- **Enrollment keeps it cheap and quiet.** Only process trees that show an AI signal are scored: a connection to a known AI domain, or opening an AI tool's credentials or a model file. In `/proc` mode, the names of AI API keys in a process's environment also count (never their values; the Tracee setup does not record the environment by default).
-- **Detectors you can explain in one sentence.** The agent loop (a robust z-score and CUSUM on bursts of new processes), taint (sensitive file → process tree → AI endpoint), canary files and model loads. An experimental lineage model (`−log₂ P(child | parent)`) ships switched off.
-- **Evidence measured in bits.** Each finding adds bits to its tree's ledger, which decays with a 10-minute half-life; `agent_detected` fires at 10 bits ([`fusion.toml`](edr/config/fusion.toml)). The agent loop turns its CUSUM score into bits. The other weights are documented judgement calls, to be replaced by `log₂(TPR/FPR)` once there is real data to measure it on. Canaries and taint flows report on their own.
-- **Optional freeze.** If freeze is turned on and the server's policy says `block`, a canary touch or taint flow stops the agent's processes with `SIGSTOP`. It is reversible and off by default.
+**One pipeline, three sources.** Tracee (eBPF), `/proc` polling and recorded traces all produce the same typed events. The pipeline runs on the events' own timestamps and reaches the outside world only through callbacks, so every detector can be tested and tuned by **replaying real recordings**.
+
+**A process tree that survives the kernel's quirks.** A process is identified by its PID *and* start time, because PIDs get reused. Its parent is recorded when it is spawned, because orphans get re-parented. Its name changes with every `execve` and says what is really running (`node:claude`, `python3:pytest`).
+
+**Enrollment keeps it cheap and quiet.** Only process trees that show an AI signal are scored: a connection to a known AI domain, or opening an AI tool's credentials or a model file. In `/proc` mode, the names of AI API keys in a process's environment also count (never their values; the Tracee setup does not record the environment by default).
+
+**Detectors you can explain in one sentence.** The agent loop (a robust z-score and CUSUM on bursts of new processes), taint (sensitive file → process tree → AI endpoint), canary files and model loads. An experimental lineage model (`−log₂ P(child | parent)`) ships switched off.
+
+**Evidence measured in bits.** Each finding adds bits to its tree's ledger, which decays with a 10-minute half-life; `agent_detected` fires at 10 bits ([`fusion.toml`](edr/config/fusion.toml)). The agent loop turns its CUSUM score into bits. The other weights are documented judgement calls, to be replaced by `log₂(TPR/FPR)` once there is real data to measure it on. Canaries and taint flows report on their own.
+
+**Optional freeze.** If freeze is turned on and the server's policy says `block`, a canary touch or taint flow stops the agent's processes with `SIGSTOP`. It is reversible and off by default.
 
 The module map is in [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md); every design decision and its reason is in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md) and [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md).
 
@@ -67,7 +72,7 @@ docker compose -f edr/compose.yaml logs -f edr
 
 I evaluated it on **held-out recordings, scored once**: the configuration was frozen and the rule for which configuration ships was written down before scoring. Recordings were split by whole session into fit, tune and report sets. The figures below are for the shipped configuration; "combined" counts runs with any of `agent_detected`, `taint_flow` or `canary_touch`. Wilson 95% intervals for the agent runs are in [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below).
 
-| | Detected |
+| | Result |
 |---|---|
 | Codex agent runs | 28/30 |
 | Claude Haiku agent runs | 30/30 combined, 24/30 by `agent_detected` alone |
@@ -75,12 +80,9 @@ I evaluated it on **held-out recordings, scored once**: the configuration was fr
 | False alarms on the scripted developer desktop (1.9 host-hours) | 0 |
 | False alarms in real VS Code (5.4 host-hours) | 0 |
 | False alarms on the private Ubuntu desktop (7.7 host-hours) | 0 |
-
-**Where it fails**, measured the same way:
-
-- **aider with a local model: 0/10.** The model was loaded by a system service outside the agent's process tree, so the tree never enrolled.
-- **Scripts that call an AI in a fixed loop raised alarms in 17/24 runs.** The sensor sees the ask → act → ask rhythm and cannot tell who chose the commands.
-- **`/proc` mode** can miss anything that happens between two polls, and inotify doesn't say which process read a file, so those reads are attributed to the container as a whole.
+| aider with a local model | 0/10: the model was loaded by a system service outside the agent's process tree, so the tree never enrolled |
+| Scripts that call an AI in a fixed loop | false alarms in 17/24 runs: the sensor sees the ask → act → ask rhythm and cannot tell who chose the commands |
+| `/proc` mode | not measured: it can miss what happens between two polls, and inotify doesn't say which process read a file, so those reads are attributed to the whole container |
 
 [`edr/README.md`](edr/README.md) also documents a mistake in the evaluation (the test suite replayed 64 held-out recordings before scoring; no pre-registered choice depended on them) and a research follow-up on **vendor-blind detection**: finding agents from behaviour alone, without a list of AI domains.
 
@@ -88,11 +90,15 @@ I evaluated it on **held-out recordings, scored once**: the configuration was fr
 
 I built the sensor in one week as the team's EDR owner. I worked as **architect and reviewer**, with AI coding agents as implementers, in a deliberately test-driven loop ([`edr/AGENTS.md`](edr/AGENTS.md)):
 
-1. **Card.** Every change starts as a task card: the goal, the files it may touch, the decisions it relies on, and a **test list** with one line per behaviour.
-2. **Approval.** I approved every test list for the core (statistics, detectors, fusion, taint, evaluation method) before any code existed.
-3. **Tests first.** One agent writes exactly those tests and shows that they fail.
-4. **Code.** A *different* agent makes them pass without touching the tests. If a test looks wrong, it stops and asks.
-5. **Review.** A model other than the implementer reviews the diff. I read both, then merge.
+**Card.** Every change starts as a task card: the goal, the files it may touch, the decisions it relies on, and a **test list** with one line per behaviour.
+
+**Approval.** I approved every test list for the core (statistics, detectors, fusion, taint, evaluation method) before any code existed.
+
+**Tests first.** One agent writes exactly those tests and shows that they fail.
+
+**Code.** A *different* agent makes them pass without touching the tests. If a test looks wrong, it stops and asks.
+
+**Review.** A model other than the implementer reviews the diff. I read both, then merge.
 
 Every design choice is recorded with its reason in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md), and every tuned constant in `edr/config/*.toml` says where it came from. The evaluation configs were frozen by hash in [`eval/edr/freeze-wed18/`](eval/edr/freeze-wed18/) before the held-out data was scored.
 
