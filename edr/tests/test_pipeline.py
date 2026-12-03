@@ -1539,3 +1539,17 @@ def test_malformed_policy_entries_skipped(caplog: pytest.LogCaptureFixture) -> N
     payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
     taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
     assert len(taint) == 1
+
+
+def test_pipeline_config_dir_sets_identity_rules(tmp_path):
+    from tests.test_tree import _identity_toml_without_python, _train_identity
+
+    config_dir = tmp_path / "config"
+    shutil.copytree(EDR_ROOT / "config", config_dir)
+    _identity_toml_without_python(tmp_path).replace(config_dir / "identity.toml")
+
+    common = dict(agent_id=AGENT_ID, policy_version=lambda: 1)
+    with_dir = _make_pipeline(config_dir=config_dir, **common)
+    default = _make_pipeline(**common)
+    assert _train_identity(with_dir.tree) == "python3"
+    assert _train_identity(default.tree) == "python3:train"
