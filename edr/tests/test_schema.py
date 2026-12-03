@@ -9,6 +9,8 @@ Interface the implementer must follow (the tests below rely on it):
   `heartbeat.schema.json`      the heartbeat body (strict)
   `register-response.schema.json`  only what the sensor reads (lenient: unknown fields allowed)
   `policy.schema.json`         only what the sensor reads (lenient)
+  `heartbeat-response.schema.json`     only what the sensor reads (lenient)
+  `events-batch-response.schema.json`  only what the sensor reads (lenient)
 - Each schema file IS the payload schema at its top level (no `$defs/request` or
   `$defs/body` indirection to reach it): `event.schema.json` has top-level `properties`.
 - `$id` base is `https://sentinel-edr.example/schema/`; every schema's `$id` is that base
@@ -23,6 +25,9 @@ Interface the implementer must follow (the tests below rely on it):
   register response: agent_id, token, hash_key, policy_version.
   policy: policy_version (integer), mode (one of monitor, warn, redact, block),
   ai_tool_domains (object: tool name -> array of domain strings).
+  heartbeat response: policy_version (integer).
+  events-batch response: accepted and duplicates (integers >= 0), rejected (array of
+  objects; each requires event_id (string); `error` (string) is optional, read with .get).
 """
 
 from __future__ import annotations
@@ -51,6 +56,8 @@ EXPECTED_SCHEMAS = (
     "heartbeat.schema.json",
     "register-response.schema.json",
     "policy.schema.json",
+    "heartbeat-response.schema.json",
+    "events-batch-response.schema.json",
 )
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
@@ -272,6 +279,45 @@ def test_lenient_read_rejects_a_missing_field_the_sensor_reads(name: str, sample
 
 def test_policy_with_unknown_mode_is_rejected() -> None:
     assert not _valid("policy.schema.json", {**POLICY, "mode": "explode"})
+
+
+HEARTBEAT_RESPONSE = {"policy_version": 7}
+BATCH_RESPONSE = {
+    "accepted": 2,
+    "duplicates": 1,
+    "rejected": [{"event_id": EVENT_ID, "error": "schema error"}],
+}
+RESPONSE_SAMPLES = [
+    ("heartbeat-response.schema.json", HEARTBEAT_RESPONSE),
+    ("events-batch-response.schema.json", BATCH_RESPONSE),
+]
+
+
+@pytest.mark.parametrize("name,sample", RESPONSE_SAMPLES)
+def test_response_schemas_accept_unknown_fields(name: str, sample: dict) -> None:
+    assert _valid(name, sample)
+    assert _valid(name, {**sample, "field_added_by_a_newer_server": 1})
+
+
+@pytest.mark.parametrize("name,sample", RESPONSE_SAMPLES)
+def test_response_schemas_reject_a_missing_read_field(name: str, sample: dict) -> None:
+    for field in sample:
+        broken = copy.deepcopy(sample)
+        del broken[field]
+        assert not _valid(name, broken), f"{name} accepted a response without {field}"
+
+
+def test_batch_response_rejected_items_need_event_id_and_counts_are_not_negative() -> None:
+    name = "events-batch-response.schema.json"
+    assert _valid(name, {**BATCH_RESPONSE, "rejected": []})
+    assert _valid(name, {**BATCH_RESPONSE, "rejected": [{"event_id": EVENT_ID}]})
+    assert not _valid(name, {**BATCH_RESPONSE, "rejected": [{"error": "x"}]})
+    assert not _valid(name, {**BATCH_RESPONSE, "accepted": -1})
+    assert not _valid(name, {**BATCH_RESPONSE, "duplicates": "1"})
+
+
+def test_heartbeat_response_policy_version_must_be_an_integer() -> None:
+    assert not _valid("heartbeat-response.schema.json", {"policy_version": "7"})
 
 
 # 7 -------------------------------------------------------------------------------------
