@@ -16,7 +16,7 @@
 services:
   # T71: Parallel builds of sentinel-edr raced in containerd's unpack.
   # Compose builds all images before creating containers, so only edr builds this tag.
-  edr-mock-ai: &edr-mock  # E123: renamed from mock-ai to avoid clashing with root docker-compose.yaml
+  edr-mock-ai: &edr-mock  # E123: renamed from mock-ai
     image: sentinel-edr
     pull_policy: never
     # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
@@ -67,18 +67,20 @@ services:
       dockerfile: edr/Dockerfile
     restart: unless-stopped  # T45: a crash must not leave the demo silent
     # Unprivileged default (E88): agent-sim's namespace, no cap_add, no privileged.
-    # T39c: `EDR_PID_MODE=host` gives edr the host PID namespace so it can SIGSTOP the host PIDs Tracee
-    # reports (the freeze, E106). Only on request; see README "Freeze in the ebpf stack".
+    # T39c: `EDR_PID_MODE=host` lets edr see the host PIDs reported by Tracee.
+    # Host PID visibility is required to send SIGSTOP for freeze (E106).
     pid: "${EDR_PID_MODE:-service:agent-sim}"
     user: "1000:1000"         # must match agent-sim user (EBPF-CAPABILITIES experiment A)
-    # E171: agent-sim is a scripted agent, so this sensor's data is demo data: it registers as the
-    # seeded "Demo Workstation" (os_user demo, department Demo) on the same demo laptop as
-    # agent-headless (demo-linux-01, docker-compose.yaml A105). That employee's policy is block, so
-    # the default demo config is log-only; EDR_CONFIG_DIR=/app/demo/config-freeze opts into the freeze.
+    # E171: the live demo uses the synthetic OS user demo and defaults to log-only.
+    # EDR_CONFIG_DIR=/app/demo/config-freeze enables the local freeze setting.
+    # The --dry-run command keeps the sensor in monitor mode.
     hostname: demo-linux-01
     environment:
       SENTINEL_EDR_CONFIG: ${EDR_CONFIG_DIR:-/app/demo/config}
       SENTINEL_OS_USER: demo
+      # P7: Demo-only key so unknown process names appear as keyed hashes.
+      # Real deployments provision their own key via the environment or a 0600 key file (P5).
+      SENTINEL_EDR_ID_KEY: ${SENTINEL_EDR_ID_KEY:-demo-only-not-a-secret-sentinel-edr-compose}
       SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
       SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
@@ -115,9 +117,10 @@ services:
     user: "1000:1000"
     environment:
       SENTINEL_EDR_CONFIG: /app/config  # E88: the base response config keeps replay log-only
-      # E170/E171: recorded data, so it registers as the seeded "Demo Workstation" (department Demo),
-      # like agent-headless (docker-compose.yaml A105); its block policy is harmless: base config never freezes.
+      # E170/E171: replay uses the synthetic OS user demo for recorded data.
       SENTINEL_OS_USER: demo
+      # P7: Same demo-only default as edr, so replay also shows keyed hashes.
+      SENTINEL_EDR_ID_KEY: ${SENTINEL_EDR_ID_KEY:-demo-only-not-a-secret-sentinel-edr-compose}
       SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
     volumes:
