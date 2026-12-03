@@ -237,7 +237,10 @@ def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
 
 
 class Freezer:
-    """Contain an enrolled AI agent subtree by sending SIGSTOP and tracking frozen PIDs."""
+    """Contain an enrolled AI agent subtree by recording each key before sending SIGSTOP.
+
+    PID reuse between the start-time check and kill(2) remains possible (A8-5).
+    """
 
     def __init__(
         self,
@@ -272,7 +275,12 @@ class Freezer:
         return None
 
     def freeze(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> FreezeResult:
-        """Stop the target agent subtree with SIGSTOP; idempotent per target (T39a)."""
+        """Stop the target agent subtree with SIGSTOP and keep a ledger for thaw.
+
+        A crash after writing the target key but before SIGSTOP leaves it marked
+        as blocked. Later freezes of that target return early until thaw clears
+        the key. Startup reconciliation is tracked in B34.
+        """
         target_key = self.target(trigger, tree, enroll)
         if target_key is None:
             return FreezeResult(target=None, stopped=(), blocked=False)
@@ -280,7 +288,10 @@ class Freezer:
         if not self._cfg.freeze:
             return FreezeResult(target=target_key, stopped=(), blocked=False)
 
-        if target_key in set(self._load_state()):
+        existing = self._load_state()
+        if existing is None:
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+        if target_key in existing:
             return FreezeResult(target=target_key, stopped=(), blocked=True)
 
         protected_pids = self._protected_pids()
@@ -299,15 +310,21 @@ class Freezer:
             )
             return FreezeResult(target=target_key, stopped=(), blocked=False)
 
-        # E106 (d): stop the target first so it cannot fork further children while we walk.
+        descendants = self._live_descendants_bfs(target_key, tree)
+        planned = [*existing, target_key, *descendants]
+        if not self._try_write_state(planned):
+            return FreezeResult(target=target_key, stopped=(), blocked=False)
+
+        # E106 (d): stop the target first so it cannot fork while we stop descendants.
         if not self._try_stop(target_key):
+            self._try_write_state(existing)
             return FreezeResult(target=target_key, stopped=(), blocked=False)
 
         stopped: list[ProcKey] = [target_key]
         stopped_pids: set[int] = {target_key.pid}
         failed_keys: set[ProcKey] = set()
 
-        for desc_key in self._live_descendants_bfs(target_key, tree):
+        for desc_key in descendants:
             if self._is_protected(desc_key, tree, protected_pids):
                 # T74 / Astra #7: carry first-pass protection forward by PID.
                 protected_pids.add(desc_key.pid)
@@ -319,6 +336,7 @@ class Freezer:
                 failed_keys.add(desc_key)
 
         # Re-scan /proc to catch children forked between the tree snapshot and SIGSTOP.
+        ledger_ok = True
         for _ in range(self._cfg.max_passes):
             candidates: dict[int, ProcStat] = {}
             for pid in self._list_pids():
@@ -330,7 +348,7 @@ class Freezer:
 
             pass_stopped = False
             progress = True
-            while progress:
+            while progress and ledger_ok:
                 progress = False
                 for pid, stat in list(candidates.items()):
                     if stat[0] not in stopped_pids:
@@ -343,6 +361,10 @@ class Freezer:
                         for start in stat[1:]
                     ):
                         continue
+                    ledger_ok = self._try_write_state([*planned, cand_key])
+                    if not ledger_ok:
+                        break
+                    planned.append(cand_key)
                     if self._try_stop(cand_key):
                         stopped.append(cand_key)
                         stopped_pids.add(pid)
@@ -350,15 +372,18 @@ class Freezer:
                         pass_stopped = True
                     else:
                         failed_keys.add(cand_key)
-            if not pass_stopped:
+            if not ledger_ok or not pass_stopped:
                 break
 
-        self._record_frozen(stopped)
+        self._try_write_state([*existing, *stopped])
         log.info("response: froze target %s (%d process(es))", target_key, len(stopped))
         return FreezeResult(target=target_key, stopped=tuple(stopped), blocked=True)
 
     def thaw_all(self) -> list[ProcKey]:
-        """Send SIGCONT to still-matching processes in ``frozen.json``; keep failed ones."""
+        """Send SIGCONT to still-matching processes and keep failed entries.
+
+        If the ledger cannot be read, leave it untouched.
+        """
         entries = self._load_state()
         if not entries:
             return []
@@ -463,17 +488,18 @@ class Freezer:
             return False
         return True
 
-    def _load_state(self) -> list[ProcKey]:
-        if not self._state_path.is_file():
-            return []
+    def _load_state(self) -> list[ProcKey] | None:
+        """Return an empty list for a missing ledger and None for an unreadable one."""
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            log.warning("response: failed to read %s: %s", self._state_path, exc)
+        except FileNotFoundError:
             return []
+        except (OSError, ValueError, RecursionError) as exc:
+            log.warning("response: failed to read %s: %s", self._state_path, exc)
+            return None
         if not isinstance(raw, list):
             log.warning("response: expected JSON list in %s, got %s", self._state_path, type(raw).__name__)
-            return []
+            return None
 
         seen: set[ProcKey] = set()
         entries: list[ProcKey] = []
@@ -492,17 +518,13 @@ class Freezer:
                     entries.append(key)
         return entries
 
-    def _record_frozen(self, stopped: Sequence[ProcKey]) -> None:
-        if not stopped:
-            return
-        existing = self._load_state()
-        seen = set(existing)
-        merged = list(existing)
-        for key in stopped:
-            if key not in seen:
-                seen.add(key)
-                merged.append(key)
-        self._write_state(merged)
+    def _try_write_state(self, entries: Sequence[ProcKey]) -> bool:
+        try:
+            self._write_state(list(dict.fromkeys(entries)))
+        except OSError as exc:
+            log.warning("response: failed to write %s: %s", self._state_path, exc)
+            return False
+        return True
 
     def _write_state(self, entries: Sequence[ProcKey]) -> None:
         """Write ``frozen.json`` atomically via a temp file + fsync + os.replace."""
