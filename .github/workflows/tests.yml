@@ -1,0 +1,46 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sensor:
+    name: sensor tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: edr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: edr/pyproject.toml
+      - name: Install the sensor with test dependencies
+        run: pip install -e ".[test]"
+      # Tests that need raw Tracee recordings (kept out of git) or a VM skip themselves; -rs lists why.
+      - name: Run the test suite
+        run: python -m pytest -q -rs
+
+  contract:
+    name: contract examples match their schemas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install "jsonschema>=4.18"
+      - run: python contract/validate.py
