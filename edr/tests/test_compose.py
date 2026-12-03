@@ -415,8 +415,8 @@ def test_tracee_policy_mount_selinux_label() -> None:
 
 EDR_DOCKERFILE = EDR_ROOT / "Dockerfile"
 REPLAY_SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
-CONTRACT_SCHEMAS = REPO_ROOT / "contract" / "schemas"
-SCHEMA_BASE = "https://sentinel.example/schemas/"
+SCHEMA_DIR = EDR_ROOT / "schema"
+SCHEMA_BASE = "https://sentinel-edr.example/schema/"
 
 
 def _image_files() -> set[str]:
@@ -491,10 +491,10 @@ def test_replay_sample_yields_taint() -> None:
 
     resources = [
         (SCHEMA_BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in CONTRACT_SCHEMAS.glob("*.schema.json")
+        for p in SCHEMA_DIR.glob("*.schema.json")
     ]
     validator = Draft202012Validator(
-        {"$ref": SCHEMA_BASE + "agent-event.schema.json#"},
+        {"$ref": SCHEMA_BASE + "event.schema.json#"},
         registry=Registry().with_resources(resources),
         format_checker=FormatChecker(),
     )

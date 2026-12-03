@@ -63,8 +63,8 @@ from tools.behav_enroll import (
 EDR_ROOT = Path(__file__).resolve().parents[1]
 AI_SIGNALS_PATH = EDR_ROOT / "config" / "ai_signals.toml"
 AI_DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
-SCHEMAS = EDR_ROOT.parent / "contract" / "schemas"
-BASE = "https://sentinel.example/schemas/"
+SCHEMAS = EDR_ROOT / "schema"
+BASE = "https://sentinel-edr.example/schema/"
 
 SEC = 10**9
 
@@ -76,7 +76,7 @@ def _validator() -> Draft202012Validator:
     ]
     registry = Registry().with_resources(resources)
     return Draft202012Validator(
-        {"$ref": BASE + "agent-event.schema.json#"},
+        {"$ref": BASE + "event.schema.json#"},
         registry=registry,
         format_checker=FormatChecker(),
     )

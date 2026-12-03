@@ -35,8 +35,8 @@ from sentinel_edr.events import AnyEvent, ProcKey
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = EDR_ROOT.parent / "contract" / "schemas"
-BASE = "https://sentinel.example/schemas/"
+SCHEMAS = EDR_ROOT / "schema"
+BASE = "https://sentinel-edr.example/schema/"
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
 MS = 10**6
@@ -51,7 +51,7 @@ def _validator() -> Draft202012Validator:
         for p in SCHEMAS.glob("*.schema.json")
     ]
     return Draft202012Validator(
-        {"$ref": BASE + "agent-event.schema.json#"},
+        {"$ref": BASE + "event.schema.json#"},
         registry=Registry().with_resources(resources),
         format_checker=FormatChecker(),
     )
