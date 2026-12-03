@@ -41,7 +41,7 @@ tools = [
     # System and process inspection.
     "free", "kill", "pgrep", "pkill", "ps", "top", "uptime",
     # Shell helpers.
-    "[", "expr", "seq", "test", "which",
+    "expr", "seq", "test", "which",
     # Search and JSON (Claude Code's search tool runs rg).
     "jq", "rg",
     # Build tools, toolchains and package managers; script installs run as interpreter:script.
