@@ -310,10 +310,12 @@ class LineageDetector:
         model: LineageModel,
         *,
         root_of: Callable[[ProcKey], ProcKey | None] | None = None,
+        wire_name: Callable[[str], str] | None = None,
     ) -> None:
         self._cfg = cfg
         self._model = model
         self._root_of = root_of
+        self._wire_name = wire_name if wire_name is not None else lambda name: name
         self._roots: dict[ProcKey, _RootState] = {}
 
     def observe(self, ev: AnyEvent, node: Node, root: ProcKey | None) -> list[Finding]:
@@ -349,6 +351,9 @@ class LineageDetector:
             return []
 
         state.alarmed = True
+        # Convert before fitting the detail, keeping plain names for scoring and deduplication.
+        wire_edges = [(self._wire_name(parent), self._wire_name(child))
+                      for parent, child in state.surprising_edges]
         return [
             Finding(
                 detector=self.name,
@@ -356,7 +361,7 @@ class LineageDetector:
                 subject=root,
                 ts_ns=ev.ts_ns,
                 bits=self._cfg.weight,
-                detail=_format_detail(state.surprising_edges),
+                detail=_format_detail(wire_edges),
                 event_type=None,
             )
         ]

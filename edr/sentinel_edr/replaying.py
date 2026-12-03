@@ -6,7 +6,7 @@ configured detectors and advance their windows on the same recording clock.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from sentinel_edr.events import AnyEvent
@@ -20,13 +20,16 @@ REPLAY_POLICY_VERSION = 1
 TICK_INTERVAL_NS = 1_000_000_000
 
 
-def replay_pipeline(config_dir: Path | None = None) -> Pipeline:
-    """Build the offline pipeline with its configured detectors."""
+def replay_pipeline(
+    config_dir: Path | None = None, wire_name: Callable[[str], str] | None = None
+) -> Pipeline:
+    """Build the configured pipeline so offline callers can reproduce the live wire names."""
     return Pipeline(
         agent_id=REPLAY_AGENT_ID,
         policy_version=lambda: REPLAY_POLICY_VERSION,
         config_dir=config_dir,
         detectors=None,
+        wire_name=wire_name,
     )
 
 
