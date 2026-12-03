@@ -4,11 +4,9 @@
 
 **A Linux sensor that spots autonomous AI agents (Claude Code, Codex, Copilot CLI, aider) by what their processes do, not by what they type.**
 
-It watches process starts, file opens, network connections and DNS answers, from the kernel through eBPF ([Tracee](https://github.com/aquasecurity/tracee)) or without any privileges by polling `/proc`. It tells you when an AI agent is working on its own, when sensitive data flows towards an AI service, and when something touches a decoy secret.
+Locard is named after Edmond Locard, the forensic scientist whose exchange principle says that every contact leaves a trace. The sensor never reads prompts or file contents; it works only from the traces an agent leaves on the system: which programs it starts, which files it opens, where it connects. From those it tells you when an AI agent is working on its own, when sensitive data is heading to an AI service, and when something touches a decoy secret. It reads them from the kernel through eBPF ([Tracee](https://github.com/aquasecurity/tracee)), or without any privileges by polling `/proc`.
 
-Locard started as the endpoint sensor of Sentinel, the hackathon team's platform for shadow-AI detection and data-loss prevention. The rest of the platform lives in the [team's repository](https://github.com/Dit-Commit/panopticon).
-
-🏆 Our five-person team placed **1st in the cybersecurity challenge and 3rd overall** out of 80+ teams at the Netcompany Hackathon Athens 2026.
+I designed and built Locard as the endpoint sensor of Sentinel, a shadow-AI detection and data-loss-prevention platform that my five-person team built at the Netcompany Hackathon Athens 2026. We placed **1st in the cybersecurity challenge and 3rd overall** out of more than 80 teams. The rest of the platform is in the [team's repository](https://github.com/Dit-Commit/panopticon).
 
 ![Terminal replay showing the agent process tree, detector evidence, and emitted events](edr/docs/tui-demo.gif)
 
@@ -16,31 +14,31 @@ Locard started as the endpoint sensor of Sentinel, the hackathon team's platform
 
 | Event | When | How |
 |---|---|---|
-| `agent_detected` | An AI agent works on its own: think, run a command, think again | Robust CUSUM on new processes in an enrolled tree, using the 5 s window in [`agent_loop.toml`](edr/config/agent_loop.toml) |
-| `taint_flow` | A process tree reads a sensitive file and holds a connection to an AI service | Tree-wide, order-free rule (agents reuse one HTTPS connection, so "read, then connect" is too strict) |
-| `canary_touch` | A decoy file (planted fake secrets) is opened | Certain: nobody has a reason to open it |
-| `local_model` | A local model file (GGUF, safetensors) is opened | Path rules, with a magic-byte check when the live sensor can read the file |
+| `agent_detected` | An AI agent works on its own: it thinks, runs a command, thinks again | A robust CUSUM on the new processes in each 5-second window ([`agent_loop.toml`](edr/config/agent_loop.toml)) |
+| `taint_flow` | A process tree reads a sensitive file and talks to an AI service | A tree-wide rule that ignores order: agents keep one HTTPS connection open, so "read, then connect" would miss them |
+| `canary_touch` | Something opens a decoy file of planted fake secrets | Certain: nobody has a reason to open it |
+| `local_model` | A local model file (GGUF, safetensors) is opened | File-name rules, confirmed by the file's magic bytes when the sensor can read it |
 
-The sensor sends no file contents, prompts or environment values. It reports sensitive files by label, such as `customer export`.
+Nothing the sensor sends contains file contents, prompts or environment values. Sensitive files are reported by a label such as `customer export`, never by their path.
 
 ## How it works
 
 <p align="center"><img src="docs/assets/diagrams/edr-pipeline.svg" alt="Tracee, /proc polling or a recording feeds events into the detection pipeline. Findings become events printed to stdout in dry-run mode or sent to a compatible server." width="100%"></p>
 
-- **One detection pipeline, three sources.** Tracee (eBPF), `/proc` polling and recorded traces all produce the same typed events. The pipeline uses event timestamps and takes file reads and responses as callbacks. That lets us test and tune detectors by **replaying real recordings**.
-- **A process tree that survives the kernel's quirks.** Processes are keyed by *(PID, start time)*, never PID alone (PIDs get reused); the parent is recorded at spawn (orphans get re-parented); identity is per `execve` and names what actually runs (`node:claude`, `python3:pytest`).
-- **Enrollment keeps it cheap and quiet.** Trees are scored when they show an AI signal, such as a process connecting to a known AI domain or opening an AI tool's credentials file or a model file. `/proc` mode can also match configured AI API key names in the process environment. The sensor's Tracee setup skips environment capture.
-- **Detectors, each explainable in one sentence.** Agent loop (robust z-score + CUSUM on process bursts), taint-lite (sensitive file → tree → AI endpoint), canary files, model loads; an experimental lineage model (`−log₂ P(child | parent)`) ships off.
-- **Fusion in bits.** Findings add evidence to the tree's ledger. The settings in [`fusion.toml`](edr/config/fusion.toml) give the ledger a 10-minute half-life and set the `agent_detected` threshold to 10 bits. The agent loop converts its CUSUM score to bits. The other weights are documented judgement calls, to be replaced by `log₂(TPR/FPR)` measured on real data. Canaries and taint flows report on their own.
-- **Optional freeze.** With freeze enabled and a server policy in `block` mode, a canary touch or taint flow in an enrolled tree can stop the agent's processes with `SIGSTOP`. The freeze is reversible and off by default.
+- **One pipeline, three sources.** Tracee (eBPF), `/proc` polling and recorded traces all produce the same typed events. The pipeline runs on the events' own timestamps and reaches the outside world only through callbacks, so every detector can be tested and tuned by **replaying real recordings**.
+- **A process tree that survives the kernel's quirks.** A process is identified by its PID *and* start time, because PIDs get reused. Its parent is recorded when it is spawned, because orphans get re-parented. Its name changes with every `execve` and says what is really running (`node:claude`, `python3:pytest`).
+- **Enrollment keeps it cheap and quiet.** Only process trees that show an AI signal are scored: a connection to a known AI domain, or opening an AI tool's credentials or a model file. In `/proc` mode, the names of AI API keys in a process's environment also count (never their values; the Tracee setup does not record the environment by default).
+- **Detectors you can explain in one sentence.** The agent loop (a robust z-score and CUSUM on bursts of new processes), taint (sensitive file → process tree → AI endpoint), canary files and model loads. An experimental lineage model (`−log₂ P(child | parent)`) ships switched off.
+- **Evidence measured in bits.** Each finding adds bits to its tree's ledger, which decays with a 10-minute half-life; `agent_detected` fires at 10 bits ([`fusion.toml`](edr/config/fusion.toml)). The agent loop turns its CUSUM score into bits. The other weights are documented judgement calls, to be replaced by `log₂(TPR/FPR)` once there is real data to measure it on. Canaries and taint flows report on their own.
+- **Optional freeze.** If freeze is turned on and the server's policy says `block`, a canary touch or taint flow stops the agent's processes with `SIGSTOP`. It is reversible and off by default.
 
-Module map: [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md). Every design decision with its reason: [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md) and [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md).
+The module map is in [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md); every design decision and its reason is in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md) and [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md).
 
 ## Try it
 
-The sensor runs on Linux with Python 3.11 or newer and uses only the standard library. See [`edr/pyproject.toml`](edr/pyproject.toml) for the package requirements.
+You need Linux and Python 3.11 or newer. The sensor itself uses only the standard library; the tests and the terminal UI have their own extras in [`edr/pyproject.toml`](edr/pyproject.toml).
 
-**Replay a recorded Claude Code session** (no privileges, no Docker). Run the setup and replay from the repository root after cloning.
+**Replay a recorded Claude Code session** (no privileges, no Docker):
 
 ```bash
 git clone https://github.com/marioscodes/locard && cd locard
@@ -54,20 +52,20 @@ lineage model not found: running without the lineage detector
 eval/edr/samples/claude-taint-sample.ndjson: events=97 enrolled_roots=1 findings=[taint=1] payloads=1 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
 ```
 
-**Watch a scripted agent live.** Run the standalone Compose stack from the repository root. The containers run as non-root users, without privileged mode, the host PID namespace or added capabilities. Follow the sensor's logs in a second terminal.
+**Watch a scripted agent live** with Docker Compose, from the repository root. No container runs as root, privileged, in the host PID namespace or with added capabilities. Follow the sensor's output in a second terminal:
 
 ```bash
 docker compose -f edr/compose.yaml up --build
 docker compose -f edr/compose.yaml logs -f edr
 ```
 
-`agent-sim` plants decoys and runs scripted agent scenarios against fake AI services. The sensor shares its PID namespace and polls its `/proc`. In `--dry-run`, it prints one JSON line per detection to stdout and stays in monitor mode, so the demo cannot freeze processes. Outside dry-run mode, it sends events to a server that supports the wire schemas in [`edr/schema/`](edr/schema/). Kernel-level mode with Tracee is opt-in (`--profile ebpf`, four capabilities explained in [`edr/README.md`](edr/README.md)).
+`agent-sim` plants decoys and runs scripted agent scenarios against fake AI services, and the sensor watches it by polling its `/proc`. The demo runs with `--dry-run`: each detection is printed as one JSON line, and nothing is ever frozen. Without `--dry-run`, the sensor sends its events to a server that speaks the wire schemas in [`edr/schema/`](edr/schema/). Kernel-level monitoring with Tracee is opt-in (`--profile ebpf`); it needs four capabilities, each explained in [`edr/README.md`](edr/README.md).
 
-**Run the tests** from the repository root with `cd edr && python -m pytest -q`. Tests that need raw recordings or the VM skip when those are unavailable.
+**Run the tests** with `cd edr && python -m pytest -q`. Tests that need raw recordings or the VM skip themselves when those aren't there.
 
 ## Results
 
-Evaluated on **held-out recordings, scored once**, with the configuration frozen and the ship rule pre-registered before scoring. We split whole sessions into fit, tune and report sets. The figures below use the shipped configuration. Combined counts runs with any of `agent_detected`, `taint_flow` or `canary_touch`. See the Wilson 95% intervals for the held-out agent runs in [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below).
+I evaluated it on **held-out recordings, scored once**: the configuration was frozen and the rule for which configuration ships was written down before scoring. Recordings were split by whole session into fit, tune and report sets. The figures below are for the shipped configuration; "combined" counts runs with any of `agent_detected`, `taint_flow` or `canary_touch`. Wilson 95% intervals for the agent runs are in [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below).
 
 | | Detected |
 |---|---|
@@ -81,24 +79,24 @@ Evaluated on **held-out recordings, scored once**, with the configuration frozen
 **Where it fails**, measured the same way:
 
 - **aider with a local model: 0/10.** The model was loaded by a system service outside the agent's process tree, so the tree never enrolled.
-- **Scripts that call an AI in a fixed loop alarmed in 17/24 runs.** The sensor sees the ask → act → ask rhythm and cannot tell who chose the commands.
-- `/proc` mode can miss short-lived activity between polls. File reads seen through inotify lack a reader PID, so their attribution is container-level.
+- **Scripts that call an AI in a fixed loop raised alarms in 17/24 runs.** The sensor sees the ask → act → ask rhythm and cannot tell who chose the commands.
+- **`/proc` mode** can miss anything that happens between two polls, and inotify doesn't say which process read a file, so those reads are attributed to the container as a whole.
 
-A disclosed evaluation mistake (64 held-out recordings were replayed by the test suite before scoring; no pre-registered choice depended on them) and a research follow-up on **vendor-blind detection** (behaviour only, no list of AI domains) are documented in [`edr/README.md`](edr/README.md).
+[`edr/README.md`](edr/README.md) also documents a mistake in the evaluation (the test suite replayed 64 held-out recordings before scoring; no pre-registered choice depended on them) and a research follow-up on **vendor-blind detection**: finding agents from behaviour alone, without a list of AI domains.
 
 ## How this was built
 
-I built this in one week as the team's EDR owner, working as **architect and reviewer** with AI coding agents as implementers, in a deliberately test-driven loop ([`edr/AGENTS.md`](edr/AGENTS.md)):
+I built the sensor in one week as the team's EDR owner. I worked as **architect and reviewer**, with AI coding agents as implementers, in a deliberately test-driven loop ([`edr/AGENTS.md`](edr/AGENTS.md)):
 
-1. **Card.** Every change starts as a task card: goal, files it may touch, the decisions it relies on, and a **test list**, one line per behaviour.
+1. **Card.** Every change starts as a task card: the goal, the files it may touch, the decisions it relies on, and a **test list** with one line per behaviour.
 2. **Approval.** I approved every test list for the core (statistics, detectors, fusion, taint, evaluation method) before any code existed.
-3. **Tests first.** One agent writes exactly the approved tests and shows that they fail.
-4. **Code.** A *different* agent makes them pass and may not edit the tests; if a test looks wrong, it stops and asks.
-5. **Review.** A model other than the implementer reviews the diff; I read both and merge.
+3. **Tests first.** One agent writes exactly those tests and shows that they fail.
+4. **Code.** A *different* agent makes them pass without touching the tests. If a test looks wrong, it stops and asks.
+5. **Review.** A model other than the implementer reviews the diff. I read both, then merge.
 
-Design choices and their reasons are in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md). The tuned constants in `edr/config/*.toml` carry their sources. The evaluation was pre-registered, and its configs were frozen by hash in [`eval/edr/freeze-wed18/`](eval/edr/freeze-wed18/) before scoring the held-out data.
+Every design choice is recorded with its reason in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md), and every tuned constant in `edr/config/*.toml` says where it came from. The evaluation configs were frozen by hash in [`eval/edr/freeze-wed18/`](eval/edr/freeze-wed18/) before the held-out data was scored.
 
-An AI-assisted audit in December 2026 covered 13 parts, with every high-severity finding re-checked by a second model. It confirmed 5 high-severity and 24 medium-severity findings. Fixes are in progress. The open findings are listed in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
+In December 2026 I ran an AI-assisted audit of the code in 13 parts, with every high-severity finding checked again by a second model. It confirmed 5 high- and 24 medium-severity issues. I'm fixing them now; the open ones are listed in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
 
 ## Repository layout
 
@@ -113,12 +111,12 @@ dev/record/          a kit for recording a real desktop session
 
 ## Status and future work
 
-The hackathon is over. This is a portfolio project that I may keep developing. The terminal UI shows the process tree, detector evidence and emitted events during replay. See [`edr/README.md`](edr/README.md#watch-a-replay-in-the-terminal) for how to run `python -m locard tui` with a recording.
+The hackathon is over, and Locard is now a portfolio project I keep developing. The terminal UI in the GIF above replays a recording and shows the process tree, the evidence and the events as they happen; [`edr/README.md`](edr/README.md#watch-a-replay-in-the-terminal) shows how to run it (`python -m locard tui`).
 
-Next up are the audit fixes, then round 3 of behavioural (vendor-blind) enrollment research. Known limits and ideas are in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
+Next come the audit fixes, then a third round of the vendor-blind research. Known limits and ideas are in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
 
 ## Credits and license
 
-Sentinel was built by a five-person team. My teammates built the server, dashboard, browser extension and desktop agent. The sensor now defines its own wire schemas in [`edr/schema/`](edr/schema/). The EDR sensor, its evaluation and this repository are my work.
+Sentinel was a five-person team effort: my teammates built its server, dashboard, browser extension and desktop agent. The sensor, its evaluation and this repository are my own work, and the sensor now has its own wire schemas in [`edr/schema/`](edr/schema/).
 
-© 2026 Marios Fragakis. All rights reserved. The code is published for reading. Please get in touch if you'd like to use it.
+© 2026 Marios Fragakis. All rights reserved. The code is published for reading; please get in touch if you'd like to use it.
