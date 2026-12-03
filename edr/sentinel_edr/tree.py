@@ -400,7 +400,8 @@ class TreeStats:
 class ProcessTree:
     """All processes seen so far, built one event at a time with ``apply``."""
 
-    def __init__(self) -> None:
+    def __init__(self, identity_rules: IdentityRules | None = None) -> None:
+        self._identity_rules = identity_rules
         self._nodes: dict[ProcKey, Node] = {}  # every node ever seen, live or exited (E3)
         self._by_pid: dict[int, ProcKey] = {}  # pid -> latest process holding it (E15, E35 (1))
         self._forked_pids: set[int] = set()  # PIDs forked inside this recording (midstream_orphans)
@@ -513,7 +514,7 @@ class ProcessTree:
         node = self.node_for(ev)
         if isinstance(ev, Exec):
             # E3: exec keeps the key (same PID and start time); E9: identity changes.
-            node.identity = identity(ev.pathname, ev.argv)
+            node.identity = identity(ev.pathname, ev.argv, self._identity_rules)
             self._execed.add(node.key)
         elif isinstance(ev, Exit) and ev.process_exit and node.exited_ns is None:
             # E6: only a whole-process exit ends it. E35 (1): it can be reported
