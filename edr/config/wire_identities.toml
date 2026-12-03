@@ -12,6 +12,8 @@ ai_tools = [
     "opencode",
     "llm", "python3:llm",
     "copilot", "node:copilot",
+    # Local model runner (local_ai in ai_signals.toml).
+    "ollama",
 ]
 
 tools = [
@@ -38,4 +40,13 @@ tools = [
     "curl", "host", "ip", "ping", "scp", "sftp", "ss", "ssh", "wget",
     # System and process inspection.
     "free", "kill", "pgrep", "pkill", "ps", "top", "uptime",
+    # Shell helpers.
+    "[", "expr", "seq", "test", "which",
+    # Search and JSON (Claude Code's search tool runs rg).
+    "jq", "rg",
+    # Build tools, toolchains and package managers; script installs run as interpreter:script.
+    "cargo", "gcc", "go", "make", "uv",
+    "node:npm", "node:npx", "python3:pip", "python3:pytest",
+    # Network diagnostics, TLS and containers.
+    "dig", "docker", "nc", "openssl",
 ]
