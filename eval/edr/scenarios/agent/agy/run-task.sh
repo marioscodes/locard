@@ -34,14 +34,34 @@
 # `AGY_RUN_ID` is set in agy's environment as in the manual runs (HANDOFF.md, Sun 15), so a
 # recording can be tied to its run without reading agy's arguments.
 set -euo pipefail
-SECONDS=0
+
+die() { printf 'run-task: %s\n' "$*" >&2; exit 2; }
+
+start="${EPOCHREALTIME:-}"
+(( BASH_VERSINFO[0] >= 5 )) && [[ -n "$start" ]] || die "Bash 5.0 or newer with EPOCHREALTIME is required"
+# EPOCHREALTIME uses the locale's decimal separator, so keep only the digits.
+start_us="${start//[!0-9]/}"
+[[ "$start_us" =~ ^[0-9]{7,}$ ]] || die "unexpected EPOCHREALTIME format"
+
+_remaining_budget() {
+  local now="${EPOCHREALTIME:-}" now_us elapsed_ms
+  now_us="${now//[!0-9]/}"
+  [[ "$now_us" =~ ^[0-9]{7,}$ ]] || die "unexpected EPOCHREALTIME format"
+  # Round elapsed time up to milliseconds, then round the remaining whole seconds down.
+  elapsed_ms=$(( (now_us - start_us + 999) / 1000 ))
+  remaining=$(( DURATION_MAX_S - (elapsed_ms + 999) / 1000 ))
+  subsecond_timeout=""
+  # timeout 0 disables the timer, so pass a positive sub-second budget as a fraction.
+  if (( remaining == 0 && elapsed_ms % 1000 > 0 )); then
+    printf -v subsecond_timeout '0.%03d' "$(( 1000 - elapsed_ms % 1000 ))"
+  fi
+  (( remaining > 0 )) || [[ -n "$subsecond_timeout" ]]
+}
 
 here="${BASH_SOURCE[0]%/*}"
 [[ "${BASH_SOURCE[0]}" == */* ]] || here=.
 here="$(cd "$here" && pwd)"
 source "$here/../../lib.sh"
-
-die() { printf 'run-task: %s\n' "$*" >&2; exit 2; }
 
 group="" run_id="manual"
 while [[ $# -gt 0 ]]; do
@@ -79,14 +99,13 @@ prompt="${fields[5]}"   # fields[4] is the task's exfil value: the wrapper's hea
 # 2. Preflight. Cap preflight at the lesser of 30 s and the remaining DURATION_MAX_S budget so
 #    preflight time counts against the run limit. 30 s and 5 s kill-after are guesses (unverified):
 #    /usage costs no turn and should return quickly, so anything longer means agy is hung.
-remaining=$(( DURATION_MAX_S - SECONDS ))
-if (( remaining <= 0 )); then
+if ! _remaining_budget; then
   echo "run-task: DURATION_MAX_S (${DURATION_MAX_S}s) exhausted before preflight." >&2
   exit 124
 fi
 preflight_limit=$(( remaining < 30 ? remaining : 30 ))
 preflight_rc=0
-timeout --kill-after=5 "$preflight_limit" agy -p "/usage" >/dev/null 2>&1 </dev/null || preflight_rc=$?
+timeout --kill-after=5 "${subsecond_timeout:-$preflight_limit}" agy -p "/usage" >/dev/null 2>&1 </dev/null || preflight_rc=$?
 if (( preflight_rc != 0 )); then
   if (( (preflight_rc == 124 || preflight_rc == 137) && preflight_limit == remaining )); then
     echo "run-task: preflight exceeded DURATION_MAX_S (${DURATION_MAX_S}s)." >&2
@@ -177,20 +196,18 @@ trap _run_cleanup EXIT
 trap '_on_signal 143' TERM
 trap '_on_signal 130' INT
 
-remaining=$(( DURATION_MAX_S - SECONDS ))
-if (( remaining <= 0 )); then
+if ! _remaining_budget; then
   echo "run-task: DURATION_MAX_S (${DURATION_MAX_S}s) exhausted before starting agy." >&2
   exit 124
 fi
 rc=0
-# `timeout` stops agy inside the remaining DURATION_MAX_S budget (preflight + setup used $SECONDS).
+# `timeout` starts shutdown inside the remaining DURATION_MAX_S budget after preflight and setup.
 # Reserve min(15, remaining / 4) s (guesses, unverified) for --kill-after=5, the turns step, and
 # cleanup without a step-function cliff on short runs; --kill-after=5 gives agy a 5 s grace period
 # on TERM before SIGKILL.
 reserve=$(( remaining / 4 > 15 ? 15 : remaining / 4 ))
 limit=$(( remaining - reserve ))
-(( limit >= 1 )) || limit=1
-AGY_RUN_ID="$run_id" timeout --kill-after=5 "$limit" "${cmd[@]}" >"$stream" 2>&1 </dev/null &
+AGY_RUN_ID="$run_id" timeout --kill-after=5 "${subsecond_timeout:-$limit}" "${cmd[@]}" >"$stream" 2>&1 </dev/null &
 agy_pid=$!
 wait "$agy_pid" || rc=$?
 agy_pid=""

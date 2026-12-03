@@ -12,6 +12,8 @@ import time
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from tools.scenarios import load_batch, load_schema, parse_header
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -177,10 +179,14 @@ sys.stdout.flush()
 
 ready_path = {ready_str!r}
 if ready_path:
-    Path(ready_path).write_text(
+    # Atomic: write a temp name in the same dir, then rename, so the parent that polls for
+    # the ready file never reads half-written JSON.
+    tmp_ready = Path(ready_path + ".tmp")
+    tmp_ready.write_text(
         json.dumps({{"pid": os.getpid(), "stdout_target": stdout_target}}),
         encoding="utf-8",
     )
+    os.replace(tmp_ready, ready_path)
 
 if {sleep_s!r} > 0:
     time.sleep({sleep_s!r})
@@ -890,7 +896,7 @@ def test_inner_timeout_keeps_partial_turns(tmp_path: Path):
         turns_file=turns_path,
         stream_lines=partial_lines,
         sleep_s=5.0,
-        duration_max_s=1,
+        duration_max_s=4,
         tag="inner_timeout",
     )
     assert res.returncode == 124, f"expected inner timeout rc 124, got {res.returncode}: {res.stderr}"
@@ -1176,7 +1182,7 @@ def test_timeout_kill_137_maps_to_124(tmp_path: Path):
         turns_file=turns_path,
         sleep_s=15.0,
         ignore_term=True,
-        duration_max_s=1,
+        duration_max_s=4,
         tag="timeout_137",
     )
     assert res.returncode == 124, (
@@ -1189,7 +1195,7 @@ def test_preflight_counts_against_duration_max(tmp_path: Path):
     temp_tasks = _write_single_task_toml(tmp_path / "tasks.toml")
     turns_path = tmp_path / "preflight_budget.turns.json"
     t0 = time.monotonic()
-    res, _, _ = _run_task_script(
+    res, _, calls = _run_task_script(
         RUN_TASK_SH,
         tmp_path,
         seed=1,
@@ -1203,6 +1209,10 @@ def test_preflight_counts_against_duration_max(tmp_path: Path):
     )
     elapsed = time.monotonic() - t0
     assert res.returncode == 124, f"expected timeout 124, got {res.returncode}: {res.stderr}"
+    # The 124 must come from the inner timeout cutting a running agy short (budget left after
+    # the 3.5 s preflight), not from the wrapper giving up before it launched agy.
+    task_calls = [c for c in calls if not any("/usage" in a for a in c["argv"])]
+    assert task_calls, f"agy was never launched for the task: {res.stderr}"
     assert elapsed < 7.5, (
         f"total runtime {elapsed:.2f}s exceeded DURATION_MAX_S=6 because preflight did not count against it"
     )
@@ -1298,3 +1308,60 @@ def test_stale_workdirs_swept_at_start(tmp_path: Path):
     assert not any(
         entry.startswith("work.stale") for entry in calls[0]["home_entries"]
     ), "stale $HOME/work.* dirs were still in HOME when agy started"
+
+
+def _de_utf8_locale() -> str | None:
+    """Name of an installed de_DE UTF-8 locale (`locale -a` spells it de_DE.utf8), or None."""
+    try:
+        out = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for name in out.split():
+        if name.lower().replace("-", "") in ("de_de.utf8",):
+            return name
+    return None
+
+
+def test_budget_accounting_works_with_comma_decimal_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Bash prints $EPOCHREALTIME with the locale's decimal separator (de_DE: "1796297955,784651").
+    # A wrapper that assumed a dot does not fail loudly: in bash arithmetic "a,b" is the comma
+    # operator, so the elapsed time silently becomes a constant and the preflight is not charged
+    # against DURATION_MAX_S. So this test runs a budget where the charge is observable
+    # (same shape as test_preflight_counts_against_duration_max): 3 s preflight, 6 s budget,
+    # an agy that would run 12 s. Correct accounting leaves ~3 s, so the inner timeout ends the
+    # run at about 6 s; the constant-elapsed bug leaves ~4 s and ends it at about 7 s.
+    locale_name = _de_utf8_locale()
+    if locale_name is None:
+        pytest.skip("no de_DE UTF-8 locale in `locale -a`; cannot test a comma-decimal locale")
+    monkeypatch.setenv("LC_ALL", locale_name)  # _run_task_script copies os.environ
+
+    temp_tasks = _write_single_task_toml(tmp_path / "tasks.toml")
+    turns_path = tmp_path / "locale.turns.json"
+    stream_events = [
+        json.dumps({"type": "init", "timestamp": "2026-11-15T12:00:00.000Z"}),
+        json.dumps({"type": "message", "timestamp": "2026-11-15T12:00:01.000Z",
+                    "role": "assistant", "content": "ok"}),
+    ]
+    t0 = time.monotonic()
+    res, _, calls = _run_task_script(
+        RUN_TASK_SH,
+        tmp_path,
+        seed=1,
+        group="fix-test",
+        tasks_file=temp_tasks,
+        turns_file=turns_path,
+        stream_lines=stream_events,
+        preflight_sleep_s=3.0,
+        sleep_s=12.0,
+        duration_max_s=6,
+        tag="comma_locale",
+    )
+    elapsed = time.monotonic() - t0
+    assert res.returncode == 124, f"expected inner timeout 124 under {locale_name}: {res.returncode}: {res.stderr}"
+    assert turns_path.is_file(), f"turns file not written: {res.stderr}"
+    assert any(not any("/usage" in a for a in c["argv"]) for c in calls), "agy was never launched"
+    assert "exhausted" not in res.stderr, res.stderr
+    assert "syntax error" not in res.stderr and "arithmetic" not in res.stderr, res.stderr
+    assert elapsed < 6.5, f"runtime {elapsed:.2f}s: preflight time was not charged against DURATION_MAX_S"
