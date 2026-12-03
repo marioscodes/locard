@@ -16,7 +16,6 @@ from sentinel_edr.pipeline import Pipeline
 EDR_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EDR_ROOT.parent
 COMPOSE_PATH = EDR_ROOT / "compose.yaml"
-ROOT_COMPOSE_PATH = REPO_ROOT / "docker-compose.yaml"
 DEMO_CONFIG_DIR = EDR_ROOT / "demo" / "config"
 MAIN_CONFIG_DIR = EDR_ROOT / "config"
 README_PATH = EDR_ROOT / "README.md"
@@ -32,12 +31,6 @@ def _load_compose() -> dict[str, Any]:
     assert isinstance(data, dict)
     return data
 
-
-def _load_root_compose() -> dict[str, Any]:
-    assert ROOT_COMPOSE_PATH.exists(), f"missing root compose file: {ROOT_COMPOSE_PATH}"
-    data = yaml.safe_load(ROOT_COMPOSE_PATH.read_text(encoding="utf-8"))
-    assert isinstance(data, dict)
-    return data
 
 
 def _command_str(service: dict[str, Any]) -> str:
@@ -159,27 +152,13 @@ def test_tracee_image_pinned() -> None:
     assert re.fullmatch(r"v?\d+\.\d+(?:\.\d+)*(?:-[A-Za-z0-9._-]+)?", tag) is not None
 
 
-def test_edr_reports_to_server() -> None:
-    services = _load_compose()["services"]
-    edr = services["edr"]
-
-    env = _env_dict(edr)
+def test_edr_runs_standalone_dry_run() -> None:
+    """Standalone repo: no server; edr prints each event as a JSON line (--dry-run)."""
+    edr = _load_compose()["services"]["edr"]
     cmd_str = _command_str(edr)
-    has_env_url = env.get("SENTINEL_EDR_SERVER_URL") == "http://server:8080"
-    has_cmd_url = re.search(r"--server-url(?:=|\s+)http://server:8080(?=\s|$)", cmd_str) is not None
-    assert has_env_url or has_cmd_url
-
-    edr_names = set(services)
-    if ROOT_COMPOSE_PATH.exists():
-        root_data = yaml.safe_load(ROOT_COMPOSE_PATH.read_text(encoding="utf-8")) or {}
-        for svc_name, svc in (root_data.get("services") or {}).items():
-            if svc_name in edr_names:
-                continue
-            deps = svc.get("depends_on")
-            dep_names = set(deps.keys()) if isinstance(deps, dict) else set(deps or [])
-            assert not (dep_names & edr_names), (
-                f"service {svc_name!r} in root docker-compose.yaml depends on EDR services {dep_names & edr_names}"
-            )
+    assert re.search(r"--dry-run(?=\s|$)", cmd_str) is not None
+    assert "--server-url" not in cmd_str
+    assert "SENTINEL_EDR_SERVER_URL" not in _env_dict(edr)
 
 
 def test_demo_overlay_marks_mock_ai(tmp_path: Path) -> None:
@@ -235,16 +214,6 @@ def test_readme_lists_each_capability() -> None:
         assert has_reason, f"README.md mentions {cap} without an explanation/reason"
 
 
-def test_no_service_name_clashes_with_root() -> None:
-    edr_services = set(_load_compose()["services"])
-    root_services = set((_load_root_compose().get("services") or {}))
-
-    clashes = edr_services & root_services
-    assert not clashes, f"EDR service names clash with root docker-compose.yaml: {sorted(clashes)}"
-    assert "edr-mock-ai" in edr_services
-    assert "mock-ai" not in edr_services
-
-
 def test_mock_name_used_consistently() -> None:
     sim = _load_compose()["services"]["agent-sim"]
     mock_url = _env_dict(sim).get("MOCK_AI_URL", "")
@@ -258,31 +227,13 @@ def test_mock_name_used_consistently() -> None:
     assert demo_rules.ai_destination_for("mock-ai") is None
 
 
-def test_edr_services_on_panopticon_net() -> None:
-    data = _load_compose()
-    services = data["services"]
-    for name in ("edr", "agent-sim", "edr-mock-ai"):
-        assert name in services, f"missing service {name!r}"
-        nets = services[name].get("networks")
-        if isinstance(nets, dict):
-            assert "panopticon-net" in nets, f"{name!r} must join panopticon-net"
-        else:
-            assert isinstance(nets, list) and "panopticon-net" in nets, (
-                f"{name!r} must join panopticon-net: {nets!r}"
-            )
-
-    root_data = _load_root_compose()
-    assert "networks" in data, "edr/compose.yaml must declare top-level networks"
-    assert data["networks"] == root_data.get("networks")
-
-
 def test_edr_runs_live_source_auto() -> None:
     edr = _load_compose()["services"]["edr"]
     cmd_str = _command_str(edr)
 
     assert re.search(r"\brun\b", cmd_str) is not None
     assert re.search(r"--source(?:=|\s+)auto(?=\s|$)", cmd_str) is not None
-    assert re.search(r"--server-url(?:=|\s+)http://server:8080(?=\s|$)", cmd_str) is not None
+    assert re.search(r"--dry-run(?=\s|$)", cmd_str) is not None
     assert "--source replay" not in cmd_str and "--source=replay" not in cmd_str
     assert "sleep infinity" not in cmd_str
     assert "while true" not in cmd_str
@@ -508,7 +459,9 @@ def test_replay_service_one_shot_and_named() -> None:
 
     cmd = _command_str(svc)
     assert re.search(r"--source(?:=|\s+)replay(?=\s|$)", cmd) is not None, cmd
-    assert re.search(r"--server-url(?:=|\s+)http://server:8080(?=\s|$)", cmd) is not None, cmd
+    assert re.search(r"--dry-run(?=\s|$)", cmd) is not None, cmd
+    assert "--server-url" not in cmd
+    assert "depends_on" not in svc, "edr-replay needs no server to wait for"
     match = re.search(r"--replay(?:=|\s+)(\S+)", cmd)
     assert match is not None, f"command missing --replay <file>: {cmd!r}"
     assert match.group(1) in _image_files(), (
@@ -605,8 +558,6 @@ def test_three_demo_mock_services() -> None:
         assert svc.get("pull_policy") == "never"
         assert _command_str(svc) == _command_str(reference)
         assert svc.get("sysctls") == reference.get("sysctls")
-        nets = svc.get("networks")
-        assert "panopticon-net" in (nets if isinstance(nets, (list, dict)) else [])
         for forbidden in ("privileged", "cap_add", "ports"):
             assert forbidden not in svc, f"{name} must not set {forbidden}"
 

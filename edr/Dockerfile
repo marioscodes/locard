@@ -29,4 +29,4 @@ ENV PYTHONPATH=/app \
 
 USER 1000:1000
 
-CMD ["python3", "-m", "sentinel_edr", "run", "--source", "replay", "--input-path", "/app/demo/replay/claude-taint-sample.ndjson", "--server-url", "http://server:8080"]
+CMD ["python3", "-m", "sentinel_edr", "run", "--source", "replay", "--input-path", "/app/demo/replay/claude-taint-sample.ndjson", "--dry-run"]

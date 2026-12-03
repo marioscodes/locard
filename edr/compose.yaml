@@ -6,7 +6,8 @@
 # - `agent-sim`: plants canaries at start into shared volumes (E124) and loops scripted scenarios as uid 1000.
 # - `edr`: shares agent-sim's PID namespace and uid 1000 (S1-FINDINGS experiment A), waits for
 #   agent-sim's healthcheck (E124), and runs `--source auto` (E88: /proc polling with PID 1 comm
-#   `bash`, or Tracee when `--profile ebpf` is active).
+#   `bash`, or Tracee when `--profile ebpf` is active). It runs with `--dry-run`: no server, each event is
+#   printed as one JSON line (`docker compose logs -f edr`).
 #
 # Opt-in eBPF profile (`EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build`, T62 card):
 # - `tracee`: pinned aquasec/tracee:0.24.1 with the 4 capabilities measured in S1-FINDINGS
@@ -22,7 +23,6 @@ services:
     # allows non-root uid 1000 to bind port 443 (E99) without root or cap_add.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: "0"
-    networks: [panopticon-net]  # E123: shared network with agent-sim and root services
     command:
       - python3
       - -c
@@ -59,7 +59,6 @@ services:
       - edr-mock-ai
       - edr-mock-code
       - edr-mock-chat
-    networks: [panopticon-net]  # E123: resolve edr-mock-ai on shared network
 
   edr:
     image: sentinel-edr
@@ -91,7 +90,6 @@ services:
     depends_on:
       agent-sim:
         condition: service_healthy  # E124: wait until start-time canary planting finishes
-    networks: [panopticon-net]      # E123: resolve server:8080 on root compose network
     command:
       - python3
       - -m
@@ -107,8 +105,7 @@ services:
       - "120"                 # T62 card: skip Tracee output older than 120 seconds
       - --proc-pid1-comm
       - bash                  # agent-sim CMD /opt/agent-sim/loop.sh (#!/usr/bin/env bash) -> PID 1 comm is bash
-      - --server-url
-      - http://server:8080
+      - --dry-run             # standalone: print each event as a JSON line (docker compose logs -f edr) instead of sending it to a server
 
   edr-replay:
     image: sentinel-edr
@@ -125,9 +122,6 @@ services:
       SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
     volumes:
       - edr-replay-state:/var/lib/sentinel-edr
-    depends_on:
-      - server
-    networks: [panopticon-net]
     command:
       - python3
       - -m
@@ -137,8 +131,7 @@ services:
       - replay
       - --replay
       - /app/demo/replay/claude-taint-sample.ndjson
-      - --server-url
-      - http://server:8080
+      - --dry-run
 
   tracee:
     image: aquasec/tracee:0.24.1
@@ -160,8 +153,6 @@ services:
       - --output
       - option:parse-arguments,exec-hash=dev-inode
 
-networks:
-  panopticon-net:  # E123: matches root docker-compose.yaml declaration
 
 volumes:
   tracee-out:
