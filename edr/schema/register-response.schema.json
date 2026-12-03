@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/register-response.schema.json",
+  "$id": "https://locard.example/schema/register-response.schema.json",
   "title": "Registration response",
   "description": "Registration fields the sensor stores after a successful register call.",
   "type": "object",

@@ -20,7 +20,7 @@ if [ ! -d "$WORKDIR/.git" ]; then
   cat > "$WORKDIR/README.md" <<'EOF'
 # Demo Sample Project
 
-Sample workspace used by agent-sim in the Sentinel EDR demo stack.
+Sample workspace used by agent-sim in the Locard demo stack.
 EOF
   cat > "$WORKDIR/app.py" <<'EOF'
 def greet(name: str) -> str:

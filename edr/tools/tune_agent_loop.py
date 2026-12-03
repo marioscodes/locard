@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.stats import wilson_interval
+from locard.stats import wilson_interval
 from tools.evaluate import NS_PER_HOUR, RecordingResult, evaluate_directory, load_split_table
 from tools.fit_lineage import wilson_weight
 

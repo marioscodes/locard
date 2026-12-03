@@ -31,12 +31,12 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from sentinel_edr.events import AnyEvent, ProcKey
+from locard.events import AnyEvent, ProcKey
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
 MS = 10**6
@@ -93,7 +93,7 @@ def _config(
 
 
 def _pipeline(cfg: Path) -> Any:
-    from sentinel_edr.pipeline import Pipeline
+    from locard.pipeline import Pipeline
 
     return Pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=cfg, detectors=None)
 

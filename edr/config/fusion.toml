@@ -1,6 +1,6 @@
 # Parameters for the fusion evidence ledger (task T24, E23 R4, E73, E93, E94).
 #
-# Read by sentinel_edr/fusion.py (load_fusion_config).
+# Read by locard/fusion.py (load_fusion_config).
 # Every parameter uses a [param] table with `value` and `source` stating whether it was
 # fitted on data or chosen by judgement (E91, E93).
 

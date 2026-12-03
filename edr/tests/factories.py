@@ -15,7 +15,7 @@ Times are small integers in "ns" so tests stay readable: fork(10, ...) means at 
 
 from __future__ import annotations
 
-from sentinel_edr.events import Connect, Dns, DnsAnswer, Exec, Exit, FileOpen, Fork
+from locard.events import Connect, Dns, DnsAnswer, Exec, Exit, FileOpen, Fork
 
 
 def _hdr(t: int, pid: int, start: int, tid: int | None = None, thread_start: int | None = None,

@@ -3,7 +3,7 @@
 Interface these tests assume (the implementer follows it; field names copy the existing ones in
 ``PipelineStats``, ``_RootState``, ``Ledger`` and ``report.Evidence``):
 
-- ``sentinel_edr/snapshot.py`` holds frozen dataclasses and one constant:
+- ``locard/snapshot.py`` holds frozen dataclasses and one constant:
   - ``MAX_SNAPSHOT_NODES`` (int, e.g. 50): the most nodes listed per root, root included.
   - ``Snapshot``: ``roots`` (tuple of ``RootSnapshot``, one per currently enrolled root, in no
     promised order), ``events`` (``stats.events``), ``enrolled_roots`` (``stats.enrolled_roots``,
@@ -16,7 +16,7 @@ Interface these tests assume (the implementer follows it; field names copy the e
     node records with at least ``key``; the root first, then its descendants, at most
     ``MAX_SNAPSHOT_NODES`` in all).
 - ``Pipeline.snapshot(now_ns: int) -> Snapshot``: changes nothing.
-- ``sentinel_edr/detectors/agent_loop.py`` gains ``LoopState`` (frozen dataclass: ``s`` the
+- ``locard/detectors/agent_loop.py`` gains ``LoopState`` (frozen dataclass: ``s`` the
   CUSUM statistic, ``h`` the alarm level from the config, ``window_count`` the spawns counted in
   the window that is still open, ``last_alarm_s`` float or None: S at the most recent alarm,
   before the reset to 0, ``last_alarm_ns`` int or None: that alarm's time; both None before any
@@ -38,18 +38,18 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.detectors.agent_loop import (
+from locard.detectors.agent_loop import (
     AgentLoopConfig,
     AgentLoopDetector,
     load_agent_loop_config,
 )
-from sentinel_edr.events import ProcKey
-from sentinel_edr.fusion import load_fusion_config
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import replay
-from sentinel_edr.replaying import iter_replay, replay_pipeline
-from sentinel_edr.snapshot import MAX_SNAPSHOT_NODES
-from sentinel_edr.stats import cusum_step, robust_z
+from locard.events import ProcKey
+from locard.fusion import load_fusion_config
+from locard.pipeline import Pipeline
+from locard.reader import replay
+from locard.replaying import iter_replay, replay_pipeline
+from locard.snapshot import MAX_SNAPSHOT_NODES
+from locard.stats import cusum_step, robust_z
 from tests.factories import connect, dns_answer, exec_, exit_, fork
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -170,7 +170,7 @@ def test_loop_state_matches_hand_computed_cusum_and_is_a_copy() -> None:
 
     assert det.state(root) is None  # never seen
 
-    from sentinel_edr.tree import ProcessTree
+    from locard.tree import ProcessTree
 
     tree = ProcessTree()
     tree.apply(exec_(t=1 * SEC, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))

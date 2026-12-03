@@ -111,7 +111,7 @@ Scripted sessions have no `label` field (tracee.sh drops it when `META_EXTRA` is
 
 1. Fetches the VM's recordings (if any) and **skips every run whose `edr/recordings/NAME.meta.json` says `outcome: ok`**. Runs that failed, timed out or were interrupted are planned again under the same name (see [Resuming](#resuming-and-leftovers)).
 2. **Restarts the VM** in the network mode of the first group (`NET_RESTRICT=1` for `restricted`), because it can't tell the current mode. Expect one restart at the start and one more each time the mode changes; runs are grouped so there is at most one change per mode.
-3. Runs `vm.sh sync`, so the VM has the same scenarios and `run-one.sh` as the laptop.
+3. Runs `vm.sh sync` to copy this checkout to `~/panopticon`, the VM path used by the [scenario runner](../../edr/tools/scenarios.py).
 4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`. By default (`--max-consecutive-failures 2`; `0` disables), the batch stops after 2 non-`ok` runs in a row, still runs the final `fetch`, and exits non-zero with the remaining runs marked `not run`.
 
 What happens when something goes wrong:
@@ -343,7 +343,6 @@ Same `SEED` twice gives the same commands and the same waits (`PACE=dry` output 
    EOF
    ```
    *Expect* (E27): `count-lines.py` and `greet.js` give **two lines with the same pid**: `/usr/bin/env` with argv `['/usr/bin/env', 'python3', ...]` (or `node`), then the interpreter (`/usr/bin/python3.12`, `/usr/bin/node`...). `py-unbuffered` gives argv `['/usr/bin/python3', '-u', '.../py-unbuffered', ...]`. `backup.sh` gives pathname `/usr/bin/bash`, `today` the resolved `/bin/sh` (`/usr/bin/dash` on Ubuntu). No pathname is the script itself. (The `cat notes/today.txt` line printed too is the script `today` at work, not an exec of it.) *If not:* report it; E27 needs revisiting.
-
 
 ## The fake AI endpoint (T11c)
 
@@ -610,7 +609,7 @@ replies never leave the VM. For `agent/agy/` runs, the runner's `turns` step cop
 
 ## Parallel VMs
 
-Split a large batch across 4 thin clones of the stopped dev VM (`MEM=3G`, `CPUS=2`, distinct `SSH_PORT` `2231`–`2234`, `FORWARDS=""` so host ports `3000`/`3100` don't collide). All clones share one read-only `clone-base.qcow2` in the source VM's folder and the shared SSH key in `$VM_HOME`:
+Split a large batch across 4 thin clones of the stopped dev VM (`MEM=3G`, `CPUS=2`, distinct `SSH_PORT` `2231`–`2234`). Use `FORWARDS=" "` (a single space) to keep only SSH forwarding. An empty value selects the default extra ports. All clones share one read-only `clone-base.qcow2` in the source VM's folder and the shared SSH key in `$VM_HOME`.
 
 ```bash
 ./dev/vm/vm.sh stop
@@ -618,10 +617,10 @@ for i in 1 2 3 4; do
   VM_NAME=panopticon ./dev/vm/vm.sh clone "vm$i"   # optional: --from SNAPSHOT; --rebase-base to rebuild base
 done
 
-VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
-VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
-VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
-VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/vm.sh start
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/vm.sh start
 
 for p in 1:2231 2:2232 3:2233 4:2234; do
   VM_NAME="vm${p%%:*}" SSH_PORT="${p#*:}" ./dev/vm/vm.sh wait
@@ -631,10 +630,10 @@ done
 Run one batch per clone (e.g. in separate terminals), keeping the same variables set because `scenarios.sh batch` restarts the VM when setting or switching `NET_RESTRICT`:
 
 ```bash
-VM_NAME=vm1 SSH_PORT=2231 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm1.toml
-VM_NAME=vm2 SSH_PORT=2232 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm2.toml
-VM_NAME=vm3 SSH_PORT=2233 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm3.toml
-VM_NAME=vm4 SSH_PORT=2234 FORWARDS="" MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm4.toml
+VM_NAME=vm1 SSH_PORT=2231 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm1.toml
+VM_NAME=vm2 SSH_PORT=2232 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm2.toml
+VM_NAME=vm3 SSH_PORT=2233 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm3.toml
+VM_NAME=vm4 SSH_PORT=2234 FORWARDS=" " MEM=3G CPUS=2 ./dev/vm/scenarios.sh batch eval/edr/batches/night-open-2-vm4.toml
 ```
 
 Each clone keeps its own fake-DNS state and `~/recordings`; `vm.sh fetch` from each writes into `edr/recordings/` (run names are unique per seed). When done, remove the clones (leaves the source VM, `clone-base.qcow2` and SSH key untouched):

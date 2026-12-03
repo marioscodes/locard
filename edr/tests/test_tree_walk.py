@@ -12,13 +12,13 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from sentinel_edr.events import ProcKey
-from sentinel_edr.report import Evidence, build_event
-from sentinel_edr.tree import ProcessTree
+from locard.events import ProcKey
+from locard.report import Evidence, build_event
+from locard.tree import ProcessTree
 from tests.factories import exec_, fork
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 EVENT_ID = "3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d"

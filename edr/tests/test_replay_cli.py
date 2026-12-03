@@ -1,4 +1,4 @@
-"""Tests for the `python -m sentinel_edr replay` CLI command (T20)."""
+"""Tests for the `python -m locard replay` CLI command (T20)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndj
 
 def _run_replay(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "sentinel_edr", "replay", *args],
+        [sys.executable, "-m", "locard", "replay", *args],
         cwd=EDR_ROOT,
         capture_output=True,
         text=True,
@@ -77,8 +77,8 @@ def test_thaw_command_reads_state_file(tmp_path: Path) -> None:
     import os
     import signal
 
-    from sentinel_edr.__main__ import thaw
-    from sentinel_edr.response import read_stat
+    from locard.__main__ import thaw
+    from locard.response import read_stat
 
     # Two real, live processes (this one and its parent) so the start-time check passes.
     pids = [os.getpid(), os.getppid()]

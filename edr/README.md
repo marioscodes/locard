@@ -1,66 +1,168 @@
-# Sentinel EDR Sensor (`edr/`)
+# Locard
 
-Linux process-level EDR sensor for detecting autonomous AI agents, sensitive-data taint flows to AI endpoints, and canary file access.
+Locard is a Linux process sensor. It detects autonomous AI agents by their process activity and flags access to canary files. It looks for possible data flows when sensitive file access is followed by a connection to an AI endpoint.
 
-## Running with Docker Compose
+<p align="center"><img src="../docs/assets/diagrams/edr-pipeline.svg" alt="Tracee, /proc polling, or a recording feeds the sensor. It builds a process tree, enrolls agents, and combines detector evidence into events for dry-run stdout or a compatible server." width="100%"></p>
 
-### Default stack (unprivileged)
+## Run it
 
-The default stack runs with **no root user, no `privileged`, no `cap_add`, no `pid: host`, and no published ports**:
+### Replay a recording
 
-```bash
-docker compose up --build
-```
-
-Run this from the repository root. The root `docker-compose.yaml` includes `edr/compose.yaml` and starts these services on `panopticon-net` alongside `server`, `db`, and `dashboard`.
-
-- `edr-mock-ai`: plain HTTP on port 443 (E99, E123) as non-root UID `1000` (using container-namespaced `net.ipv4.ip_unprivileged_port_start=0`, no host change), reusing `tools.fakeai.make_server` without TLS (renamed from `mock-ai` so it does not clash with the root Compose service).
-- `edr-mock-code`, `edr-mock-chat` (E173): two more copies of `edr-mock-ai` playing fictional services ("Demo Code Assistant", "Demo Chat Assistant"); `agent-sim` rotates its runs across all three.
-- `agent-sim`: plants decoy canary files at container start into the shared `agent-home` (`/home/agent`) and `canary-state` (`SENTINEL_EDR_STATE_DIR`) named volumes via `dev/vm/plant-canaries.sh`, marks itself healthy once planting finishes, and runs the `coding`, `taint`, `taint-via-tool`, `canary`, `taint-canary`, and `mcp` scenarios in a loop as UID `1000`.
-- `edr`: waits for `agent-sim` (`condition: service_healthy`), shares `agent-sim`'s PID namespace (`pid: "service:agent-sim"`) and UID (`1000:1000`, required by kernel `PTRACE_MODE_READ_FSCREDS` for unprivileged `/proc/<pid>/fd` readlink; see `docs/S1-FINDINGS.md`), mounts `agent-home` read-only at `/home/agent` and `canary-state` read-only at `/var/lib/sentinel-canaries`, keeps its own state (`state.json`) in a private writable `edr-state` volume, uses the demo config overlay (`SENTINEL_EDR_CONFIG=/app/demo/config`), and runs `--source auto --proc-pid1-comm bash` reporting to `http://server:8080`.
-- Canary manifest (E112, E125): `agent-sim` runs `python3 -m sentinel_edr canaries plant` (the package is copied into its image at `/opt/plant/edr`), which records every decoy it planted in `canaries.json` in its state dir. `edr` reads that file through `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json` and alarms only on decoys listed there whose inode still matches; a missing or corrupt manifest means no canary alarms and one warning. Without the variable the manifest is `<state_dir>/canaries.json`, as in the VM. `canaries plant` and `canaries remove` refuse to run on a corrupt manifest so they never overwrite the record of decoys on disk.
-- When eBPF is absent, `--source auto` selects `/proc` polling inside `agent-sim`'s PID namespace (emitting `"degraded: demo container only"`; opens and connects faster than the poll interval can be missed).
-
-### One-shot labelled replay
-
-The default stack also plays a labelled recording of a Claude agent reading a fake customer file. The taint finding appears under the `edr-replay-demo` sensor, registered as the seeded employee "Demo Workstation" (department Demo), so it is visibly demo data. The replay logs detections, runs through the recording once, and exits. The live `edr` sensor watches `agent-sim`, a scripted agent that gives the unprivileged demo something real to catch, so its data is demo data too: it registers as Demo Workstation on the demo laptop `demo-linux-01`, next to the agent team's `agent-headless` (E170, E171). Demo Workstation's policy is `block`, so the default demo is log-only; the freeze is opt-in (below).
-
-### Opt-in eBPF mode (`--profile ebpf`)
-
-Run this from the repository root to start Aqua Tracee (`aquasec/tracee:0.24.1`) for full host-wide kernel telemetry.
+From `edr/`, use Python 3.11 or later. Offline replay prints a summary for each Tracee NDJSON file.
 
 ```bash
-EDR_TRACEE_WAIT_S=15 docker compose --profile ebpf up --build
+python -m locard replay ../eval/edr/samples/*.ndjson
 ```
 
-Tracee writes NDJSON events to a regular file (`/out/tracee.ndjson`) on the shared `tracee-out` volume, which `edr` mounts read-only.
+```text
+lineage model not found: running without the lineage detector
+lineage model not found: running without the lineage detector
+../eval/edr/samples/claude-gif-sample.ndjson: events=2738 enrolled_roots=2 findings=[agent_loop=1, taint=1] payloads=2 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
+../eval/edr/samples/claude-taint-sample.ndjson: events=97 enrolled_roots=1 findings=[taint=1] payloads=1 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
+```
 
-The command allows up to 15 seconds for Tracee output at startup. Compose rejects output older than 120 seconds (T62 card). Check which source the sensor picked with `docker compose logs edr | grep "source: picked"`.
+### Watch a replay in the terminal
 
-After using the `ebpf` profile, run `docker compose --profile ebpf down -v` from the repository root to remove the `tracee-out` volume and clear stale output.
-
-> **Host `/proc` note:** Mounting host `/proc` read-only into `edr` is **not** enabled in Compose because Docker environments cannot guarantee `pid: host` or relaxed `/proc` permissions; host-wide visibility requires `--profile ebpf`.
-
-### Freeze in the ebpf stack (`EDR_PID_MODE=host`, T39c)
-
-Tracee runs with `pid: host` and reports host PIDs. By default `edr` lives in `agent-sim`'s PID namespace, so it cannot see `/proc/<host pid>` and cannot freeze anything; it logs one warning (`freeze target pid <pid> not visible in this PID namespace`) and the event is reported as `action_taken: logged`. (Cause inferred from the T39b VM logs, consistent with them but not separately proven.) To let `edr` freeze in the ebpf stack, opt into the freeze config and give it the host PID namespace, only when you ask:
+The TUI shows the agent tree, detector evidence, and emitted events as a recording plays. It needs the optional `tui` extra for Textual. Run this from `edr/`.
 
 ```bash
-EDR_CONFIG_DIR=/app/demo/config-freeze EDR_PID_MODE=host docker compose --profile ebpf up --build
+pip install -e '.[tui]'
+python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 ```
 
-`EDR_CONFIG_DIR` picks the sensor's config folder inside the image: `/app/demo/config` (default, log-only) or `/app/demo/config-freeze` (the same plus `freeze = true`, E171). Demo Workstation's seeded policy is already `block`, so with the freeze config the first canary or taint hit freezes at once.
+Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
 
-`compose.yaml` reads it as `pid: "${EDR_PID_MODE:-service:agent-sim}"` (Compose variable substitution with a default). Without `--profile ebpf` there is no Tracee file, so `--source auto` sees PID 1 = `systemd` instead of `bash` and refuses `/proc` polling (existing guard in `sources.pick_source`, per the T39c card), so nothing polls the whole host.
+![Terminal replay showing the agent tree, detector evidence, and emitted events](docs/tui-demo.gif)
 
-**Risk, in plain words.** `edr` runs as uid 1000, which on most Linux desktops is the person who is logged in. With `EDR_CONFIG_DIR=/app/demo/config-freeze` (`freeze = true`) and the server policy `block` (Demo Workstation's policy), a canary or taint hit by **your own** agent (for example Claude Code in your terminal) would stop it with `SIGSTOP`. The sensor only signals the agent's own chain, never PID 1 or itself (see Freeze response below).
+### Start the standalone Compose demo
 
-**Recovery** (any one of these):
-1. Set Demo Workstation's policy (its employee override on the Policies page) to `monitor`: the sensor resumes (`SIGCONT`) everything it froze. Changing the default policy is not enough, because the employee override wins (D6).
-2. `docker compose exec edr python -m sentinel_edr thaw` (from the repo root) (reads `frozen.json` in the state dir; subcommand in `sentinel_edr/__main__.py`).
-3. `kill -CONT <pid>` from your own shell.
+Run the Compose commands from the repository root.
 
-The default stack (no `EDR_CONFIG_DIR`, no `EDR_PID_MODE`) never freezes.
+```bash
+docker compose -f edr/compose.yaml up --build
+```
+
+- The default stack runs as a non-root user, without extra capabilities, the host PID namespace, or published ports.
+- `agent-sim` plants canary decoys at startup (E124). It loops through scripted scenarios across `edr-mock-ai`, `edr-mock-code`, and `edr-mock-chat` (E173). The mock services use plain HTTP on port 443 (E99, E123).
+- `edr` waits for canary planting, then runs `--source auto` in the same PID namespace and as the same user as `agent-sim`. It reads the shared decoys and manifest through read-only mounts and has its own writable state volume (E125, E127).
+- `edr-replay` plays the bundled Claude taint sample once and exits. Both `edr` and `edr-replay` run with `--dry-run` and print one JSON line per emitted detection event to stdout.
+
+```bash
+docker compose -f edr/compose.yaml logs -f edr
+```
+
+Within about a minute the live sensor reports the scripted agent reading the fake customer export and talking to a mock AI service (one line from a run on 3 Dec 2026):
+
+```json
+{"event_id": "795a98a9-c38e-4c3d-aa05-54456b485adc", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T18:19:22.299Z", "event_type": "taint_flow", "process": "python3:h_dedd88c9a010f596", "process_chain": ["bash:h_34d93f6eee716655", "python3:h_dedd88c9a010f596"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_dedd88c9a010f596 (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
+```
+
+`python3:h_dedd88c9a010f596` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`LOCARD_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
+
+### Opt in to eBPF
+
+```bash
+EDR_TRACEE_WAIT_S=15 docker compose -f edr/compose.yaml --profile ebpf up --build
+```
+
+The profile starts Aqua Tracee (`aquasec/tracee:0.24.1`) with host-wide process, file, and network telemetry. Tracee writes `/out/tracee.ndjson` on a shared volume that the sensor mounts read-only. This command lets the sensor wait up to 15 seconds for Tracee output. At startup, source selection rejects output whose modification time is more than 120 seconds old. Look for `source: picked` in the sensor logs.
+
+This command removes the demo volumes, including any saved Tracee output.
+
+```bash
+docker compose -f edr/compose.yaml --profile ebpf down -v
+```
+
+## Configuration
+
+For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults (E85). The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `LOCARD_CONFIG_DIR`, or `LOCARD_CONFIG`, in that order. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.
+
+| `sensor.toml` key | Environment variable | Purpose |
+|---|---|---|
+| `server_url` | `LOCARD_SERVER_URL` | Base URL of a compatible server. |
+| `state_dir` | `LOCARD_STATE_DIR` | Directory for registration and freeze state. |
+| `config_dir` | `LOCARD_CONFIG_DIR` | Configuration directory. |
+| `id_key_file` | `LOCARD_ID_KEY_FILE` | File holding the deployment identity key. |
+| `source` | `LOCARD_SOURCE` | Event source. |
+| `input_path` | `LOCARD_INPUT_PATH` | Tracee input or replay file. |
+| `reorder_ms` | `LOCARD_REORDER_MS` | How long to hold events for reordering, in milliseconds. |
+| `tick_s` | `LOCARD_TICK_S` | Sensor loop tick interval in seconds. |
+| `eof_drain_s` | `LOCARD_EOF_DRAIN_S` | Queue drain time limit in seconds at end of input. Set this in TOML or the environment. |
+| `heartbeat_s` | `LOCARD_HEARTBEAT_S` | Seconds between heartbeats. |
+| `http_timeout_s` | `LOCARD_HTTP_TIMEOUT_S` | HTTP request timeout in seconds. |
+| `prune_grace_s` | `LOCARD_PRUNE_GRACE_S` | Grace period in seconds for pruning exited processes. |
+| `dry_run` | `LOCARD_DRY_RUN` | Print events to stdout and skip server calls. |
+| `proc_min_gap_s` | `LOCARD_PROC_MIN_GAP_S` | Minimum gap between `/proc` polls in seconds. |
+| `proc_pid1_comm` | `LOCARD_PROC_PID1_COMM` | Expected PID 1 process name for `auto` to select `proc`. |
+| `canary_manifest` | `LOCARD_CANARY_MANIFEST` | Live decoy manifest, defaulting to `<state-dir>/canaries.json` (E112, E125). |
+
+The sensor also reads these variables.
+
+| Environment variable | Purpose |
+|---|---|
+| `LOCARD_CONFIG` | Config directory used by the rule loaders when no directory is passed. It also supplies the fallback directory for `sensor.toml`. |
+| `LOCARD_ID_KEY` | Deployment identity key. This takes precedence over the key file, which must have no group or other permissions (P5). |
+| `LOCARD_OS_USER` | OS user sent at registration. If unset, the client chooses the user with the lowest UID of at least 1000, skipping the `nobody` UID (E41). |
+| `LOCARD_ENROLL_CODE` | Optional enrollment code sent at registration when nonblank (P6). |
+
+Compose sets `LOCARD_STATE_DIR=/var/lib/locard` for `agent-sim` and both sensor services. Both sensor services receive a throwaway demo `LOCARD_ID_KEY` (override it from the host), `LOCARD_OS_USER=demo` and `LOCARD_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). Dry-run skips registration. Only live `edr` gets `LOCARD_CANARY_MANIFEST=/var/lib/locard-canaries/canaries.json`.
+
+| Compose variable | Effect |
+|---|---|
+| `EDR_CONFIG_DIR` | Sets `edr`'s `LOCARD_CONFIG`. It defaults to `/app/demo/config`, a copy of the base config with demo overrides (E74). `edr-replay` uses `/app/config`. |
+| `EDR_PID_MODE` | Sets `edr`'s PID namespace. It defaults to `service:agent-sim`. `host` gives the sensor the host PID namespace. |
+| `EDR_TRACEE_WAIT_S` | Sets `edr`'s `--tracee-wait-s`. It defaults to zero. |
+
+`--tracee-wait-s` and `--tracee-max-age-s` are command-line flags. See `python -m locard run --help`.
+
+## Talking to a server
+
+The sensor can send findings to a separately deployed server. Set `server_url` to its base URL and run with dry-run disabled. The wire schemas and examples define the payloads (P4).
+
+| HTTP call | What it does |
+|---|---|
+| `POST /api/agents/register` | Sends host and sensor metadata, including the enrollment code if set. The client saves the returned agent ID, credentials, and policy version in `state.json`. It reuses saved registration on startup. |
+| `POST /api/agents/{id}/heartbeat` | Sends status, time, and queue depth. The server replies with its policy version. |
+| `GET /api/agents/{id}/policy` | Reads the effective policy, including its mode and AI tool domains. The sensor checks for a changed version at heartbeat. |
+| `POST /api/events` | Sends batches of detection events. |
+
+The heartbeat, policy, and event calls use a bearer token. No file contents, prompts, or environment values from monitored processes are sent. Sensitive files are reported by label. The exact identities in `config/wire_identities.toml` stay readable. Other process names use keyed hashes when a deployment key is configured, or a placeholder when it is absent. A known prefix can stay readable (P5).
+
+## Event sources and degraded-mode limits
+
+- `tracee` reads live Tracee NDJSON from `--input-path` or stdin.
+- `proc` polls `/proc` and uses inotify for watched files.
+- `replay` reads `--replay` files at their recorded pace, with timestamps rebased to the current time (E87, E114).
+- `auto` prefers eligible Tracee input. It then tries a readable `/proc` whose PID 1 process name matches `--proc-pid1-comm`, then looks for replay files. In Compose, that name is `bash` from the simulator's entry script (E88, E111, E114).
+
+In the default demo, `/proc` polling sees the simulator's PID namespace. Brief processes, opens, and TCP connections can fall between polls. Model files can be missed if they are mapped and their descriptors close between polls. The source reads TCP socket tables and seeds only private or loopback IPs for configured AI domains. DNS packets and UDP traffic, including QUIC, are outside this source's view. Listed AI API key names in `/proc/<pid>/environ` can still supply an enrollment signal (E103, E108, E111).
+
+Inotify watches canary opens (`IN_OPEN`) and sensitive-file reads (`IN_ACCESS`). Memory-mapped reads can be missed. Inotify gives no PID, so the sensor attributes these hits to the sole live enrolled tree when it can identify one in the current scan. Otherwise it uses the container's root process (E101, E137, E168). Live canary rules use decoys listed in the manifest whose device and inode still match. If the manifest is missing or corrupt, the sensor logs a warning and has no active decoys (E112, E125).
+
+## Freeze response (E106)
+
+Freeze requires `[freeze]` with `value = true` in `response.toml` and a server returning `mode: block` (E131). Both the base config and the default demo config have freeze off. The opt-in overlay at `EDR_CONFIG_DIR=/app/demo/config-freeze` enables the local setting (E171). **Freeze cannot trigger in the Compose demo, even with that overlay.** `PolicyState` starts in `monitor` and stays there because `--dry-run` skips registration and policy fetching.
+
+Only `canary_touch` and `taint_flow` in an enrolled tree can trigger freeze. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal, then to descendants it can stop. The target PID must be visible to the sensor, which needs permission to signal it. The sensor guards PID 1, its own process and ancestors, and processes on the configured `protect` list. A successful response reports `action_taken: "blocked"`. This stops further activity after the event that triggered it.
+
+The sensor attempts to resume frozen processes with `SIGCONT` when policy leaves `block` or on a clean shutdown. To recover after a crash, use the same PID namespace and state directory as the sensor. The `thaw` command reads `frozen.json` there and checks process start times before resuming them (E113). Run this from `edr/` with the sensor's state directory in `state_dir`.
+
+```bash
+python -m locard thaw --state-dir "$state_dir"
+```
+
+## Tracee (`ebpf` profile) Capabilities and Risks
+
+Tracee runs **without** `privileged: true` using `--capabilities bypass=true` and the four capabilities verified in `edr/docs/EBPF-CAPABILITIES.md` (Experiment B). **Measured only on Ubuntu 24.04 / kernel 6.8**; other kernels or distributions may also require `BPF`, `PERFMON`, or `IPC_LOCK` (unverified).
+
+Measured in S1 (`edr/docs/EBPF-CAPABILITIES.md`, Experiment B): without `SYS_ADMIN`, Tracee 0.24.1 on kernel 6.8 dies with `createNewInnerMap ... operation not permitted`. The other capabilities are listed with the reasons recorded in the same file.
+
+| Capability | Why it is needed | Risk |
+|---|---|---|
+| `SYS_ADMIN` | Required for eBPF BTF lookup and inner-map creation (`policy.createNewInnerMap`) when Tracee runs with `--capabilities bypass=true` instead of full privileges. | **In practice close to `privileged`**: grants broad kernel and namespace administration, significantly increasing container-escape surface if Tracee is compromised. |
+| `SYS_RESOURCE` | Required by `initBPFProbes` to raise `RLIMIT_MEMLOCK` so eBPF maps and ring buffers can be locked in kernel memory. | Allows the container to raise resource limits and pin memory beyond default ulimits, creating a local memory-exhaustion (DoS) risk. |
+| `NET_ADMIN` | Required to attach `cgroup_skb` ingress/egress eBPF programs so `net_packet_dns` captures DNS answers for IP-to-domain attribution. | Grants control over network interfaces, routing, and cgroup socket filters within the container's network namespace. |
+| `SYSLOG` | Required so `/proc/kallsyms` exposes non-zero kernel symbol addresses to Tracee when attaching `security_file_open`, `security_socket_connect`, and `net_packet_dns`. | Exposes kernel symbol addresses (`kptr_restrict` bypass), weakening KASLR against local kernel exploitation if the container is compromised. |
 
 ## Results (held-out, scored once; see the E159 exposure note below)
 
@@ -126,16 +228,14 @@ Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export
 - Local-model aider never enrolled because a systemd `llama-server` service outside the agent's process tree opened the model.
 - In `/proc` mode, sensitive-file watches require an actual read (`IN_ACCESS`) and canaries count any open (`IN_OPEN`), but attribution is container-level because inotify gives no reader or opener PID.
 - Taint can lose a sensitive read if its helper process was pruned before the AI connection, because it looks up the reader in the current process tree.
-- After a long server outage, collection and policy checks can pause while the sensor sends the queued events.
-- An agent can stay frozen if policy changes to monitor during a restart, because automatic thaw needs to observe the switch from block in memory.
+- When connected to a server, after a long outage, collection and policy checks can pause while the sensor sends the queued events.
+- With a server, an agent can stay frozen if policy changes to monitor during a restart, because automatic thaw needs to observe the switch from block in memory.
 - Unconfirmed (B35): in the eBPF profile the sensor's self-exclusion uses its container PID while Tracee reports host PIDs, so the sensor's own magic-byte reads of model files could be attributed to it. No false `local_model` event appeared in the Thu 19 eBPF acceptance run, but that run may not open a model file at all.
-
-- The standalone EDR Compose file depends on a server defined by the root stack.
-- Early events can show a stale policy version because it updates at the first heartbeat.
+- When connected to a server, early events can show a stale policy version because it updates at the first heartbeat.
 - The status can appear healthy in `/proc` mode because it omits polling permission errors and does not flag container-only coverage.
 - A malformed canary manifest can leave decoys unmanaged because a missing canary list is treated as empty.
 
-After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a killed sensor never leaves an agent stopped.
+After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a sensor killed during that retry does not leave an agent stopped.
 
 ## Research (not shipped): vendor-blind detection (B31)
 
@@ -155,64 +255,6 @@ What this suggests: behaviour alone matched the vendor-aware config on Codex, an
 - **Scores of record.** Run 1 compared the primary and fallback. Runs 2 and 2b evaluated the frozen fallback variants on the same sessions, with 2b supplying the omitted vendor-only baseline. Run 3 was exploratory and supplies no figures here.
 - **Sample size.** These are small cohorts, especially the adversarial runs and private desktop sessions. Zero observed alarms still allow the rates shown by the upper bounds.
 
-## Sources
+## Evaluation sources
 
-Decisions and pre-registration: `edr/docs/DECISIONS.md` (E150-E170; ship rule E153, B25y/WorkspaceJoint E157/E161, exposure E159, round 2 E167, exclusion E169). Frozen configs and their hashes: `eval/edr/freeze-wed18/`. Task cards: `edr/docs/TASKS.md` (T58, T60, T65, T72-T75). Known limits not fixed before the freeze: `edr/docs/BACKLOG.md` (B32-B42). The per-run scoring reports and raw recordings stay off git (recordings are large and some are personal).
-
-
-## Tracee (`ebpf` profile) Capabilities and Risks
-
-Tracee runs **without** `privileged: true` using `--capabilities bypass=true` and the four capabilities verified in `docs/S1-FINDINGS.md` (Experiment B). **Measured only on Ubuntu 24.04 / kernel 6.8**; other kernels or distributions may also require `BPF`, `PERFMON`, or `IPC_LOCK` (unverified).
-
-Measured in S1 (`docs/S1-FINDINGS.md`, Experiment B): without `SYS_ADMIN`, Tracee 0.24.1 on kernel 6.8 dies with `createNewInnerMap ... operation not permitted`. The other capabilities are listed with the reasons recorded in the same file.
-
-| Capability | Why it is needed | Risk |
-|---|---|---|
-| `SYS_ADMIN` | Required for eBPF BTF lookup and inner-map creation (`policy.createNewInnerMap`) when Tracee runs with `--capabilities bypass=true` instead of full privileges. | **In practice close to `privileged`**: grants broad kernel and namespace administration, significantly increasing container-escape surface if Tracee is compromised. |
-| `SYS_RESOURCE` | Required by `initBPFProbes` to raise `RLIMIT_MEMLOCK` so eBPF maps and ring buffers can be locked in kernel memory. | Allows the container to raise resource limits and pin memory beyond default ulimits, creating a local memory-exhaustion (DoS) risk. |
-| `NET_ADMIN` | Required to attach `cgroup_skb` ingress/egress eBPF programs so `net_packet_dns` captures DNS answers for IP-to-domain attribution. | Grants control over network interfaces, routing, and cgroup socket filters within the container's network namespace. |
-| `SYSLOG` | Required so `/proc/kallsyms` exposes non-zero kernel symbol addresses to Tracee when attaching `security_file_open`, `security_socket_connect`, and `net_packet_dns`. | Exposes kernel symbol addresses (`kptr_restrict` bypass), weakening KASLR against local kernel exploitation if the container is compromised. |
-
-## Two details of the default stack
-
-- **Port 443 without root:** `edr-mock-ai` sets `net.ipv4.ip_unprivileged_port_start=0`. This sysctl applies only inside that container's network namespace, so the host kernel is unchanged; it lets the non-root UID `1000` bind port 443 (E99).
-- **PID 1 in `agent-sim` is `bash`:** the image runs `/opt/agent-sim/loop.sh` (`#!/usr/bin/env bash`), so `/proc/1/comm` is `bash`. That is why `edr` passes `--proc-pid1-comm bash`, which `--source auto` uses to decide that it is looking at `agent-sim`'s PID namespace and not a whole host.
-- **Enrollment code and SELinux:** `edr` gets `SENTINEL_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). `tracee`'s policy mount has the `:z` label so it works on SELinux hosts such as Fedora.
-
-## Event Sources (`--source`)
-
-- `tracee` — live Tracee eBPF NDJSON stream (`--input-path`).
-- `proc` — degraded mode: unprivileged `/proc` polling in `agent-sim`'s shared PID namespace plus `inotify` (`IN_OPEN` on planted canary files, `IN_ACCESS` reads on `sensitive.toml` files) (no eBPF, no extra capabilities).
-- `replay` — rebased live replay of recorded NDJSON files (`--replay PATH...`).
-- `auto` — chooses `tracee` if `--input-path` exists and passes any configured `--tracee-max-age-s` check. Set `--tracee-wait-s` to wait for eligible output at startup. Falls back to `proc` if `/proc/1/comm` matches `--proc-pid1-comm` (never polls a whole host `/proc`), then to `replay` if `--replay` files exist.
-
-## Degraded (`/proc`) Mode Limits and Blind Spots
-
-In degraded mode (`--source proc`, or `--source auto` without eBPF):
-
-- **Demo container scope:** `/proc` polling runs only inside `agent-sim`'s shared PID namespace (`pid: "service:agent-sim"`, matching UID for `fd/`, `exe`, and `environ`).
-- **Container-level attribution (canaries and sensitive reads):** in `/proc` mode, `inotify` attribution is container-level: `inotify` events (`IN_OPEN` on canaries, `IN_ACCESS` on sensitive files) do not identify the opening or reading PID, so the hit goes to the single live enrolled agent tree if there is exactly one, else to `agent-sim`'s root process (E101, E137, E168). We know the tree, never the reader. Reads through `mmap` raise no `IN_ACCESS` (inotify(7)).
-- **Short-lived processes, opens, and connects:** processes, file opens, and TCP connects shorter than the polling gap (50 ms to 1 s exponential backoff) are missed; the parent of a process whose parent never appeared in `/proc` is unknown.
-- **Memory-mapped model weights:** model weights that are `mmap`ped and then closed are missed (only open file descriptors in `/proc/<pid>/fd` are visible).
-- **UDP and QUIC traffic:** only TCP sockets in `SYN_SENT` or `ESTABLISHED` in `/proc/<pid>/net/tcp{,6}` are observed; UDP/QUIC and DNS packets are not visible.
-- **No DNS packets (public AI domains):** startup resolves AI domains with a 2 s timeout and seeds only private/loopback addresses (such as `edr-mock-ai`). Public AI endpoints in degraded mode enroll via listed AI API key variable names in `/proc/<pid>/environ`.
-- **Exec-time environment only:** `/proc/<pid>/environ` reflects the environment at `execve` time only; keys set later via `setenv` or loaded from config files are not seen in `environ`.
-- **`setproctitle`:** processes that rewrite `cmdline` via `setproctitle` trigger a synthetic `Exec` event on the next poll.
-
-## Freeze response (E106)
-
-The sensor is log-only by default. It freezes an agent only when **both** `response.toml` has `[freeze] value = true` (on only in the opt-in overlay `demo/config-freeze/response.toml`, selected with `EDR_CONFIG_DIR`; E171) **and** the server policy's mode is `block` (the dashboard switch). Only `canary_touch` and `taint_flow` inside an enrolled tree can trigger it: they are near-certain, while `agent_detected` is statistical and a wrong freeze stops someone's work. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal (e.g. `node:claude`), then to that process's children; it never touches anything above it, PID 1, itself or its parents, or the `protect` list in `response.toml`. The event is reported with `action_taken: "blocked"`. Tracee reports after the fact, so this contains the agent (stops what it does next); it does not prevent the first read or send. The processes are resumed (`SIGCONT`) when the policy leaves `block` and on a clean shutdown. If the sensor was killed while agents were frozen, run `python -m sentinel_edr thaw --state-dir D` (`D` = the sensor's state dir; it reads `D/frozen.json`). Known gap: if the policy fetch right after registration fails, the sensor assumes `monitor` until the server's next policy version bump, so `block` does not take effect until then.
-
-## Workspace enrollment and loop context
-
-Both options ship off in `config/behaviour.toml`; the demo overlay inherits it (E74). With
-`enabled = true`, a process can enroll after opening at least eight distinct
-source-like files read-only outside dependency directories and observing execs
-in three distinct child branches (an exec by a child or grandchild counts for that child's branch) within 30 seconds. The sensor can reconstruct
-detector history from up to 128 recent fork and exec events per candidate across
-256 roots, with a 30-second age limit.
-
-Set `loop_context = ["workspace"]` to add an unfitted 1.5 bits to the first
-agent-loop finding per root image with qualifying workspace context. Vendor
-enrollment also supports this adjustment when the root meets the same rule.
-The demo activation gates are recorded in E157 and E161.
+Decisions and pre-registration are in `edr/docs/DECISIONS.md` (E150-E170; ship rule E153, B25y/WorkspaceJoint E157/E161, exposure E159, round 2 E167, exclusion E169). Frozen configs and their hashes are in `eval/edr/freeze-wed18/`. Known limits not fixed before the freeze are in `edr/docs/BACKLOG.md` (B32-B42). The per-run scoring reports and raw recordings stay off git (recordings are large and some are personal).

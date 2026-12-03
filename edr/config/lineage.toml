@@ -1,6 +1,6 @@
 # Parameters for the process-lineage detector (task T38, E23 R4, E104, E122).
 #
-# Read by sentinel_edr/detectors/lineage.py (load_lineage_config).
+# Read by locard/detectors/lineage.py (load_lineage_config).
 # Every parameter uses a [param] table with `value` and `source` stating whether it was
 # fitted on data or chosen by judgement (E91).
 # Fitting parameters (`alpha`, `vocab_cap`) belong to tools/fit_lineage.py (`alpha` is

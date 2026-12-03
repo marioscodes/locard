@@ -2,7 +2,7 @@
 #
 # Read by edr/tools/fakeai.py (load_domains) and, through it, by dev/vm/fakeai-setup.sh, which
 # renders the dnsmasq config, the systemd-resolved drop-in and the certificate's names from it.
-# Also read by sentinel_edr/enroll.py (enrollment, taint destinations, ai_tool vendor).
+# Also read by locard/enroll.py (enrollment, taint destinations, ai_tool vendor).
 #
 # Rules, checked by load_domains():
 #   - every address is inside 127.10.0.0/16 (all of 127.0.0.0/8 is loopback on Linux, so these

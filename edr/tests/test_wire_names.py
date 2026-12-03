@@ -4,7 +4,7 @@ Card: planning/P5-identity-hmac.md (the 14 approved test items; item numbers are
 
 Interface the implementer must follow (the tests below rely on it):
 
-- New module ``sentinel_edr/wire_names.py``:
+- New module ``locard/wire_names.py``:
   - ``TOKEN_HEX_DIGITS = 16``.
   - ``pseudonymise(identity: str, key: bytes | None, known: frozenset[str]) -> str``.
     Known identity (in ``known``, or the placeholder ``"unknown"``) -> returned unchanged.
@@ -18,7 +18,7 @@ Interface the implementer must follow (the tests below rely on it):
     from ``config_dir`` (which replaces it, not extends it). A malformed entry (not a
     non-empty string) is skipped; one ``logging`` WARNING per file, however many entries are bad.
   - ``load_key(env: Mapping[str, str], key_file: Path | None) -> bytes | None``:
-    ``env["SENTINEL_EDR_ID_KEY"]`` (UTF-8) wins over the file (raw bytes, one trailing
+    ``env["LOCARD_ID_KEY"]`` (UTF-8) wins over the file (raw bytes, one trailing
     ``\\n`` stripped). ``None`` when neither is set. ``ValueError`` for a key under 32 bytes
     (env or file) and for a key file with any group/other permission bit; the message never
     contains key material.
@@ -36,16 +36,16 @@ Interface the implementer must follow (the tests below rely on it):
   - Local state keeps plain names: tree identities, ``Pipeline.snapshot()`` node identities,
     ``root.identity`` and ``root.chain``, and the lineage model.
 - Settings: new field ``Settings.id_key_file: Path | None = None`` (CLI ``--id-key-file``,
-  env ``SENTINEL_EDR_ID_KEY_FILE``, ``sensor.toml`` key ``id_key_file``). There is NO
+  env ``LOCARD_ID_KEY_FILE``, ``sensor.toml`` key ``id_key_file``). There is NO
   ``id_key`` field and NO ``--id-key`` flag.
-- ``python -m sentinel_edr run`` (``__main__._cmd_run``) builds ``wire_name`` as
+- ``python -m locard run`` (``__main__._cmd_run``) builds ``wire_name`` as
   ``pseudonymise`` with ``load_key(os.environ, settings.id_key_file)`` and
   ``load_known(settings.config_dir)`` and passes it to ``Pipeline`` (so ``--dry-run`` prints
   the wire form):
   - key refused (``ValueError`` from ``load_key``): live mode returns exit code 2 with one
     ``error: ...`` line on stderr and never calls ``runner.run``; ``--dry-run`` logs one
     WARNING and continues WITHOUT a key (``<interpreter>:?`` / ``?``).
-  - no key at all: one WARNING whose message contains ``SENTINEL_EDR_ID_KEY``, then runs
+  - no key at all: one WARNING whose message contains ``LOCARD_ID_KEY``, then runs
     with the no-key behaviour (live and dry-run alike).
 
 Token vector (item 2), computed once with the standard library::
@@ -69,20 +69,20 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.detectors.lineage import LineageConfig, LineageDetector, LineageModel
-from sentinel_edr.events import ProcKey
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import replay
-from sentinel_edr.replaying import iter_replay, replay_pipeline
-from sentinel_edr.settings import add_settings_arguments, load_settings
-from sentinel_edr.tree import ProcessTree
+from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
+from locard.detectors.base import Finding
+from locard.detectors.lineage import LineageConfig, LineageDetector, LineageModel
+from locard.events import ProcKey
+from locard.pipeline import Pipeline
+from locard.reader import replay
+from locard.replaying import iter_replay, replay_pipeline
+from locard.settings import add_settings_arguments, load_settings
+from locard.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
@@ -119,7 +119,7 @@ VALIDATOR = _validator()
 
 
 def _pseudonymise() -> Any:
-    from sentinel_edr.wire_names import pseudonymise
+    from locard.wire_names import pseudonymise
 
     return pseudonymise
 
@@ -232,7 +232,7 @@ def test_unknown_bare_identity_becomes_a_bare_token() -> None:
 
 
 def test_token_digits_constant_is_16() -> None:
-    from sentinel_edr.wire_names import TOKEN_HEX_DIGITS
+    from locard.wire_names import TOKEN_HEX_DIGITS
 
     assert TOKEN_HEX_DIGITS == 16
 
@@ -433,10 +433,10 @@ def test_no_key_events_still_validate_and_hide_names() -> None:
 @pytest.fixture
 def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Run ``main(["run", ...])`` on the GIF sample, instantly (no 1x replay clock), no server."""
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
-    for var in ("SENTINEL_EDR_ID_KEY", "SENTINEL_EDR_ID_KEY_FILE", "SENTINEL_EDR_CONFIG",
-                "SENTINEL_EDR_CONFIG_DIR"):
+    for var in ("LOCARD_ID_KEY", "LOCARD_ID_KEY_FILE", "LOCARD_CONFIG",
+                "LOCARD_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(main_mod, "replay_source", lambda paths, **kw: iter(replay(paths[0])))
     calls: list[Any] = []
@@ -484,7 +484,7 @@ def test_no_key_logs_exactly_one_startup_warning_and_still_runs(
 
     assert rc == 0
     warnings = [r for r in caplog.records
-                if r.levelno == logging.WARNING and "SENTINEL_EDR_ID_KEY" in r.getMessage()]
+                if r.levelno == logging.WARNING and "LOCARD_ID_KEY" in r.getMessage()]
     assert len(warnings) == 1
     payloads = _stdout_payloads(capsys)
     assert payloads
@@ -498,28 +498,28 @@ def test_no_key_logs_exactly_one_startup_warning_and_still_runs(
 
 
 def test_env_key_beats_key_file(tmp_path: Path) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     key_file = _key_file(tmp_path, OTHER_KEY)
-    assert load_key({"SENTINEL_EDR_ID_KEY": KEY.decode()}, key_file) == KEY
+    assert load_key({"LOCARD_ID_KEY": KEY.decode()}, key_file) == KEY
 
 
 def test_key_file_is_raw_bytes_with_one_trailing_newline_stripped(tmp_path: Path) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     assert load_key({}, _key_file(tmp_path, KEY + b"\n")) == KEY
     assert load_key({}, _key_file(tmp_path, KEY, name="no-newline.key")) == KEY
 
 
 def test_no_key_source_gives_none() -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     assert load_key({}, None) is None
 
 
 @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660, 0o666, 0o607])
 def test_key_file_with_group_or_other_bits_is_refused(tmp_path: Path, mode: int) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     path = _key_file(tmp_path, LONG_KEY_TEXT.encode(), mode)
     with pytest.raises(ValueError) as exc_info:
@@ -529,24 +529,24 @@ def test_key_file_with_group_or_other_bits_is_refused(tmp_path: Path, mode: int)
 
 @pytest.mark.parametrize("mode", [0o600, 0o400])
 def test_key_file_with_owner_only_bits_is_accepted(tmp_path: Path, mode: int) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     assert load_key({}, _key_file(tmp_path, KEY, mode)) == KEY
 
 
 def test_short_env_key_is_refused_without_echoing_it() -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     short = "short-secret-31-bytes-xxxxxxxxx"[:31]
     assert len(short.encode()) == 31
     with pytest.raises(ValueError) as exc_info:
-        load_key({"SENTINEL_EDR_ID_KEY": short}, None)
+        load_key({"LOCARD_ID_KEY": short}, None)
     assert short not in str(exc_info.value)
-    assert load_key({"SENTINEL_EDR_ID_KEY": "k" * 32}, None) == b"k" * 32  # 32 bytes is the minimum
+    assert load_key({"LOCARD_ID_KEY": "k" * 32}, None) == b"k" * 32  # 32 bytes is the minimum
 
 
 def test_short_key_file_is_refused_without_echoing_it(tmp_path: Path) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     short = b"short-file-secret-0123456789"
     assert len(short) < 32
@@ -558,7 +558,7 @@ def test_short_key_file_is_refused_without_echoing_it(tmp_path: Path) -> None:
 def test_live_mode_refuses_a_short_key(
     cli: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("SENTINEL_EDR_ID_KEY", "too-short-secret")
+    monkeypatch.setenv("LOCARD_ID_KEY", "too-short-secret")
     rc = cli(dry_run=False)
 
     assert rc == 2
@@ -585,14 +585,14 @@ def test_dry_run_with_a_refused_key_warns_and_runs_without_a_key(
     cli: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setenv("SENTINEL_EDR_ID_KEY", "too-short-secret")
+    monkeypatch.setenv("LOCARD_ID_KEY", "too-short-secret")
     with caplog.at_level(logging.WARNING):
         rc = cli()
 
     assert rc == 0
     assert len(cli.calls) == 1
     assert "too-short-secret" not in caplog.text
-    assert any(r.levelno == logging.WARNING and "SENTINEL_EDR_ID_KEY" in r.getMessage()
+    assert any(r.levelno == logging.WARNING and "LOCARD_ID_KEY" in r.getMessage()
                for r in caplog.records)
     out = capsys.readouterr().out
     assert "bash:?" in out and "run-task" not in out
@@ -614,9 +614,9 @@ def test_settings_have_id_key_file_from_cli_env_and_toml(tmp_path: Path) -> None
 
     assert load_settings([], {}, None).id_key_file is None
     assert load_settings(["--id-key-file", str(path)], {}, None).id_key_file == path
-    assert load_settings([], {"SENTINEL_EDR_ID_KEY_FILE": str(path)}, None).id_key_file == path
+    assert load_settings([], {"LOCARD_ID_KEY_FILE": str(path)}, None).id_key_file == path
     assert load_settings([], {}, toml).id_key_file == tmp_path / "from-toml.key"
-    assert load_settings(["--id-key-file", str(path)], {"SENTINEL_EDR_ID_KEY_FILE": "/x"}, toml).id_key_file == path
+    assert load_settings(["--id-key-file", str(path)], {"LOCARD_ID_KEY_FILE": "/x"}, toml).id_key_file == path
 
 
 # --- item 9 -----------------------------------------------------------------------------------
@@ -626,7 +626,7 @@ def test_key_never_appears_in_logs_output_or_events(
     cli: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setenv("SENTINEL_EDR_ID_KEY", LONG_KEY_TEXT)
+    monkeypatch.setenv("LOCARD_ID_KEY", LONG_KEY_TEXT)
     with caplog.at_level(logging.DEBUG):
         assert cli() == 0
 
@@ -653,7 +653,7 @@ def test_key_file_content_never_appears_in_logs_output_or_events(
 def test_repr_of_settings_has_no_key_material(tmp_path: Path) -> None:
     from dataclasses import fields
 
-    env = {"SENTINEL_EDR_ID_KEY": LONG_KEY_TEXT}
+    env = {"LOCARD_ID_KEY": LONG_KEY_TEXT}
     settings = load_settings(["--id-key-file", str(tmp_path / "id.key")], env, None)
 
     assert LONG_KEY_TEXT not in repr(settings)
@@ -673,11 +673,11 @@ def test_id_key_is_not_a_cli_flag() -> None:
 
 
 def test_error_message_for_a_refused_key_does_not_contain_the_key(tmp_path: Path) -> None:
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     secret = "abcdefghij-0123456789-short"  # under 32 bytes
     with pytest.raises(ValueError) as exc_info:
-        load_key({"SENTINEL_EDR_ID_KEY": secret}, None)
+        load_key({"LOCARD_ID_KEY": secret}, None)
     assert secret not in str(exc_info.value)
     assert secret not in repr(exc_info.value)
 
@@ -686,7 +686,7 @@ def test_error_message_for_a_refused_key_does_not_contain_the_key(tmp_path: Path
 
 
 def test_load_known_reads_the_package_config() -> None:
-    from sentinel_edr.wire_names import load_known
+    from locard.wire_names import load_known
 
     known = load_known()
     assert isinstance(known, frozenset)
@@ -695,7 +695,7 @@ def test_load_known_reads_the_package_config() -> None:
 
 
 def test_load_known_with_config_dir_replaces_the_package_list(tmp_path: Path) -> None:
-    from sentinel_edr.wire_names import load_known
+    from locard.wire_names import load_known
 
     (tmp_path / "wire_identities.toml").write_text(
         'ai_tools = ["node:myagent"]\ntools = ["mytool"]\n', encoding="utf-8"
@@ -709,7 +709,7 @@ def test_load_known_with_config_dir_replaces_the_package_list(tmp_path: Path) ->
 def test_load_known_skips_malformed_entries_with_one_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.wire_names import load_known
+    from locard.wire_names import load_known
 
     (tmp_path / "wire_identities.toml").write_text(
         'ai_tools = ["node:myagent", 42]\ntools = ["mytool", "", 7]\n', encoding="utf-8"
@@ -723,7 +723,7 @@ def test_load_known_skips_malformed_entries_with_one_warning(
 
 
 def test_load_known_clean_file_logs_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from sentinel_edr.wire_names import load_known
+    from locard.wire_names import load_known
 
     (tmp_path / "wire_identities.toml").write_text('ai_tools = ["node:a"]\ntools = ["b"]\n', encoding="utf-8")
     with caplog.at_level(logging.WARNING):
@@ -737,14 +737,14 @@ def test_load_known_clean_file_logs_no_warning(tmp_path: Path, caplog: pytest.Lo
 def test_dry_run_prints_the_wire_form(
     cli: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("SENTINEL_EDR_ID_KEY", KEY.decode())
+    monkeypatch.setenv("LOCARD_ID_KEY", KEY.decode())
     assert cli() == 0
 
     payloads = _stdout_payloads(capsys)
     assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
     # The CLI uses the shipped allowlist, where `bash` is known (P5b: its prefix is kept) but
     # `bash:run-task` is not, so the script name is tokenised.
-    from sentinel_edr.wire_names import load_known
+    from locard.wire_names import load_known
 
     expected = _pseudonymise()("bash:run-task", KEY, load_known())
     assert expected.startswith("bash:h_")

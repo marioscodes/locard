@@ -1,6 +1,6 @@
 # Parameters for the agent-loop CUSUM detector (task T23, E23 R4, E73, E75, E78, E91).
 #
-# Read by sentinel_edr/detectors/agent_loop.py (load_agent_loop_config).
+# Read by locard/detectors/agent_loop.py (load_agent_loop_config).
 # Every parameter uses a [param] table with `value` and `source` stating whether it was
 # fitted on data or chosen by judgement (E91).
 

@@ -7,10 +7,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 import pytest
 from referencing import Registry, Resource
 
-from sentinel_edr.report import Evidence, build_event
+from locard.report import Evidence, build_event
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 AGENT_EVENT_SCHEMA = json.loads((SCHEMAS / "event.schema.json").read_text())
 SCHEMA_PROPERTIES = set(AGENT_EVENT_SCHEMA["properties"])
 

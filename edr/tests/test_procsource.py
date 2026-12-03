@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.procsource (T30 card in docs/TASKS.md, E79, E88, E100, E101)."""
+"""Tests for locard.procsource (T30 card in docs/TASKS.md, E79, E88, E100, E101)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ from typing import Any
 
 import pytest
 
-from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, Connect, Exec, Exit, FileOpen, Fork, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.sources import SourceStats
-from sentinel_edr.tree import ProcessTree
+from locard.enroll import Enrollment, Signal, load_ai_signal_rules
+from locard.events import AnyEvent, Connect, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.netmap import NetMap
+from locard.pipeline import Pipeline
+from locard.sources import SourceStats
+from locard.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 _TCP_HEADER = (
@@ -35,7 +35,7 @@ _TCP6_HEADER = (
 
 
 class _StopPolls(Exception):
-    """Sentinel raised by the fake sleep callback to stop the infinite poll loop."""
+    """Marker exception raised by the fake sleep callback to stop the infinite poll loop."""
 
 
 # Where the fake clock starts (seconds since 1970). Poll k happens at this plus the sleeps so far.
@@ -54,7 +54,7 @@ class _FakeClock:
 
 
 def _proc_source(*args: Any, **kwargs: Any) -> Any:
-    from sentinel_edr.procsource import proc_source
+    from locard.procsource import proc_source
 
     return proc_source(*args, **kwargs)
 
@@ -502,7 +502,7 @@ def test_unreadable_proc_entry_is_skipped(tmp_path: Path) -> None:
 
 
 def test_auto_prefers_tracee_then_proc_then_replay(tmp_path: Path) -> None:
-    from sentinel_edr.sources import pick_source
+    from locard.sources import pick_source
 
     tracee_file = tmp_path / "tracee.ndjson"
     tracee_file.write_text("", encoding="utf-8")
@@ -603,7 +603,7 @@ def test_seeded_ai_domain_enrolls_on_connect() -> None:
 
 
 def test_inotify_canary_open_gives_canary_event(tmp_path: Path) -> None:
-    from sentinel_edr.procsource import InotifyCanaryWatch
+    from locard.procsource import InotifyCanaryWatch
 
     canary_file = tmp_path / "credentials.old"
     canary_file.write_text("AKIAFAKE000000000000\n", encoding="utf-8")
@@ -648,7 +648,7 @@ def test_inotify_canary_open_gives_canary_event(tmp_path: Path) -> None:
 
 
 def test_env_key_name_enrolls(tmp_path: Path) -> None:
-    from sentinel_edr.events import EnvKey
+    from locard.events import EnvKey
 
     secret = "sk-secret-value-do-not-leak"
     proc_root = tmp_path / "proc"
@@ -1115,15 +1115,15 @@ def test_container_root_ignores_sensor_family(tmp_path: Path) -> None:
     _bash(proc_root, 20, ppid=1, starttime=5100)
     _write_proc_entry(
         proc_root, 40, ppid=0, starttime=1000, comm="sh",
-        argv=["/bin/sh", "-c", "uv run python -m sentinel_edr run"], exe="/bin/sh",
+        argv=["/bin/sh", "-c", "uv run python -m locard run"], exe="/bin/sh",
     )  # fmt: skip
     _write_proc_entry(
         proc_root, 41, ppid=40, starttime=1100, comm="uv",
-        argv=["uv", "run", "python", "-m", "sentinel_edr", "run"], exe="/usr/local/bin/uv",
+        argv=["uv", "run", "python", "-m", "locard", "run"], exe="/usr/local/bin/uv",
     )  # fmt: skip
     _write_proc_entry(
         proc_root, 42, ppid=41, starttime=1200, comm="python",
-        argv=["python", "-m", "sentinel_edr", "run"], exe="/usr/bin/python3.11",
+        argv=["python", "-m", "locard", "run"], exe="/usr/bin/python3.11",
     )  # fmt: skip
     _write_proc_entry(
         proc_root, 43, ppid=42, starttime=1300, comm="getent",
@@ -1146,8 +1146,8 @@ def test_container_root_ignores_sensor_family(tmp_path: Path) -> None:
 
 
 def test_env_names_filtered_to_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.config import ENV_VAR as config_env_var
-    from sentinel_edr.events import EnvKey
+    from locard.config import ENV_VAR as config_env_var
+    from locard.events import EnvKey
 
     # The rules are the shipped config/ai_signals.toml, which lists OPENAI_API_KEY ([env_key.openai]).
     monkeypatch.delenv(config_env_var, raising=False)
@@ -1212,7 +1212,7 @@ def _rules_with_domains(tmp_path: Path, file_name: str, domains: list[str]) -> A
 
 
 def test_seed_only_private_addresses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.procsource import seed_ai_domains
+    from locard.procsource import seed_ai_domains
 
     # E108 (A): seed a name only when it resolves to a private or loopback address
     # (RFC 1918, 127/8, ::1, fc00::/7). The resolver seam is socket.getaddrinfo, as in d204082.
@@ -1268,7 +1268,7 @@ def _fake_proc_with_pid1(tmp_path: Path, dir_name: str, pid1_comm: str) -> Path:
 def test_auto_picks_proc_only_in_shared_namespace(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.sources import pick_source
+    from locard.sources import pick_source
 
     # E111 (2). `proc_pid1_comm` is the settings name in E111; pick_source takes it under the
     # same name (the test writer's reading: E102's signature has no parameter for it yet).
@@ -1320,7 +1320,7 @@ def test_auto_picks_proc_only_in_shared_namespace(
 
 
 def test_auto_can_pick_replay(tmp_path: Path) -> None:
-    from sentinel_edr.sources import pick_source
+    from locard.sources import pick_source
 
     replay_file = tmp_path / "sample.ndjson"
     replay_file.write_text("", encoding="utf-8")
@@ -1347,10 +1347,10 @@ def test_auto_can_pick_replay(tmp_path: Path) -> None:
 
 
 def test_min_gap_from_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
-    # E85: every setting is also SENTINEL_EDR_<FIELD>; the field is `proc_min_gap_s` (card).
-    monkeypatch.setenv("SENTINEL_EDR_PROC_MIN_GAP_S", "0.25")
+    # E85: every setting is also LOCARD_<FIELD>; the field is `proc_min_gap_s` (card).
+    monkeypatch.setenv("LOCARD_PROC_MIN_GAP_S", "0.25")
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     def spy_proc_source(*args: Any, **kwargs: Any) -> Iterator[AnyEvent | None]:
@@ -1374,8 +1374,8 @@ def test_resolve_canary_paths_skips_unreadable(tmp_path: Path) -> None:
     if os.geteuid() == 0:
         pytest.skip("running as root ignores chmod 000")
 
-    from sentinel_edr.canary import CanaryRules
-    from sentinel_edr.procsource import resolve_canary_paths
+    from locard.canary import CanaryRules
+    from locard.procsource import resolve_canary_paths
 
     locked_dir = tmp_path / "locked"
     locked_dir.mkdir()
@@ -1401,8 +1401,8 @@ def test_resolve_canary_paths_skips_unreadable(tmp_path: Path) -> None:
 def test_proc_canary_watch_uses_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sentinel_edr.canary import kernel_dev
-    from sentinel_edr.procsource import build_canary_watch
+    from locard.canary import kernel_dev
+    from locard.procsource import build_canary_watch
 
     cfg_dir = tmp_path / "cfg"
     cfg_dir.mkdir()
@@ -1487,11 +1487,11 @@ def test_proc_canary_watch_uses_manifest(
 def test_run_live_reads_state_dir_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    monkeypatch.setenv("SENTINEL_EDR_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("LOCARD_STATE_DIR", str(state_dir))
 
     pipeline_kwargs: list[dict[str, Any]] = []
     watch_kwargs: list[dict[str, Any]] = []
@@ -1540,14 +1540,14 @@ def test_run_live_reads_state_dir_manifest(
 
 
 def test_canary_manifest_env_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """T44 / E125: SENTINEL_EDR_CANARY_MANIFEST reaches the pipeline and canary watch in live mode."""
-    import sentinel_edr.__main__ as main_mod
+    """T44 / E125: LOCARD_CANARY_MANIFEST reaches the pipeline and canary watch in live mode."""
+    import locard.__main__ as main_mod
 
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     override = tmp_path / "elsewhere" / "c.json"
-    monkeypatch.setenv("SENTINEL_EDR_STATE_DIR", str(state_dir))
-    monkeypatch.setenv("SENTINEL_EDR_CANARY_MANIFEST", str(override))
+    monkeypatch.setenv("LOCARD_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("LOCARD_CANARY_MANIFEST", str(override))
 
     pipeline_kwargs: list[dict[str, Any]] = []
     watch_kwargs: list[dict[str, Any]] = []
@@ -1670,13 +1670,13 @@ def test_hit_falls_back_when_agent_gone(tmp_path: Path) -> None:
 
 
 def _sensitive_rules() -> Any:
-    from sentinel_edr.detectors.taint import load_sensitive_rules
+    from locard.detectors.taint import load_sensitive_rules
 
     return load_sensitive_rules()
 
 
 def test_sensitive_paths_from_globs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.procsource import resolve_sensitive_paths
+    from locard.procsource import resolve_sensitive_paths
 
     home = tmp_path / "home"
     wanted = home / "work" / "sample" / "customers.csv"
@@ -1696,7 +1696,7 @@ def test_sensitive_paths_from_globs(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_sensitive_walk_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr import procsource
+    from locard import procsource
 
     monkeypatch.setattr(procsource, "MAX_WALK_ENTRIES", 30)
     home = tmp_path / "home"
@@ -1709,7 +1709,7 @@ def test_sensitive_walk_bounded(
         (big / f"f{i}.txt").write_text("x", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr.procsource"):
+    with caplog.at_level(logging.WARNING, logger="locard.procsource"):
         found = procsource.resolve_sensitive_paths(_sensitive_rules())
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -1720,7 +1720,7 @@ def test_sensitive_walk_bounded(
 def test_literal_home_sensitive_patterns_resolved(tmp_path: Path) -> None:
     # E140 (3): literal "~/..." patterns are resolved directly, like canaries, so hidden
     # folders (.ssh, .aws) that the walk skips are still watched.
-    from sentinel_edr.procsource import resolve_sensitive_paths
+    from locard.procsource import resolve_sensitive_paths
 
     home = tmp_path / "home"
     key = home / ".ssh" / "id_ed25519"
@@ -1743,7 +1743,7 @@ def test_sensitive_walk_warns_once_per_process(
     import importlib.util
     import sys
 
-    from sentinel_edr import procsource as original
+    from locard import procsource as original
 
     spec = importlib.util.spec_from_file_location("procsource_fresh_copy", original.__file__)
     assert spec is not None and spec.loader is not None
@@ -1770,7 +1770,7 @@ def test_sensitive_walk_warns_once_per_process(
 
 
 def test_watch_adds_file_created_later(tmp_path: Path) -> None:
-    from sentinel_edr.procsource import RESOLVE_EVERY_S, InotifyCanaryWatch
+    from locard.procsource import RESOLVE_EVERY_S, InotifyCanaryWatch
 
     export = tmp_path / "customers.csv"
     clock = _FakeClock()
@@ -1898,7 +1898,7 @@ def test_same_poll_enroll_then_hit_attributes_to_agent(tmp_path: Path) -> None:
 
 
 def test_sensitive_write_only_open_gives_no_hit(tmp_path: Path) -> None:
-    from sentinel_edr.procsource import InotifyCanaryWatch
+    from locard.procsource import InotifyCanaryWatch
 
     target = tmp_path / "customers.csv"
     target.write_text("id,name\n", encoding="utf-8")
@@ -1913,7 +1913,7 @@ def test_sensitive_write_only_open_gives_no_hit(tmp_path: Path) -> None:
 
 
 def test_sensitive_read_gives_hit(tmp_path: Path) -> None:
-    from sentinel_edr.procsource import InotifyCanaryWatch
+    from locard.procsource import InotifyCanaryWatch
 
     target = tmp_path / "customers.csv"
     target.write_text("id,name\n1,x\n", encoding="utf-8")
@@ -1929,7 +1929,7 @@ def test_sensitive_read_gives_hit(tmp_path: Path) -> None:
 
 def test_canary_open_without_read_still_hits(tmp_path: Path) -> None:
     """Regression guard: any open of a canary counts, even without a read (E-canary rule)."""
-    from sentinel_edr.procsource import InotifyCanaryWatch
+    from locard.procsource import InotifyCanaryWatch
 
     canary = tmp_path / "credentials.old"
     canary.write_text("AKIAFAKE000000000000\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.response (T39a card in docs/TASKS.md; E3, E106, E113).
+"""Tests for locard.response (T39a card in docs/TASKS.md; E3, E106, E113).
 
 Open details resolved here with the simplest shape (listed under Questions in the T39a report,
 and codified in E113):
@@ -26,10 +26,10 @@ from typing import Any
 
 import pytest
 
-from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, Dns, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.tree import ProcessTree
+from locard.enroll import Enrollment, Signal, load_ai_signal_rules
+from locard.events import AnyEvent, Dns, ProcKey
+from locard.netmap import NetMap
+from locard.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +45,7 @@ def _default_cfg(
     max_passes: int = 5,
     start_match_tolerance_ms: int = 1000,
 ) -> Any:
-    from sentinel_edr.response import ResponseConfig
+    from locard.response import ResponseConfig
 
     return ResponseConfig(
         freeze=freeze,
@@ -56,7 +56,7 @@ def _default_cfg(
 
 
 def _make_freezer(*args: Any, **kwargs: Any) -> Any:
-    from sentinel_edr.response import Freezer
+    from locard.response import Freezer
 
     return Freezer(*args, **kwargs)
 
@@ -156,7 +156,7 @@ def test_target_is_nearest_process_with_own_signal(tmp_path: Path) -> None:
         own_pid=FAKE_SENSOR_PID,
     )
 
-    from sentinel_edr.response import FreezeResult
+    from locard.response import FreezeResult
 
     assert freezer.target(cat, tree, enroll) == claude
     res = freezer.freeze(cat, tree, enroll)
@@ -679,7 +679,7 @@ def test_thaw_keeps_entries_whose_sigcont_failed(tmp_path: Path) -> None:
 
 
 def test_config_values_have_sources() -> None:
-    from sentinel_edr.response import ResponseConfig, load_response_config
+    from locard.response import ResponseConfig, load_response_config
 
     assert CONFIG_PATH.exists(), f"missing {CONFIG_PATH}"
     cfg = load_response_config(CONFIG_PATH)
@@ -805,7 +805,7 @@ def _t68_freeze(tmp_path: Path, key_start_ns: int, ticks: int = _T68_TICKS):
     import functools
     import os
 
-    from sentinel_edr.response import list_pids, read_stat
+    from locard.response import list_pids, read_stat
 
     proc = tmp_path / "proc"
     _t68_fake_proc(proc, 200, ticks)

@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.settings (T22 card in docs/TASKS.md)."""
+"""Tests for locard.settings (T22 card in docs/TASKS.md)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 
 
 def _load_settings(*args: Any, **kwargs: Any) -> Any:
-    from sentinel_edr.settings import load_settings
+    from locard.settings import load_settings
 
     return load_settings(*args, **kwargs)
 
@@ -33,7 +33,7 @@ def test_settings_defaults() -> None:
 def test_settings_precedence(tmp_path: Path) -> None:
     cfg = tmp_path / "sensor.toml"
     cfg.write_text('server_url = "http://from-file:8080"\n', encoding="utf-8")
-    env = {"SENTINEL_EDR_SERVER_URL": "http://from-env:8080"}
+    env = {"LOCARD_SERVER_URL": "http://from-env:8080"}
     argv = ["--server-url", "http://from-cli:8080"]
 
     assert _load_settings(argv, env, cfg).server_url == "http://from-cli:8080"

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/heartbeat.schema.json",
+  "$id": "https://locard.example/schema/heartbeat.schema.json",
   "title": "Heartbeat request",
   "description": "Status and queue depth sent to POST /api/agents/{agent_id}/heartbeat.",
   "type": "object",

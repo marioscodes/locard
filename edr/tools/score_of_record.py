@@ -23,9 +23,9 @@ import sys
 import tomllib
 from typing import Any, Literal
 
-from sentinel_edr.events import AnyEvent, Connect, Exec, Exit, Fork, ProcKey
-from sentinel_edr.reader import replay
-from sentinel_edr.stats import wilson_interval
+from locard.events import AnyEvent, Connect, Exec, Exit, Fork, ProcKey
+from locard.reader import replay
+from locard.stats import wilson_interval
 from tools import evaluate
 from tools.fakeai import load_domains
 from tools.scenarios import find_scenario_root, load_schema

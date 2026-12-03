@@ -8,9 +8,9 @@
 apiVersion: tracee.aquasec.com/v1beta1
 kind: Policy
 metadata:
-  name: panopticon-edr
+  name: locard
   annotations:
-    description: Process, file and network events for the Panopticon EDR sensor
+    description: Process, file and network events for Locard
 spec:
   scope:
     - global

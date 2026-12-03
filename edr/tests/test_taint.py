@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.detectors.taint (T18: taint-lite, E50)."""
+"""Tests for locard.detectors.taint (T18: taint-lite, E50)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.detectors.taint import Flow, SensitiveRules, TaintWatch, load_sensitive_rules
-from sentinel_edr.enroll import Enrollment, load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, Dns, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import ProcessTree
+from locard.detectors.taint import Flow, SensitiveRules, TaintWatch, load_sensitive_rules
+from locard.enroll import Enrollment, load_ai_signal_rules
+from locard.events import AnyEvent, Dns, ProcKey
+from locard.netmap import NetMap
+from locard.reader import replay
+from locard.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tests.recordings import meta_paths
 

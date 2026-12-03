@@ -30,7 +30,7 @@ Why it is built this way.
   batch that stopped halfway resumes by skipping names whose session file says `outcome: ok`.
 
 Printing (not `logging`) is deliberate here: this is an interactive laptop tool, and the
-AGENTS.md logging rule is for `sentinel_edr/` (T11a interface details).
+AGENTS.md logging rule is for `locard/` (T11a interface details).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sentinel_edr.events import Exec, ProcKey
+from locard.events import Exec, ProcKey
 
 # Repository layout. This file is edr/tools/scenarios.py, so the repo root is two levels up.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -636,7 +636,7 @@ def cmd_list() -> int:
 
 def cmd_verify(name: str) -> int:
     """Find the scenario root in a fetched recording, using its session file's run_id and user."""
-    from sentinel_edr.reader import replay  # only needed here
+    from locard.reader import replay  # only needed here
 
     meta_path = RECORDINGS_DIR / f"{name}.meta.json"
     rec_path = RECORDINGS_DIR / f"{name}.ndjson"

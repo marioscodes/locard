@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from sentinel_edr.events import AnyEvent
+from locard.events import AnyEvent
 from tests.factories import connect, dns_answer, exec_, exit_, fork
 from tests.test_lineage import BASE_TS, SEC, _to_tracee_line
 
@@ -65,7 +65,7 @@ def score_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         config.name: hashlib.sha256(config.read_bytes()).hexdigest()
         for config in primary.iterdir()
     }), encoding="utf-8")
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(primary))
+    monkeypatch.setenv("LOCARD_CONFIG", str(primary))
     return [
         "--recordings", str(recordings), "--private", str(private),
         "--primary", str(primary), "--fallback", str(fallback),

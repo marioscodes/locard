@@ -1,6 +1,6 @@
 # Sensitive file rules for taint-lite (task T18, E50, E70).
 #
-# Read by sentinel_edr/detectors/taint.py (load_sensitive_rules).
+# Read by locard/detectors/taint.py (load_sensitive_rules).
 #
 # Top-level numbers:
 #   taint_bits          evidence strength in bits when a flow is reported (E69)

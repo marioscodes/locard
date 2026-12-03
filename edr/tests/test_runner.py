@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.runner and `python -m sentinel_edr run` (T22 card in docs/TASKS.md)."""
+"""Tests for locard.runner and `python -m locard run` (T22 card in docs/TASKS.md)."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 
-from sentinel_edr.client import BatchResult, ClientError, EventQueue, Registration
-from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.sources import replay_source
+from locard.client import BatchResult, ClientError, EventQueue, Registration
+from locard.events import AnyEvent, ProcKey
+from locard.pipeline import Pipeline
+from locard.sources import replay_source
 from tests.factories import exec_, open_
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -138,7 +138,7 @@ class SpyQueue(EventQueue):
 
 
 def _make_settings(tmp_path: Path, **overrides: Any) -> Any:
-    from sentinel_edr.settings import Settings
+    from locard.settings import Settings
 
     kwargs: dict[str, Any] = {
         "server_url": "http://server:8080",
@@ -152,7 +152,7 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Any:
 
 
 def _run(*args: Any, **kwargs: Any) -> int:
-    from sentinel_edr.runner import run
+    from locard.runner import run
 
     return run(*args, **kwargs)
 
@@ -466,7 +466,7 @@ def test_run_command_end_to_end() -> None:
         [
             sys.executable,
             "-m",
-            "sentinel_edr",
+            "locard",
             "run",
             "--source",
             "replay",
@@ -487,7 +487,7 @@ def test_run_command_end_to_end() -> None:
 
 
 def test_run_replay_is_rebased_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
     assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -520,11 +520,11 @@ def test_auto_missing_file_is_clean_error(
 ) -> None:
     # T30 fix round (docs/TASKS.md). The card says tests/test_main.py; that file does not exist,
     # so the row lives here, next to the other `run` command tests.
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
     # Nothing usable: no Tracee file, no replay file, and /proc is not agent-sim's namespace
     # (E111 (2): PID 1 of the machine running the tests is not called this; E85 env name).
-    monkeypatch.setenv("SENTINEL_EDR_PROC_PID1_COMM", "no-such-pid1")
+    monkeypatch.setenv("LOCARD_PROC_PID1_COMM", "no-such-pid1")
     # Safety net for code that still picks a source: never poll the real /proc, never loop.
     monkeypatch.setattr(main_mod, "proc_source", lambda *a, **k: iter([]), raising=False)
     monkeypatch.setattr(main_mod, "build_canary_watch", lambda *a, **k: None, raising=False)
@@ -556,8 +556,8 @@ def test_run_passes_reader_only_for_live_sources(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import sentinel_edr.__main__ as main_mod
-    import sentinel_edr.enroll as enroll_mod
+    import locard.__main__ as main_mod
+    import locard.enroll as enroll_mod
 
     assert SAMPLE.exists(), f"missing sample recording {SAMPLE}"
     tracee_input = tmp_path / "tracee.ndjson"
@@ -817,7 +817,7 @@ def test_policy_refresh_applies_without_restart(tmp_path: Path) -> None:
 
 
 def test_replay_ignores_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
     # (1) Runner level: with on_policy_domains=None a policy bump never pushes domains (E39).
     assert _t50_run(tmp_path / "r", heartbeat_versions=[2, 2], push_domains=False) == []
@@ -896,7 +896,7 @@ def _run_with_policy(
 
 
 def test_policy_fetch_retried_on_heartbeat_while_unknown(tmp_path: Path) -> None:
-    from sentinel_edr.runner import PolicyState
+    from locard.runner import PolicyState
 
     clock = FakeClock(start=100.0)
     client = _FlakyPolicyClient(
@@ -915,7 +915,7 @@ def test_policy_fetch_retried_on_heartbeat_while_unknown(tmp_path: Path) -> None
 
 
 def test_no_refetch_after_policy_read(tmp_path: Path) -> None:
-    from sentinel_edr.runner import PolicyState
+    from locard.runner import PolicyState
 
     clock = FakeClock(start=100.0)
     client = _FlakyPolicyClient(
@@ -939,7 +939,7 @@ def test_retry_logs_once_per_failure_streak(
 ) -> None:
     import logging
 
-    from sentinel_edr.runner import PolicyState
+    from locard.runner import PolicyState
 
     clock = FakeClock(start=100.0)
     client = _FlakyPolicyClient(
@@ -951,7 +951,7 @@ def test_retry_logs_once_per_failure_streak(
     )
     policy = PolicyState()
 
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr.runner"):
+    with caplog.at_level(logging.WARNING, logger="locard.runner"):
         seen = _run_with_policy(tmp_path, clock, client, policy)
 
     assert client.policy_calls == 4  # after register + one retry per heartbeat
@@ -1123,7 +1123,7 @@ def test_eof_thaws_before_drain_wait(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_runner_keeps_running_when_domain_hook_raises(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.runner import PolicyState
+    from locard.runner import PolicyState
 
     clock = FakeClock(start=100.0)
     client = _PolicyClient(
@@ -1145,7 +1145,7 @@ def test_runner_keeps_running_when_domain_hook_raises(
         yield from _timed_source(_idle_steps(100), clock)
         seen.append(policy.mode)  # just before the source ends
 
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+    with caplog.at_level(logging.WARNING, logger="locard"):
         rc = _run(
             _make_settings(tmp_path, heartbeat_s=30),
             source(),
@@ -1171,17 +1171,17 @@ def test_register_backoff_survives_refusals_without_logging_code(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """P6 item 11: two refused registers are retried; the third succeeds and no warning has the code."""
-    from sentinel_edr.runner import _register_with_backoff
+    from locard.runner import _register_with_backoff
 
     code = "s3cr3t-enroll-XYZ"
-    monkeypatch.setenv("SENTINEL_ENROLL_CODE", code)
-    monkeypatch.setenv("SENTINEL_OS_USER", "alice")
+    monkeypatch.setenv("LOCARD_ENROLL_CODE", code)
+    monkeypatch.setenv("LOCARD_OS_USER", "alice")
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
     caplog.set_level(logging.DEBUG)
     refused = ClientError(
         "POST /api/agents/register: HTTP 403; the server refused registration "
-        "(check SENTINEL_ENROLL_CODE)"
+        "(check LOCARD_ENROLL_CODE)"
     )
     reg = Registration(agent_id=AGENT_ID, token="stk_x", hash_key="9c" * 32, policy_version=1)
     seen: list[dict[str, Any]] = []

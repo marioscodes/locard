@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/events-batch-response.schema.json",
+  "$id": "https://locard.example/schema/events-batch-response.schema.json",
   "title": "Events batch response",
   "description": "The server's accounting for a successful POST /api/events.",
   "type": "object",

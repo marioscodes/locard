@@ -1,4 +1,4 @@
-# Interpreter rules for identity() in sentinel_edr/tree.py (E18, E23 R4, E32, E36).
+# Interpreter rules for identity() in locard/tree.py (E18, E23 R4, E32, E36).
 #
 # One table per interpreter family. identity() reads these; adding an
 # interpreter, a suffix or a flag needs no code change.

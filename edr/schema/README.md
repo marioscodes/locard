@@ -5,9 +5,9 @@ Each JSON Schema uses draft 2020-12 and describes a complete JSON payload.
 | Schema | Payload |
 | --- | --- |
 | `event.schema.json` | One detection from the sensor, including its process chain, evidence, and action. |
-| `events-batch.schema.json` | Array of 1–50 events sent to `POST /api/events`. |
+| [events-batch.schema.json](events-batch.schema.json) | Array of 1–50 events sent to `POST /api/events`. |
 | `events-batch-response.schema.json` | Accepted and duplicate counts, plus the list of rejected events. |
-| `register-request.schema.json` | Host and sensor metadata sent to `POST /api/agents/register`. |
+| [register-request.schema.json](register-request.schema.json) | Host and sensor metadata sent to `POST /api/agents/register`. A nonblank `LOCARD_ENROLL_CODE` adds `enroll_code` (P6). |
 | `register-response.schema.json` | Agent ID, credentials, and policy version saved by the sensor. |
 | `heartbeat.schema.json` | Status, timestamp, and queue depth sent to the heartbeat endpoint. |
 | `heartbeat-response.schema.json` | Policy version returned by the heartbeat endpoint. |
@@ -18,5 +18,10 @@ the fields the sensor reads and accept additional fields as the server evolves.
 No field carries file contents, prompts or environment values captured from
 monitored processes.
 
+For the run command's output, process names in event fields and evidence use
+the allowlist in [wire_identities.toml](../config/wire_identities.toml) (P5).
+Unlisted names use keyed hashes when a deployment key is configured, or
+placeholders otherwise. A known prefix can stay readable.
+
 `examples/` has one sample per schema. Pytest validates the samples and resolves
-schema references locally using the IDs under `https://sentinel-edr.example/schema/`.
+schema references locally using the IDs under `https://locard.example/schema/`.

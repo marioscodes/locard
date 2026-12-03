@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.detectors.lineage and tools.fit_lineage (T38 card in docs/TASKS.md)."""
+"""Tests for locard.detectors.lineage and tools.fit_lineage (T38 card in docs/TASKS.md)."""
 
 from __future__ import annotations
 
@@ -18,16 +18,16 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.config import config_path
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.detectors.lineage import (
+from locard.config import config_path
+from locard.detectors.base import Finding
+from locard.detectors.lineage import (
     LineageConfig,
     LineageDetector,
     LineageModel,
     load_lineage_config,
 )
-from sentinel_edr.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
-from sentinel_edr.tree import Node, ProcessTree
+from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.tree import Node, ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork
 from tools.fit_lineage import (
     fit_lineage,
@@ -1493,9 +1493,9 @@ def test_config_has_only_detector_keys() -> None:
 def test_merge_detail_order_is_stable() -> None:
     snippet = """
 import dataclasses
-from sentinel_edr.detectors.lineage import LineageDetector, LineageModel, load_lineage_config
-from sentinel_edr.events import ProcKey
-from sentinel_edr.tree import ProcessTree
+from locard.detectors.lineage import LineageDetector, LineageModel, load_lineage_config
+from locard.events import ProcKey
+from locard.tree import ProcessTree
 from tests.factories import exec_, fork
 
 SEC = 10**9
@@ -1741,7 +1741,7 @@ def test_no_second_min_edges_default(tmp_path: Path, monkeypatch: pytest.MonkeyP
     text = (cfg_dir / "lineage.toml").read_text(encoding="utf-8")
     assert "[min_edges]\nvalue = 3\n" in text
     (cfg_dir / "lineage.toml").write_text(text.replace("[min_edges]\nvalue = 3\n", "[min_edges]\nvalue = 4\n"))
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
     assert load_lineage_config().min_edges == 4
 
     fit_dir = tmp_path / "fit"

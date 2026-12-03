@@ -7,7 +7,7 @@ Interface these tests assume (the implementer follows it; the tests are never ed
   NDJSON lines (with or without a trailing newline); the result holds the *same string objects'
   text* of the kept lines, in input order, nothing rewritten. The scenario root is found the way
   ``tools.scenarios.find_scenario_root(events, run_id, uid)`` does (events from
-  ``sentinel_edr.reader``), so the arguments are exactly that function's. Kept: every event of
+  ``locard.reader``), so the arguments are exactly that function's. Kept: every event of
   a process in the scenario's tree (membership decided when the process is forked, so children
   forked after the root exited still belong), plus the fork events that created tree members,
   including the fork that created the root itself (its line carries the parent's header).
@@ -16,7 +16,7 @@ Interface these tests assume (the implementer follows it; the tests are never ed
   ``tools.scenarios.load_schema()["uid"]``, writes OUT.ndjson and OUT.meta.json (the meta is
   copied; the keys ``run_id``, ``user`` and ``name`` stay the same so the scenario root can still
   be found).
-- Raw recording for test 5: found in ``$SENTINEL_EDR_RAW_RECORDINGS`` (a directory), else in
+- Raw recording for test 5: found in ``$LOCARD_RAW_RECORDINGS`` (a directory), else in
   ``edr/recordings/`` or ``edr/recordings-heldout/``; the test skips when none has the file.
 """
 
@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.reader import replay
+from locard.reader import replay
 from tools.trim_recording import trim
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -182,7 +182,7 @@ def test_trim_keeps_processes_forked_after_the_root_exited(shape):
 
 def _find_raw(name: str) -> tuple[Path, Path] | None:
     dirs = []
-    env = os.environ.get("SENTINEL_EDR_RAW_RECORDINGS")
+    env = os.environ.get("LOCARD_RAW_RECORDINGS")
     if env:
         dirs.append(Path(env))
     dirs += [EDR_ROOT / "recordings", EDR_ROOT / "recordings-heldout"]
@@ -194,7 +194,7 @@ def _find_raw(name: str) -> tuple[Path, Path] | None:
 
 
 def _timeline(path: Path) -> list[tuple[str, datetime]]:
-    from sentinel_edr.replaying import iter_replay, replay_pipeline
+    from locard.replaying import iter_replay, replay_pipeline
 
     pipeline = replay_pipeline()
     out = []
@@ -208,7 +208,7 @@ def _timeline(path: Path) -> list[tuple[str, datetime]]:
 def test_trim_preserves_the_story(tmp_path):
     found = _find_raw(RAW_NAME)
     if found is None:
-        pytest.skip(f"raw recording {RAW_NAME}.ndjson not found (set SENTINEL_EDR_RAW_RECORDINGS "
+        pytest.skip(f"raw recording {RAW_NAME}.ndjson not found (set LOCARD_RAW_RECORDINGS "
                     "or put it in edr/recordings/); raw recordings are not in git")
     raw, meta = found
     out = tmp_path / "trimmed.ndjson"

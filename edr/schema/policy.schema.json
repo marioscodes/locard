@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/policy.schema.json",
+  "$id": "https://locard.example/schema/policy.schema.json",
   "title": "Policy response",
   "description": "Effective policy fields read from GET /api/agents/{agent_id}/policy.",
   "type": "object",

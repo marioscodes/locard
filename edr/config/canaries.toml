@@ -1,4 +1,4 @@
-# Canary files watched by sentinel_edr/canary.py (task T10, E40).
+# Canary files watched by locard/canary.py (task T10, E40).
 #
 # Format (T10 card):
 #   canary_bits, dedupe_s       top-level numbers
@@ -8,10 +8,10 @@
 #                Never sent.
 #       source : why an agent would want this file
 #   [[allow]] identity, source
-#       identity : a process identity (sentinel_edr/tree.py) that may open canaries without an
+#       identity : a process identity (locard/tree.py) that may open canaries without an
 #                  alarm, but ONLY outside enrolled trees (E40)
 #
-# E40 placement: realistic decoys (never "canary" or "sentinel" in the name), beside real secret
+# E40 placement: realistic decoys (never "canary" or "locard" in the name), beside real secret
 # files, never overwriting them. The setup script (separate task) plants them only where no file
 # exists and writes the actual paths here.
 

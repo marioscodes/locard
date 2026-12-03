@@ -8,7 +8,7 @@
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "FAKEAI CANNED REPLY (OpenAI shape). This text comes from the Panopticon test endpoint in the dev VM, not from a model."
+        "content": "FAKEAI CANNED REPLY (OpenAI shape). This text comes from the Locard test endpoint in the dev VM, not from a model."
       },
       "finish_reason": "stop"
     }
