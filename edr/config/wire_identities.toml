@@ -1,0 +1,41 @@
+# Exact public identities that stay readable in events. Keep this list separate
+# from the fitted lineage vocabulary, which can contain private project names.
+
+ai_tools = [
+    # Claude Code, including the native versioned install in identity.toml.
+    "claude", "node:claude",
+    # AI CLI entry points corresponding to clients in ai_signals.toml.
+    "codex", "node:codex",
+    "gemini", "node:gemini",
+    "agy",
+    "aider", "python3:aider",
+    "opencode",
+    "llm", "python3:llm",
+    "copilot", "node:copilot",
+]
+
+tools = [
+    # Fixed lineage buckets.
+    "shell", "other",
+    # Shells and language interpreters.
+    "bash", "dash", "sh", "zsh", "fish", "ksh",
+    "python", "python3", "node", "perl", "ruby", "bun", "deno",
+    # Coreutils for filesystem operations and inspection.
+    "basename", "chmod", "chown", "cp", "dirname", "du", "install", "ln",
+    "ls", "mkdir", "mktemp", "mv", "pwd", "readlink", "realpath", "rm",
+    "rmdir", "stat", "touch",
+    # Coreutils for reading and transforming text and bytes.
+    "base64", "cat", "comm", "cut", "head", "nl", "od", "paste", "printf",
+    "sort", "split", "tail", "tee", "tr", "uniq", "wc",
+    # Coreutils for process control and basic system information.
+    "date", "echo", "env", "false", "id", "nice", "sleep", "timeout", "true",
+    "uname", "whoami",
+    # File search, text processing and version control.
+    "awk", "cmp", "diff", "file", "find", "git", "grep", "patch", "sed", "xargs",
+    # Archives, compression and checksums.
+    "bzip2", "cksum", "gzip", "sha256sum", "tar", "unzip", "xz", "zip",
+    # Network and remote shell utilities.
+    "curl", "host", "ip", "ping", "scp", "sftp", "ss", "ssh", "wget",
+    # System and process inspection.
+    "free", "kill", "pgrep", "pkill", "ps", "top", "uptime",
+]

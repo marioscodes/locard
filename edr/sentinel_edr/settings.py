@@ -52,6 +52,7 @@ _VALID_TOML_KEYS = frozenset(
         "server_url",
         "state_dir",
         "config_dir",
+        "id_key_file",
         "source",
         "input_path",
         "reorder_ms",
@@ -92,10 +93,15 @@ class Settings:
     tracee_wait_s: float = 0.0  # T62 card: waiting is opt-in.
     tracee_max_age_s: float | None = None  # T62 card: age filtering is opt-in.
     eof_drain_s: int = DEFAULT_EOF_DRAIN_S
+    id_key_file: Path | None = None  # P5: store only the path, keeping the secret out of repr.
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register ``Settings`` CLI flags on ``parser``, defaulting to None for precedence."""
+    """Register flags with None defaults so omitted options defer to env and TOML.
+
+    Require full flag names so ``--id-key`` cannot be treated as a key file path.
+    """
+    parser.allow_abbrev = False
     parser.add_argument(
         "--server-url",
         default=None,
@@ -112,6 +118,12 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help="Override config directory (default: SENTINEL_EDR_CONFIG or package config)",
+    )
+    parser.add_argument(
+        "--id-key-file",
+        type=Path,
+        default=None,
+        help="File containing the deployment identity key (owner permissions only)",
     )
     parser.add_argument(
         "--source",
@@ -289,6 +301,7 @@ def resolve_settings(
                 None,
                 lambda v, n: None if v is None else _parse_path(v, n),
             ),
+            id_key_file=_pick("id_key_file", args, env, toml_data, None, _parse_path),
             source=_pick("source", args, env, toml_data, DEFAULT_SOURCE, _parse_str),
             input_path=_pick(
                 "input_path",

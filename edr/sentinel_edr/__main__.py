@@ -64,6 +64,7 @@ from sentinel_edr.sources import (
     replay_source,
     tracee_source,
 )
+from sentinel_edr.wire_names import KEY_ENV, load_key, load_known, pseudonymise
 
 log = logging.getLogger(__name__)
 
@@ -199,12 +200,33 @@ def _find_sensor_toml(args: argparse.Namespace) -> Path | None:
 
 
 def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Configure and execute the live or replay sensor loop."""
+    """Configure the sensor loop, loading one wire-name policy for live and dry-run output."""
     settings = resolve_settings(args, os.environ, _find_sensor_toml(args), error=parser.error)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    try:
+        key = load_key(os.environ, settings.id_key_file)
+    except ValueError as exc:
+        if not settings.dry_run:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        log.warning("%s; hiding unknown names without a key", exc)
+        key = None
+    else:
+        if key is None:
+            log.warning("%s is unset and no key file is configured; hiding unknown names without a key", KEY_ENV)
+
+    try:
+        known = load_known(settings.config_dir)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    def wire_name(identity: str) -> str:
+        return pseudonymise(identity, key, known)
 
     client = ServerClient(
         settings.server_url,
@@ -346,6 +368,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 responder=_freeze_agent if freezer is not None else None,
                 freeze_enabled=_freeze_enabled,
                 attribution="container" if chosen_source == "proc" else "process",
+                wire_name=wire_name,
             )
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())

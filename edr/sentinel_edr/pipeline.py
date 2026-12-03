@@ -96,12 +96,14 @@ def default_detectors(
     config_dir: Path | None = None,
     *,
     root_of: Callable[[ProcKey], ProcKey | None] | None = None,
+    wire_name: Callable[[str], str] | None = None,
 ) -> tuple[Detector, ...]:
     """Return the default detectors configured from ``config_dir`` (E90, E110, E116).
 
     Always ``agent_loop``; plus ``lineage`` when ``<config_dir>/lineage_model.json`` exists.
     The model is fitted offline (E135), so a fresh clone has none: then log ONE warning and run
     without lineage rather than refuse to start. ``root_of`` lets lineage follow root merges.
+    ``wire_name`` gives lineage evidence the same reporting identities as process chains.
     """
     if config_dir is not None:
         agent_loop_cfg = load_agent_loop_config(config_dir / "agent_loop.toml")
@@ -121,7 +123,9 @@ def default_detectors(
     except FileNotFoundError:
         log.warning("lineage model not found: running without the lineage detector")
         return tuple(detectors)
-    detectors.append(LineageDetector(load_lineage_config(lineage_cfg_path), model, root_of=root_of))
+    detectors.append(
+        LineageDetector(load_lineage_config(lineage_cfg_path), model, root_of=root_of, wire_name=wire_name)
+    )
     return tuple(detectors)
 
 
@@ -154,11 +158,14 @@ class Pipeline:
         responder: Callable[[ProcKey], bool] | None = None,
         freeze_enabled: Callable[[], bool] = lambda: False,
         attribution: Literal["process", "container"] = "process",
+        wire_name: Callable[[str], str] | None = None,
     ) -> None:
         """Initialise the detection pipeline.
 
         ``read_file`` is passed by live sources so ``Enrollment`` verifies model-file magic
         bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic (E39, E126).
+        ``wire_name`` is applied before formatting evidence so truncation cannot expose a plain
+        name. The tree keeps plain identities for detection and offline analysis.
         """
         self._agent_id = agent_id
         # E131: responder(key) -> True if the agent was stopped; freeze_enabled() combines
@@ -172,6 +179,7 @@ class Pipeline:
         self._policy_version = policy_version
         self._prune_every_ns = prune_every_ns
         self._prune_grace_ns = prune_grace_ns
+        self._wire_name = wire_name if wire_name is not None else lambda name: name
 
         if config_dir is not None:
             ai_rules = load_ai_signal_rules(
@@ -222,7 +230,7 @@ class Pipeline:
         self._ledger = Ledger(fusion_cfg)
         # E110: None = the defaults, built here because lineage needs enrollment's root_of.
         self._detectors = (
-            default_detectors(config_dir, root_of=self._enroll.root_of)
+            default_detectors(config_dir, root_of=self._enroll.root_of, wire_name=self._wire_name)
             if detectors is None
             else tuple(detectors)
         )
@@ -531,10 +539,11 @@ class Pipeline:
                 # never call that process an agent.
                 name = touch.identity
                 where = "opened in container of"
-            detail = _fit(f"canary {touch.label} {where} ", name, f" {CONTAINER_LEVEL}")
+            detail = _fit(f"canary {touch.label} {where} ", self._wire_name(name), f" {CONTAINER_LEVEL}")
         else:
             # E59: canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
-            detail = f"canary {touch.label} opened by {touch.identity}"[: report.MAX_DETAIL_CHARS]
+            name = self._wire_name(touch.identity)
+            detail = f"canary {touch.label} opened by {name}"[: report.MAX_DETAIL_CHARS]
         return Finding(
             detector="canary",
             root=root,
@@ -551,12 +560,13 @@ class Pipeline:
         # E34, E59: label -> reader -> domain contains no paths and is capped at 120 chars.
         if self._attribution == "container":
             # E137 (b): name the agent tree, not a reader process we cannot know in /proc mode.
-            name = self._tree_identity(flow.root, flow.reader)
+            name = self._wire_name(self._tree_identity(flow.root, flow.reader))
             detail = _fit(
                 f"{flow.label} → agent tree ", name, f" {CONTAINER_LEVEL} → {flow.domain}"
             )
         else:
-            detail = f"{flow.label} → {flow.reader} → {flow.domain}"[: report.MAX_DETAIL_CHARS]
+            name = self._wire_name(flow.reader)
+            detail = f"{flow.label} → {name} → {flow.domain}"[: report.MAX_DETAIL_CHARS]
         return Finding(
             detector="taint",
             root=flow.root,
@@ -650,7 +660,7 @@ class Pipeline:
         assert finding.event_type is not None
         try:
             resolved_chain = (
-                list(chain)
+                chain
                 if chain is not None
                 else self.tree.chain(finding.subject, report.MAX_CHAIN_LENGTH)
             )
@@ -658,7 +668,7 @@ class Pipeline:
                 agent_id=self._agent_id,
                 event_type=finding.event_type,
                 occurred_ns=finding.ts_ns,
-                chain=resolved_chain,
+                chain=[self._wire_name(name) for name in resolved_chain],
                 evidence=evidence,
                 policy_version=self._policy_version(),
                 ai_tool=finding.ai_tool,
