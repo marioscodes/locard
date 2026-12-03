@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import json
 import logging
+import dataclasses
 import re
 import shutil
 from pathlib import Path
@@ -98,7 +99,7 @@ BINARY_TOKEN = "h_c508537d5d238907"
 TOKEN_RE = re.compile(r"^(?:[^:]+:)?h_[0-9a-f]{16}$")
 
 # Explicit, so these tests do not depend on the shipped list.
-KNOWN = frozenset({"bash", "cat", "ls", "node:claude", "python3:agent", "shell", "other"})
+KNOWN = frozenset({"bash", "cat", "ls", "node:claude", "python3", "python3:agent", "shell", "other"})
 
 
 def _validator() -> Draft202012Validator:
@@ -853,3 +854,45 @@ def test_gif_sample_replay_with_a_key_changes_only_names() -> None:
     assert "run-task" not in wire_text  # the one script name in the sample
     assert _pseudonymise()("bash:run-task", KEY, GIF_KNOWN) in keyed[0]["process_chain"]
     assert "claude" in keyed[1]["process_chain"]  # known names are untouched
+
+
+# --- P5b: keep "<prefix>:" only when the prefix itself is a known name -------------------------
+
+
+def test_unknown_prefix_is_not_kept() -> None:
+    """P5b row 15: `acme:deploy` is a bare token with a key, `?` without; `acme` never appears."""
+    pseudonymise = _pseudonymise()
+    keyed = pseudonymise("acme:deploy", KEY, KNOWN)
+    assert re.fullmatch(r"h_[0-9a-f]{16}", keyed), keyed
+    assert "acme" not in keyed
+    unkeyed = pseudonymise("acme:deploy", None, KNOWN)
+    assert unkeyed == "?"
+    assert "acme" not in unkeyed
+
+
+def test_known_prefix_is_still_kept() -> None:
+    """P5b row 16: `python3:acme_billing` keeps `python3:`; with no key `bash:run-task` is `bash:?`."""
+    pseudonymise = _pseudonymise()
+    assert "python3" in KNOWN
+    assert re.fullmatch(r"python3:h_[0-9a-f]{16}", pseudonymise("python3:acme_billing", KEY, KNOWN))
+    assert pseudonymise("bash:run-task", None, KNOWN) == "bash:?"
+
+
+def test_known_non_interpreter_prefix_is_kept() -> None:
+    """P5b row 17: the rule is "prefix in known", not "is an interpreter": `git:foo` -> `git:h_...`."""
+    out = _pseudonymise()("git:foo", KEY, KNOWN | {"git"})
+    assert re.fullmatch(r"git:h_[0-9a-f]{16}", out), out
+
+
+def test_orphan_comm_with_unknown_prefix_does_not_leak_in_canary_touch() -> None:
+    """P5b row 18: an orphan named by its comm `acme:deploy` (E35 (3)) touches a canary; no `acme` leaves."""
+    pipeline = _pipeline(_wire())
+    proc = ProcKey(400, 40)
+    event = dataclasses.replace(
+        open_(t=41, proc=proc, path="/home/dev/.aws/credentials.old"), comm="acme:deploy"
+    )
+    payloads = pipeline.feed(event)
+    assert [p["event_type"] for p in payloads] == ["canary_touch"]
+    payload = payloads[0]
+    VALIDATOR.validate(payload)
+    assert "acme" not in json.dumps(payload)
