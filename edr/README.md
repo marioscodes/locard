@@ -54,10 +54,10 @@ docker compose -f edr/compose.yaml logs -f edr
 Within about a minute the live sensor reports the scripted agent reading the fake customer export and talking to a mock AI service (one line from a run on 3 Dec 2026):
 
 ```json
-{"event_id": "b1e8074d-db55-481d-955b-b36f33d0bbad", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T17:23:14.390Z", "event_type": "taint_flow", "process": "python3:h_559b9dc393fc1ade", "process_chain": ["bash:h_bb8aaabec24685de", "python3:h_559b9dc393fc1ade"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_559b9dc393fc1ade (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
+{"event_id": "795a98a9-c38e-4c3d-aa05-54456b485adc", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T18:19:22.299Z", "event_type": "taint_flow", "process": "python3:h_dedd88c9a010f596", "process_chain": ["bash:h_34d93f6eee716655", "python3:h_dedd88c9a010f596"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_dedd88c9a010f596 (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
 ```
 
-`python3:h_559b9dc393fc1ade` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`LOCARD_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
+`python3:h_dedd88c9a010f596` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`LOCARD_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
 
 ### Opt in to eBPF
 
