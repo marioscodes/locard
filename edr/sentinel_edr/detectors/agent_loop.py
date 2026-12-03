@@ -48,6 +48,17 @@ class AgentLoopConfig:
     h: float
 
 
+@dataclass(frozen=True)
+class LoopState:
+    """A copy of a root's CUSUM, open window count and most recent alarm."""
+
+    s: float
+    h: float
+    window_count: int
+    last_alarm_s: float | None
+    last_alarm_ns: int | None
+
+
 @dataclass
 class _RootState:
     """Per-root sliding window and CUSUM excursion state."""
@@ -58,6 +69,8 @@ class _RootState:
     s: float = 0.0
     excursion_cmds: int = 0
     excursion_windows: int = 0
+    last_alarm_s: float | None = None
+    last_alarm_ns: int | None = None
 
 
 def _read_param(data: dict, cfg_path: Path, name: str) -> float:
@@ -127,6 +140,19 @@ class AgentLoopDetector:
             c=cfg.c,
         )
         self._roots: dict[ProcKey, _RootState] = {}
+
+    def state(self, root: ProcKey) -> LoopState | None:
+        """Copy the current state for ``root`` if the detector has one."""
+        state = self._roots.get(root)
+        if state is None:
+            return None
+        return LoopState(
+            s=state.s,
+            h=self._cfg.h,
+            window_count=state.window_count,
+            last_alarm_s=state.last_alarm_s,
+            last_alarm_ns=state.last_alarm_ns,
+        )
 
     def observe(self, ev: AnyEvent, node: Node, root: ProcKey | None) -> list[Finding]:
         """Advance expired windows to ``ev.ts_ns`` and count non-thread ``Fork``s in ``root``."""
@@ -210,6 +236,9 @@ class AgentLoopDetector:
             bits = self._cfg.delta * s_next / math.log(2.0)
             duration_s = state.excursion_windows * self._cfg.window_s
             detail = f"{state.excursion_cmds} commands in {_format_seconds(duration_s)} s"
+            # Keep the pre-reset score and the finding's time so snapshots can explain decay.
+            state.last_alarm_s = s_next
+            state.last_alarm_ns = close_ns
             state.s = 0.0
             state.excursion_cmds = 0
             state.excursion_windows = 0
