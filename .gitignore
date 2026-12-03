@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+/build/
+/edr/build/
+/dist/
+/edr/dist/
+
+# Raw recordings are large and may be personal: only small labelled samples are committed (eval/edr/samples/).
+*.ndjson
+!eval/edr/samples/*.ndjson
+edr/recordings*/
+edr/scratch/
+
+# Local planning notes
+planning/
