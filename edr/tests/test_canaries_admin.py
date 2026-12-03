@@ -154,8 +154,11 @@ def test_remove_deletes_only_matching_decoys(
 
     edited.write_text("user edited content\n", encoding="utf-8")
     replaced_content = replaced.read_bytes()
-    replaced.unlink()
-    replaced.write_bytes(replaced_content)
+    # Write the copy beside the decoy, then rename it over: both files exist at once, so the copy
+    # has a new inode. unlink + write may reuse the freed inode (seen on GitHub's runners).
+    copy = replaced.with_name(replaced.name + ".new")
+    copy.write_bytes(replaced_content)
+    os.replace(copy, replaced)
 
     capsys.readouterr()
     rc = main(["canaries", "remove", "--state-dir", str(state_dir)])
