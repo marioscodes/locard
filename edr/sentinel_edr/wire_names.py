@@ -28,18 +28,18 @@ _CONFIG_FILE = "wire_identities.toml"
 
 
 def pseudonymise(identity: str, key: bytes | None, known: frozenset[str]) -> str:
-    """Hide unlisted names, keeping the interpreter when it fits for context."""
+    """Hide unlisted names, keeping a known prefix when the result fits."""
     if identity in known or identity == "unknown":  # tree.py's unsafe-name placeholder
         return identity
 
     token = "?"
     if key is not None:
-        # Hash the full identity so the same script name under two interpreters differs.
+        # Hash the full identity to distinguish the same target under different prefixes.
         digest = hmac.new(key, identity.encode("utf-8"), hashlib.sha256).hexdigest()
         token = f"h_{digest[:TOKEN_HEX_DIGITS]}"
 
     prefix, separator, _target = identity.partition(":")
-    if prefix and separator and len(prefix) + 1 + len(token) <= MAX_CHAIN_ENTRY_CHARS:
+    if separator and prefix in known and len(prefix) + 1 + len(token) <= MAX_CHAIN_ENTRY_CHARS:
         return f"{prefix}:{token}"
     return token
 
