@@ -51,13 +51,13 @@ docker compose -f edr/compose.yaml up --build
 docker compose -f edr/compose.yaml logs -f edr
 ```
 
-Within about a minute the live sensor reports the scripted agent reading the fake customer export and talking to a mock AI service (one line from a run on Thu 3 Dec 2026):
+Within about a minute the live sensor reports the scripted agent reading the fake customer export and talking to a mock AI service (one line from a run on 3 Dec 2026):
 
 ```json
-{"event_id": "73510870-24e0-4da9-afe3-f4d7d12e9495", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T16:54:49.208Z", "event_type": "taint_flow", "process": "python3:?", "process_chain": ["bash:?", "python3:?"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:? (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
+{"event_id": "b1e8074d-db55-481d-955b-b36f33d0bbad", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T17:23:14.390Z", "event_type": "taint_flow", "process": "python3:h_559b9dc393fc1ade", "process_chain": ["bash:h_bb8aaabec24685de", "python3:h_559b9dc393fc1ade"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_559b9dc393fc1ade (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
 ```
 
-`python3:?` is on purpose: names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes, and without a key (`SENTINEL_EDR_ID_KEY`) they are hidden (P5). The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
+`python3:h_559b9dc393fc1ade` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`SENTINEL_EDR_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
 
 ### Opt in to eBPF
 
@@ -105,7 +105,7 @@ The sensor also reads these variables.
 | `SENTINEL_OS_USER` | OS user sent at registration. If unset, the client chooses the user with the lowest UID of at least 1000, skipping the `nobody` UID (E41). |
 | `SENTINEL_ENROLL_CODE` | Optional enrollment code sent at registration when nonblank (P6). |
 
-Compose sets `SENTINEL_EDR_STATE_DIR=/var/lib/sentinel-edr` for `agent-sim` and both sensor services. Both sensor services receive `SENTINEL_OS_USER=demo` and `SENTINEL_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). Dry-run skips registration. Only live `edr` gets `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json`.
+Compose sets `SENTINEL_EDR_STATE_DIR=/var/lib/sentinel-edr` for `agent-sim` and both sensor services. Both sensor services receive a throwaway demo `SENTINEL_EDR_ID_KEY` (override it from the host), `SENTINEL_OS_USER=demo` and `SENTINEL_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). Dry-run skips registration. Only live `edr` gets `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json`.
 
 | Compose variable | Effect |
 |---|---|
