@@ -742,7 +742,12 @@ def test_dry_run_prints_the_wire_form(
 
     payloads = _stdout_payloads(capsys)
     assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
-    expected = _pseudonymise()("bash:run-task", KEY, frozenset())  # not on any list: tokenised
+    # The CLI uses the shipped allowlist, where `bash` is known (P5b: its prefix is kept) but
+    # `bash:run-task` is not, so the script name is tokenised.
+    from sentinel_edr.wire_names import load_known
+
+    expected = _pseudonymise()("bash:run-task", KEY, load_known())
+    assert expected.startswith("bash:h_")
     assert TOKEN_RE.fullmatch(expected)
     for payload in payloads:
         assert expected in payload["process_chain"]
