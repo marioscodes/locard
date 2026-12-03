@@ -17,7 +17,7 @@ python -m locard replay ../eval/edr/samples/*.ndjson
 ```text
 lineage model not found: running without the lineage detector
 lineage model not found: running without the lineage detector
-../eval/edr/samples/claude-gif-sample.ndjson: events=2738 enrolled_roots=2 findings=[agent_loop=1, taint=1] payloads=2 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
+../eval/edr/samples/claude-gif-sample.ndjson: events=1987 enrolled_roots=1 findings=[agent_loop=1, taint=1] payloads=2 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
 ../eval/edr/samples/claude-taint-sample.ndjson: events=97 enrolled_roots=1 findings=[taint=1] payloads=1 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
 ```
 

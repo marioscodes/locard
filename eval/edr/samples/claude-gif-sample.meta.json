@@ -6,7 +6,7 @@
   "tracee_image": "aquasec/tracee:0.24.1",
   "host": "panopticon",
   "output_options": "parse-arguments,exec-hash=dev-inode",
-  "notes": "",
+  "notes": "Trimmed for the README GIF: the recording harness's usage-quota check (`claude -p /usage`, PIDs 12628-12642) removed; it is not part of the agent run.",
   "driver": "script",
   "class": "agent",
   "family": "claude-haiku",
