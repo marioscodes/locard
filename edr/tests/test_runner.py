@@ -1164,3 +1164,42 @@ def test_runner_keeps_running_when_domain_hook_raises(
     assert seen == ["block"]  # the mode from the same response still applied
     assert policy.read  # the fetch counts as done: no retry loop on every heartbeat
     assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_register_backoff_survives_refusals_without_logging_code(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """P6 item 11: two refused registers are retried; the third succeeds and no warning has the code."""
+    from sentinel_edr.runner import _register_with_backoff
+
+    code = "s3cr3t-enroll-XYZ"
+    monkeypatch.setenv("SENTINEL_ENROLL_CODE", code)
+    monkeypatch.setenv("SENTINEL_OS_USER", "alice")
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    caplog.set_level(logging.DEBUG)
+    refused = ClientError(
+        "POST /api/agents/register: HTTP 403; the server refused registration "
+        "(check SENTINEL_ENROLL_CODE)"
+    )
+    reg = Registration(agent_id=AGENT_ID, token="stk_x", hash_key="9c" * 32, policy_version=1)
+    seen: list[dict[str, Any]] = []
+
+    class RefusingClient:
+        def ensure_registered(self, info: dict[str, Any]) -> Registration:
+            seen.append(dict(info))
+            if len(seen) <= 2:
+                raise refused
+            return reg
+
+    result = _register_with_backoff(RefusingClient(), lambda: False)  # type: ignore[arg-type]
+
+    assert result == reg
+    assert sleeps == [1.0, 2.0]
+    assert len(seen) == 3
+    assert all(info.get("enroll_code") == code for info in seen)
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 2
+    for rec in caplog.records:
+        assert code not in rec.getMessage()
