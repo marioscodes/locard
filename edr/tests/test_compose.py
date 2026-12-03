@@ -599,3 +599,54 @@ def test_demo_overlay_names_each_mock() -> None:
         assert main_rules.ai_destination_for(host) is None
     assert vendors == DEMO_MOCKS
     assert all(v.startswith("Demo ") for v in vendors.values())
+
+
+# ---- P7: throwaway identity key in the compose demo ----------------------------------------
+
+ID_KEY_ENV = "SENTINEL_EDR_ID_KEY"
+_ID_KEY_VALUE = re.compile(r"\$\{SENTINEL_EDR_ID_KEY:-(?P<default>[^}]+)\}")
+
+
+def _demo_id_key_default() -> str:
+    """The default of the edr service's `${SENTINEL_EDR_ID_KEY:-<default>}`, or fail with a clear message."""
+    value = _env_dict(_load_compose()["services"]["edr"]).get(ID_KEY_ENV, "")
+    match = _ID_KEY_VALUE.fullmatch(value)
+    assert match is not None, f"edr must set {ID_KEY_ENV} to ${{{ID_KEY_ENV}:-<default>}}, got {value!r}"
+    return match.group("default")
+
+
+def test_demo_id_key_set_and_overridable() -> None:
+    """P7 item 1: edr and edr-replay set SENTINEL_EDR_ID_KEY to exactly ${SENTINEL_EDR_ID_KEY:-<default>}."""
+    services = _load_compose()["services"]
+    default = _demo_id_key_default()
+    for name in ("edr", "edr-replay"):
+        value = _env_dict(services[name]).get(ID_KEY_ENV)
+        assert value == f"${{{ID_KEY_ENV}:-{default}}}", f"{name}: {value!r}"
+
+
+def test_demo_id_key_default_is_fake_and_valid() -> None:
+    """P7 item 2: the default says demo and not-a-secret, and load_key accepts it as >= 32 bytes."""
+    from sentinel_edr.wire_names import load_key
+
+    default = _demo_id_key_default()
+    assert "demo" in default and "not-a-secret" in default
+    key = load_key({ID_KEY_ENV: default}, None)
+    assert isinstance(key, bytes) and len(key) >= 32
+    assert key == default.encode("utf-8")
+
+
+def test_demo_id_key_only_on_edr_services() -> None:
+    """P7 item 3: no service other than edr and edr-replay sets SENTINEL_EDR_ID_KEY."""
+    for name, svc in _load_compose()["services"].items():
+        if name not in ("edr", "edr-replay"):
+            assert ID_KEY_ENV not in _env_dict(svc), f"{name} must not set {ID_KEY_ENV}"
+
+
+def test_demo_id_key_hides_unknown_name_with_hash() -> None:
+    """P7 item 4: with the demo key, python3:agent_sim becomes a keyed hash, not python3:? or the name."""
+    from sentinel_edr.wire_names import load_key, load_known, pseudonymise
+
+    key = load_key({ID_KEY_ENV: _demo_id_key_default()}, None)
+    wire = pseudonymise("python3:agent_sim", key, load_known())  # same loader the sensor calls
+    assert wire != "python3:?"
+    assert "agent_sim" not in wire
