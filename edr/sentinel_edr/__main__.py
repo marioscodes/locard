@@ -45,6 +45,13 @@ from sentinel_edr.events import AnyEvent, ProcKey
 from sentinel_edr.pipeline import Pipeline
 from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
 from sentinel_edr.reader import ReadStats, replay
+from sentinel_edr.replaying import (
+    REPLAY_AGENT_ID as REPLAY_AGENT_ID,
+    REPLAY_POLICY_VERSION as REPLAY_POLICY_VERSION,
+    TICK_INTERVAL_NS as TICK_INTERVAL_NS,
+    iter_replay,
+    replay_pipeline,
+)
 from sentinel_edr.response import Freezer, ResponseConfig, SendSignal, load_response_config
 from sentinel_edr.settings import DEFAULT_STATE_DIR, add_settings_arguments, resolve_settings
 from sentinel_edr.sources import (
@@ -59,13 +66,6 @@ from sentinel_edr.sources import (
 )
 
 log = logging.getLogger(__name__)
-
-# T20 card: fixed placeholder identity and policy version for offline replay.
-REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"
-REPLAY_POLICY_VERSION = 1
-
-# T20 card: advance detector and prune windows every 1 s of event time.
-TICK_INTERVAL_NS = 1_000_000_000
 
 # E106 (e): where the Freezer records what it stopped, inside the sensor's state dir.
 FROZEN_STATE_FILE = "frozen.json"
@@ -114,22 +114,9 @@ def _replay_file(path: Path) -> dict:
     """Replay one NDJSON recording through a fresh ``Pipeline`` and return summary data."""
     read_stats = ReadStats()
     events = replay(path, read_stats)
-    pipeline = Pipeline(
-        agent_id=REPLAY_AGENT_ID,
-        policy_version=lambda: REPLAY_POLICY_VERSION,
-        detectors=None,
-    )
-
-    next_tick_ns: int | None = None
-    for ev in events:
-        if next_tick_ns is None:
-            next_tick_ns = ev.ts_ns + TICK_INTERVAL_NS
-        while ev.ts_ns >= next_tick_ns:
-            pipeline.tick(next_tick_ns)
-            next_tick_ns += TICK_INTERVAL_NS
-        pipeline.feed(ev)
-    if events:
-        pipeline.tick(events[-1].ts_ns)
+    pipeline = replay_pipeline()
+    for _ in iter_replay(events, pipeline):
+        pass  # The CLI reports the accumulated stats.
 
     tree_stats = pipeline.tree.stats
     return {
