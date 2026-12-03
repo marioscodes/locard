@@ -418,3 +418,294 @@ def test_22_only_the_tui_package_imports_textual():
         and pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
+
+
+# ---------------------------------------------------------------- P9: TUI polish (items 1-10)
+# Card: planning/P9-tui-polish.md. New names are imported inside the tests so that a missing
+# implementation fails these tests only, not the collection of the older ones.
+
+
+def _p9_root(total: float, threshold: float = 20.0, *, loop=None, evidence=None):
+    from locard.events import ProcKey
+    from locard.report import Evidence
+    from locard.snapshot import RootSnapshot
+
+    if evidence is None:
+        evidence = (Evidence("taint", total, "customer export"),) if total > 0 else ()
+    return RootSnapshot(
+        key=ProcKey(100, 1),
+        identity="claude",
+        chain=(),
+        ai_tool="claude",
+        total_bits=total,
+        threshold_bits=threshold,
+        evidence=tuple(evidence),
+        loop=loop,
+        nodes=(),
+    )
+
+
+def _p9_loop(s: float = 3.2, h: float = 8.0):
+    from locard.detectors.agent_loop import LoopState
+
+    return LoopState(s=s, h=h, window_count=3, last_alarm_s=None, last_alarm_ns=None)
+
+
+def _p9_render(fn) -> str:
+    """Run ``fn(widget) -> Text`` on a mounted Palette (so TCSS colours resolve) at SIZE."""
+    pytest.importorskip("textual")
+    from textual.app import App
+    from locard.tui.views import Palette
+
+    out: list[str] = []
+
+    class Harness(App[None]):
+        CSS_PATH = str(EDR_ROOT / "locard" / "tui" / "tui.tcss")
+
+        def compose(self):
+            yield Palette(id="evidence")
+
+    async def scenario():
+        app = Harness()
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause(0.1)
+            out.append(fn(app.query_one("#evidence")).plain)
+
+    _run(scenario)
+    return out[0]
+
+
+def _p9_bar_line(plain: str) -> str:
+    return next(line for line in plain.splitlines() if "│" in line)
+
+
+def _p9_filled(plain: str) -> int:
+    return sum(1 for ch in _p9_bar_line(plain) if ch not in "─│ ")
+
+
+def _p9_spark(plain: str) -> str:
+    from locard.tui.views import SPARK
+
+    line = next(line for line in plain.splitlines() if line.startswith("Loop CUSUM"))
+    rest = line[len("Loop CUSUM  ") :]
+    return "".join(ch for ch in rest[: len(rest) - len(rest.lstrip(SPARK))])
+
+
+def test_p9_item_1_ease_moves_toward_target_never_overshoots():
+    """P9 item 1."""
+    from locard.tui.views import ease
+
+    for shown, target in [(0.0, 10.0), (3.0, 10.0), (10.0, 0.0), (25.0, 12.0), (2.0, 2.5)]:
+        low, high = min(shown, target), max(shown, target)
+        value = shown
+        for dt in (0.01, 0.05, 0.1, 0.3, 1.0):
+            new = ease(value, target, dt)
+            assert low <= new <= high
+            assert abs(new - target) <= abs(value - target)
+            if abs(value - target) > 0.1:
+                assert abs(new - target) < abs(value - target)  # strictly closer
+            value = new
+        assert low <= ease(shown, target, 0.016) <= high
+
+
+def test_p9_item_2_ease_zero_dt_large_dt_and_snap():
+    """P9 item 2."""
+    from locard.tui.views import EASE_SNAP, ease
+
+    assert ease(3.0, 10.0, 0.0) == 3.0
+    assert ease(7.5, 2.0, 0.0) == 7.5
+    assert ease(3.0, 10.0, 10.0) == 10.0
+    assert ease(30.0, 1.0, 10.0) == 1.0
+    assert EASE_SNAP == pytest.approx(0.01)
+    assert ease(10.0 - EASE_SNAP / 2, 10.0, 0.001) == 10.0
+    assert ease(10.0 + EASE_SNAP / 2, 10.0, 0.001) == 10.0
+
+
+def test_p9_item_3_ease_time_constant_is_about_point_12_seconds():
+    """P9 item 3."""
+    from locard.tui.views import EASE_TAU_S, ease
+
+    assert EASE_TAU_S == pytest.approx(0.12)
+    assert 8.5 < ease(0.0, 10.0, 0.28) < 9.5
+
+
+def test_p9_item_4_shown_bits_shortens_bar_but_label_keeps_real_total():
+    """P9 item 4."""
+    from locard.tui.views import evidence_text
+
+    def render(total, **kw):
+        root = _p9_root(total)
+        return _p9_render(lambda w: evidence_text(w, root, [], 0, **kw))
+
+    full = render(10.0)
+    eased = render(10.0, shown_bits=4.0)
+    reference = render(4.0)
+    assert "10.0 of 20.0 bits" in eased
+    assert "4.0 of 20.0 bits" not in eased
+    assert _p9_filled(eased) < _p9_filled(full)
+    assert _p9_filled(eased) == _p9_filled(reference) > 0
+    # The ratio mark and the evidence rows use the real total, whatever the bar shows.
+    over = _p9_root(100.0)
+    text = _p9_render(lambda w: evidence_text(w, over, [], 0, shown_bits=5.0))
+    assert "100.0 of 20.0 bits" in text and "▸ 5.0x" in text
+    assert "100.0 bits" in text  # the evidence row
+
+
+def test_p9_item_5_default_equals_shown_bits_equal_to_total():
+    """P9 item 5."""
+    from locard.tui.views import evidence_text
+
+    loop = _p9_loop()
+    history = [(1.0, False), (2.0, False), (3.2, False)]
+    for total in (0.0, 10.0, 35.0, 60.0):
+        root = _p9_root(total, loop=loop)
+        default = _p9_render(lambda w: evidence_text(w, root, history, 0))
+        explicit = _p9_render(lambda w: evidence_text(w, root, history, 0, shown_bits=total))
+        assert default == explicit
+
+
+def test_p9_item_6_sparkline_label_and_suffix():
+    """P9 item 6."""
+    from locard.report import Evidence
+    from locard.tui.views import evidence_text
+
+    loop = _p9_loop(s=3.2, h=8.0)
+    root = _p9_root(
+        10.0, loop=loop, evidence=(Evidence("agent_loop", 10.0, "turns per window"),)
+    )
+    text = _p9_render(lambda w: evidence_text(w, root, [(1.0, False), (3.2, False)], 0))
+    line = next(line for line in text.splitlines() if line.startswith("Loop CUSUM"))
+    assert "S 3.2 / h 8.0" in line
+    assert "Agent loop" not in text
+    assert "agent loop" in text  # the detector's own evidence row keeps its name
+
+    empty_loop = _p9_render(lambda w: evidence_text(w, _p9_root(0.0), [], 0))
+    assert "Loop CUSUM  no turns yet" in empty_loop
+    assert "Agent loop" not in empty_loop
+    no_root = _p9_render(lambda w: evidence_text(w, None, [], 0))
+    assert "Loop CUSUM  no turns yet" in no_root
+    assert "Agent loop" not in no_root
+
+
+def test_p9_item_7_newest_progress_grows_only_the_newest_bar():
+    """P9 item 7."""
+    from locard.tui.views import SPARK, evidence_text
+
+    root = _p9_root(10.0, loop=_p9_loop(s=8.0, h=8.0))
+    history = [(2.0, False), (4.0, False), (8.0, False)]
+
+    def spark(progress):
+        text = _p9_render(
+            lambda w: evidence_text(w, root, history, 0, newest_progress=progress)
+        )
+        return _p9_spark(text)
+
+    zero, half, one = spark(0.0), spark(0.5), spark(1.0)
+    assert len(zero) == len(half) == len(one) == 3
+    assert zero[:2] == half[:2] == one[:2]
+    level = SPARK.index
+    assert level(zero[2]) == level(one[1])  # starts at the previous point's level
+    assert level(one[2]) == len(SPARK) - 1  # ends at its own level
+    assert level(zero[2]) < level(half[2]) < level(one[2])
+    assert spark(1.0) == _p9_spark(_p9_render(lambda w: evidence_text(w, root, history, 0)))
+
+    # With only one point the previous level is 0.
+    single = _p9_render(
+        lambda w: evidence_text(w, root, [(8.0, False)], 0, newest_progress=0.0)
+    )
+    assert _p9_spark(single) == SPARK[0]
+
+
+def _p9_meter_lines(text: str) -> str:
+    return "\n".join(line.rstrip() for line in text.splitlines() if "│" in line)
+
+
+def test_p9_item_8_meter_settles_on_the_exact_value_after_the_replay():
+    """P9 item 8."""
+    App = _app_class()
+    from locard.tui.views import evidence_text
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=None)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            selected = lambda: next(  # noqa: E731
+                r for r in app.snapshot.roots if r.key == app.selected_key
+            )
+
+            def settled() -> bool:
+                widget = app.query_one("#evidence")
+                history = app._traces.get(app.selected_key, ())
+                exact = evidence_text(widget, selected(), history, app._first_ns).plain
+                return _p9_meter_lines(_view(app, "#evidence")) == _p9_meter_lines(exact)
+
+            assert selected().total_bits > 0
+            await _wait_until(pilot, settled, "the meter to show the exact value", 1.0)
+
+    _run(scenario)
+
+
+def test_p9_item_9_trace_has_only_tick_and_alarm_points():
+    """P9 item 9."""
+    App = _app_class()
+    import locard.tui.app as tui_app
+
+    ticks = sum(
+        1 for _ts, event, _p in iter_replay(replay(GIF_SAMPLE), replay_pipeline()) if event is None
+    )
+    assert ticks > 0
+
+    async def scenario():
+        original = tui_app.TRACE_POINTS
+        tui_app.TRACE_POINTS = 100_000  # the default cap (32) would hide extra points
+        try:
+            app = App(GIF_SAMPLE, speed=None)
+            async with app.run_test(size=SIZE) as pilot:
+                await _wait_until(pilot, lambda: app.finished, "replay to finish")
+                await pilot.pause(0.3)
+                trace = list(app._traces[app.selected_key])
+                alarms = sum(1 for _s, is_alarm in trace if is_alarm)
+                assert alarms >= 1, "the sample's alarm point is missing"
+                assert len(trace) <= ticks + alarms
+        finally:
+            tui_app.TRACE_POINTS = original
+
+    _run(scenario)
+
+
+def test_p9_item_10_redraw_rate_is_fast_while_easing_and_slow_once_settled():
+    """P9 item 10."""
+    App = _app_class()
+    from locard.tui.app import ANIM_FRAME_S, FRAME_S
+
+    assert ANIM_FRAME_S == pytest.approx(1 / 30)
+    assert FRAME_S == pytest.approx(0.1)
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=4.0)
+        async with app.run_test(size=SIZE) as pilot:
+            calls: list[float] = []
+            original = app._render_views
+
+            def counting() -> None:
+                calls.append(asyncio.get_running_loop().time())
+                original()
+
+            app._render_views = counting  # type: ignore[method-assign]
+            await _wait_until(
+                pilot,
+                lambda: app.snapshot is not None
+                and any(r.total_bits > 0 for r in app.snapshot.roots),
+                "a root with evidence",
+            )
+            start = len(calls)
+            await pilot.pause(0.2)
+            assert len(calls) - start >= 4, "the app must redraw faster than FRAME_S while easing"
+
+            await pilot.press("space")
+            await pilot.pause(2.0)  # long enough for easing and the newest bar to settle
+            start = len(calls)
+            await pilot.pause(0.2)
+            assert len(calls) - start <= 3, "the redraw rate must drop back once settled"
+
+    _run(scenario)

@@ -25,7 +25,7 @@ from locard.pipeline import Pipeline
 from locard.reader import replay
 from locard.snapshot import Snapshot
 from locard.sources import NS_PER_S
-from locard.tui.views import Palette, agents_text, evidence_text, sent_text
+from locard.tui.views import Palette, agents_text, ease, evidence_text, sent_text
 
 # T1 asks for about 10 snapshots per wall-clock second. Check for due events
 # more often, and give the terminal time to handle input during dense bursts.
@@ -33,6 +33,9 @@ FRAME_S = 0.1
 POLL_S = 0.02
 SLICE_S = 0.008
 TRACE_POINTS = 32
+# P9 gives the moving bars a faster redraw without taking more snapshots.
+ANIM_FRAME_S = 1 / 30
+SPARK_GROW_S = 0.25
 
 
 class Sent(RichLog):
@@ -72,9 +75,11 @@ class LocardApp(App[None]):
         self._speed = speed
         self._paused = False
         self._timer: Timer | None = None
+        self._animation_timer: Timer | None = None
         self._playhead_s = 0.0
         self._wall_time = 0.0
-        self._next_frame = 0.0
+        self._next_snapshot = 0.0
+        self._last_render = monotonic()
         self._snapshot_dirty = False
         self._events: deque[AnyEvent] = deque()
         self._first_ns = 0
@@ -83,7 +88,9 @@ class LocardApp(App[None]):
         self._steps: Iterator[tuple[int, AnyEvent | None, list[dict]]]
         self._selected_key: ProcKey | None = None
         self._selection_locked = False
+        self._shown_bits: dict[ProcKey, float] = {}
         self._traces: dict[ProcKey, deque[tuple[float, bool]]] = {}
+        self._trace_appended_at: dict[ProcKey, float] = {}
         self._alarms: dict[ProcKey, int] = {}
 
     @property
@@ -174,10 +181,11 @@ class LocardApp(App[None]):
                 # takes less than a frame. Payloads can mark a between-tick alarm.
                 self._take_snapshot(trace_tick=event is None)
 
-        if self.finished or now >= self._next_frame:
+        if self.finished or now >= self._next_snapshot:
             self._take_snapshot()
-            self._render_views()
-            self._next_frame = now + FRAME_S
+            if self.finished or self._animation_timer is None:
+                self._render_views()
+            self._next_snapshot = now + FRAME_S
 
     def _take_snapshot(self, trace_tick: bool = False) -> None:
         if self.replay_clock_ns is None or not self._snapshot_dirty:
@@ -193,8 +201,11 @@ class LocardApp(App[None]):
             strongest = max(roots, key=lambda root: root.total_bits, default=None)
             self._selected_key = strongest.key if strongest is not None else None
 
-        # A trace records changes in S and inserts the alarm before the detector's reset.
+        self._shown_bits = {key: bits for key, bits in self._shown_bits.items() if key in keys}
         self._traces = {key: trace for key, trace in self._traces.items() if key in keys}
+        self._trace_appended_at = {
+            key: at for key, at in self._trace_appended_at.items() if key in keys
+        }
         self._alarms = {key: alarm for key, alarm in self._alarms.items() if key in keys}
         for root in roots:
             loop = root.loop
@@ -208,21 +219,50 @@ class LocardApp(App[None]):
             ):
                 self._alarms[root.key] = loop.last_alarm_ns
                 trace.append((loop.last_alarm_s, True))
-            if trace_tick or not trace or trace[-1] != (loop.s, False):
+                self._trace_appended_at[root.key] = monotonic()
+            if trace_tick:
                 trace.append((loop.s, False))
+                self._trace_appended_at[root.key] = monotonic()
 
     def on_resize(self) -> None:
         if self.is_mounted:
             self.call_after_refresh(self._render_views)
 
     def _render_views(self) -> None:
+        now = monotonic()
+        dt_s = now - self._last_render
+        self._last_render = now
         roots = self.snapshot.roots if self.snapshot is not None else ()
+        animating = False
+        for root in roots:
+            shown = self._shown_bits.get(root.key)
+            shown = 0.0 if shown is None else ease(shown, root.total_bits, dt_s)
+            self._shown_bits[root.key] = shown
+            animating = animating or shown != root.total_bits
+
         selected = next((root for root in roots if root.key == self._selected_key), None)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
         agents.update(agents_text(agents, roots, self._selected_key))
-        history = self._traces.get(selected.key, ()) if selected is not None else ()
-        evidence.update(evidence_text(evidence, selected, history, self._first_ns))
+        key = self._selected_key
+        history = self._traces.get(key, ()) if key is not None else ()
+        shown_bits = self._shown_bits.get(key) if key is not None else None
+        appended_at = self._trace_appended_at.get(key) if key is not None else None
+        progress = 1.0 if appended_at is None else min(1.0, (now - appended_at) / SPARK_GROW_S)
+        evidence.update(
+            evidence_text(
+                evidence, selected, history, self._first_ns,
+                shown_bits=shown_bits, newest_progress=progress,
+            )
+        )
+
+        # Keep drawing while the replay timer is paused or has stopped.
+        if animating or progress < 1.0:
+            if self._animation_timer is None:
+                self._animation_timer = self.set_interval(ANIM_FRAME_S, self._render_views)
+        elif self._animation_timer is not None:
+            self._animation_timer.stop()
+            self._animation_timer = None
 
         status = self.query_one("#status", Palette)
         elapsed = 0.0

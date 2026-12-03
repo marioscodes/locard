@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from math import fsum
+from math import exp, fsum
 
 from rich.style import Style
 from rich.text import Text
@@ -20,6 +20,9 @@ METER_WIDTH = 44
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
+LOOP_LABEL = "Loop CUSUM  "
+EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
+EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
 EVENT_MARKS = {"taint_flow": "→", "agent_detected": "◆", "canary_touch": "◇", "local_model": "▪"}
 
 
@@ -68,8 +71,25 @@ def agents_text(
     return text
 
 
+def ease(shown: float, target: float, dt_s: float, tau_s: float = EASE_TAU_S) -> float:
+    """Move the drawn value toward its target for the elapsed wall time."""
+    if dt_s <= 0:
+        return shown
+    result = target + (shown - target) * exp(-dt_s / tau_s)
+    if abs(result - target) < EASE_SNAP:
+        return target
+    # Keep rounding at either end inside the range.
+    return min(max(result, min(shown, target)), max(shown, target))
+
+
 def evidence_text(
-    widget: Palette, root: RootSnapshot | None, history: Iterable[tuple[float, bool]], first_ns: int
+    widget: Palette,
+    root: RootSnapshot | None,
+    history: Iterable[tuple[float, bool]],
+    first_ns: int,
+    *,
+    shown_bits: float | None = None,
+    newest_progress: float = 1.0,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
@@ -78,7 +98,7 @@ def evidence_text(
     text = Text("Evidence")
     text.stylize(quiet)
     if root is None:
-        text.append("\n\nAgent loop  no turns yet", quiet)
+        text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
         return text
 
     total, threshold = root.total_bits, root.threshold_bits
@@ -102,7 +122,8 @@ def evidence_text(
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
     width = max(1, min(METER_WIDTH, widget.size.width - 1))
     marker = round(width / METER_CAP)
-    filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
+    shown_ratio = ratio if shown_bits is None else shown_bits / threshold
+    filled = round(max(0.0, min(shown_ratio, METER_CAP)) / METER_CAP * width)
     bar = Text()
     edge = 0
     cumulative = 0.0
@@ -111,6 +132,10 @@ def evidence_text(
         end = min(filled, round(cumulative / total * filled)) if total > 0 else 0
         bar.append(glyphs[detector] * (end - edge), signal)
         edge = end
+    if total == 0 and filled:
+        # The meter can still be shrinking after all the evidence has decayed.
+        bar.append("░" * filled, signal)
+        edge = filled
     bar.append("─" * (width - edge), rule)
     # Insert the threshold in its own cell so it never hides a filled cell.
     text.append(bar[:marker])
@@ -133,20 +158,24 @@ def evidence_text(
         text.append(f"{detail}\n")
 
     loop = root.loop
-    text.append("\nAgent loop  ", quiet)
+    text.append(f"\n{LOOP_LABEL}", quiet)
     if loop is None:
         text.append("no turns yet", quiet)
         return text
 
     suffix = Text("  ")
-    suffix.append(f"h {loop.h:.1f}", quiet)
+    suffix.append(f"S {loop.s:.1f} / h {loop.h:.1f}", quiet)
     if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
         elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
         suffix.append("  ")
         suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
-    # Keep h and the alarm on the same line by trimming the oldest points first.
-    point_width = max(1, widget.size.width - len("Agent loop  ") - suffix.cell_len)
-    points = list(history) or [(loop.s, False)]
+    # Interpolate before trimming so a hidden previous point still sets the start.
+    points = list(history)
+    if points and newest_progress < 1.0:
+        value, is_alarm = points[-1]
+        prev = points[-2][0] if len(points) > 1 else 0.0
+        points[-1] = (prev + (value - prev) * max(0.0, newest_progress), is_alarm)
+    point_width = max(1, widget.size.width - len(LOOP_LABEL) - suffix.cell_len)
     scale = max(loop.h, loop.last_alarm_s or 0.0)
     for s, is_alarm in points[-point_width:]:
         level = round(min(1.0, s / scale) * (len(SPARK) - 1)) if scale else 0
