@@ -1,0 +1,58 @@
+$ink: #C9CED6;
+$quiet: #6B7480;
+$rule: #343A44;
+$trace: #7FB8C9;
+$signal: #E0A33B;
+
+Screen {
+    background: ansi_default;
+    color: $ink;
+    padding: 1 1 0 1;
+}
+
+#main {
+    height: 2fr;
+}
+
+#agent-column {
+    width: 21%;
+    padding-right: 2;
+}
+
+#evidence-column {
+    width: 1fr;
+}
+
+VerticalScroll, #events {
+    background: transparent;
+    scrollbar-size: 1 1;
+    scrollbar-color: $rule;
+    scrollbar-color-hover: $quiet;
+    scrollbar-color-active: $quiet;
+    scrollbar-background: ansi_default;
+}
+
+#sent-title {
+    color: $quiet;
+    height: 1;
+}
+
+#events {
+    height: 1fr;
+    overflow-y: auto;
+    color: $ink;
+}
+
+#events:focus {
+    background-tint: transparent;
+}
+
+#status {
+    color: $quiet;
+    height: 1;
+}
+
+.quiet { color: $quiet; }
+.rule { color: $rule; }
+.trace { color: $trace; }
+.signal { color: $signal; }

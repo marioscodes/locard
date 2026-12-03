@@ -18,17 +18,19 @@ sentinel-edr = "sentinel_edr.__main__:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "jsonschema>=4.18", "referencing>=0.30", "pyyaml>=6"]
+tui = ["textual>=8.2,<9"]
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["sentinel_edr", "sentinel_edr.detectors", "sentinel_edr._config"]
+packages = ["sentinel_edr", "sentinel_edr.detectors", "sentinel_edr._config", "sentinel_edr.tui"]
 package-dir = {"sentinel_edr._config" = "config"}
 
 [tool.setuptools.package-data]
 "sentinel_edr._config" = ["*.toml", "*.json"]
+"sentinel_edr.tui" = ["tui.tcss"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
