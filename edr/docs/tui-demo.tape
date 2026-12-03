@@ -18,12 +18,12 @@ Type "export PS1='$ '; clear"
 Enter
 Show
 
-Type "locard tui eval/edr/samples/claude-gif-sample.ndjson --speed 1.5"
+Type "locard tui eval/edr/samples/claude-gif-sample.ndjson"
 Sleep 600ms
 Enter
-# The replay is about 13 s of recording time: about 9 s at 1.5x, plus loading.
-Sleep 11s
+# The replay is about 13 s of recording time at normal speed, plus loading.
+Sleep 15s
 # Hold the finished screen so the evidence can be read.
-Sleep 4s
+Sleep 7s
 Type "q"
 Sleep 300ms

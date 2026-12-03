@@ -23,7 +23,7 @@ Nothing the sensor sends contains file contents, prompts or environment values. 
 
 ## How it works
 
-<p align="center"><img src="docs/assets/diagrams/edr-pipeline.svg" alt="Tracee, /proc polling or a recording feeds events into the detection pipeline. Findings become events printed to stdout in dry-run mode or sent to a compatible server." width="100%"></p>
+<p align="center"><img src="docs/assets/diagrams/edr-pipeline.svg" alt="Three sources (Tracee eBPF, /proc polling, a recording) feed one replayable pipeline: process tree, enrollment (only trees with an AI signal are scored), detectors, fusion in bits. Findings become events on stdout or sent to a server; a canary or taint trigger can optionally freeze the agent." width="100%"></p>
 
 - **One pipeline, three sources.** Tracee (eBPF), `/proc` polling and recorded traces all produce the same typed events. The pipeline runs on the events' own timestamps and reaches the outside world only through callbacks, so every detector can be tested and tuned by **replaying real recordings**.
 - **A process tree that survives the kernel's quirks.** A process is identified by its PID *and* start time, because PIDs get reused. Its parent is recorded when it is spawned, because orphans get re-parented. Its name changes with every `execve` and says what is really running (`node:claude`, `python3:pytest`).

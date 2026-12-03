@@ -1,1 +1,109 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="925" viewBox="0 0 1100 925" role="img" aria-label="Tracee, /proc polling or a recording feeds the EDR pipeline. Findings become events printed to stdout in dry-run mode or sent to a server that supports edr/schema/."><title>Tracee, /proc polling or a recording feeds the EDR pipeline. Findings become events printed to stdout in dry-run mode or sent to a server that supports edr/schema/.</title><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#2bb3c0"/></marker></defs><rect x="0.5" y="0.5" width="1099" height="924" rx="20" fill="#0b0f14" stroke="#1f2a33"/><rect x="40" y="35" width="325" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="58" y="65" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">Tracee (eBPF, kernel)</text><text x="58" y="87" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">kernel telemetry, opt-in profile</text><path d="M 202 119 L 202 150 L 550 150" fill="none" stroke="#2bb3c0" stroke-width="2"/><rect x="385" y="35" width="325" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="403" y="65" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">/proc polling</text><text x="403" y="87" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">unprivileged demo default</text><path d="M 547 119 L 547 150 L 550 150" fill="none" stroke="#2bb3c0" stroke-width="2"/><rect x="730" y="35" width="325" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="748" y="65" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">A recording</text><text x="748" y="87" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">replay for tests and evaluation</text><path d="M 892 119 L 892 150 L 550 150" fill="none" stroke="#2bb3c0" stroke-width="2"/><path d="M 550 150 L 550 186" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><text x="562" y="172" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#7fd1d9" font-weight="400" text-anchor="start">process starts, file opens, connections, DNS answers (where available)</text><rect x="40" y="190" width="1020" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="58" y="220" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">sources.py</text><text x="58" y="242" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">typed events: Fork, Exec, Exit, FileOpen, Connect, Dns</text><path d="M 550 274 L 550 310" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><rect x="40" y="314" width="1020" height="210" rx="12" fill="#111a22" stroke="#2bb3c0"/><text x="58" y="344" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">pipeline.py: detection for each event</text><text x="58" y="376" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">tree.py</text><text x="208" y="376" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">process tree keyed by (PID, start time), identity per exec</text><text x="58" y="400" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">netmap.py</text><text x="208" y="400" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">IP → names from DNS answers ("api.openai.com")</text><text x="58" y="424" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">enroll.py</text><text x="208" y="424" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">score the tree when it shows an AI signal</text><text x="58" y="448" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">canary.py</text><text x="208" y="448" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">decoy file opened?</text><text x="58" y="472" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">detectors/</text><text x="208" y="472" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">taint.py, agent_loop.py (CUSUM), lineage.py (off by default)</text><text x="58" y="496" font-family="'JetBrains Mono', SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#7fd1d9" font-weight="400" text-anchor="start">fusion.py</text><text x="208" y="496" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">evidence in bits, 10-minute half-life → agent_detected at 10 bits</text><path d="M 300 524 L 300 560" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><path d="M 800 524 L 800 560" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><rect x="40" y="564" width="500" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="58" y="594" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">report.py</text><text x="58" y="616" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">finding → wire event</text><rect x="560" y="564" width="500" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="578" y="594" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">response.py</text><text x="578" y="616" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">optional freeze / thaw of the agent's processes</text><path d="M 300 648 L 300 684" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><rect x="40" y="688" width="1020" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="58" y="718" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">Dry-run or client.py</text><text x="58" y="740" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">print JSON lines, or register, send heartbeats, fetch policy and send event batches</text><path d="M 550 772 L 550 808" fill="none" stroke="#2bb3c0" stroke-width="2" marker-end="url(#arrow)"/><rect x="40" y="812" width="1020" height="84" rx="12" fill="#111a22" stroke="#2b3a46"/><text x="58" y="842" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" fill="#e6edf3" font-weight="600" text-anchor="start">stdout (--dry-run) or a server speaking edr/schema/</text><text x="58" y="864" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13.5" fill="#a9b8c6" font-weight="400" text-anchor="start">dry-run prints one JSON line per detection</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400" width="1000" height="400" role="img" aria-label="Three sources (Tracee eBPF, /proc polling, a recording) feed typed events into one replayable pipeline: process tree, enrollment, detectors, fusion. Only process trees with an AI signal are scored. Findings become events on stdout or sent to a server; a canary or taint trigger can optionally freeze the agent.">
+  <title>Locard pipeline: three sources, one replayable pipeline, events out</title>
+  <style>
+    .bg { fill: #ffffff; }
+    .box { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1.2; }
+    .core { fill: #ffffff; stroke: #0969da; stroke-width: 1.4; }
+    .frame { fill: none; stroke: #0969da; stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .gate { fill: #fff8c5; stroke: #bf8700; stroke-width: 1.4; }
+    .t { fill: #1f2328; font: 600 15px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .s { fill: #59636e; font: 400 12.5px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .lbl { fill: #0969da; font: 500 12.5px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .muted { fill: #6e7781; font: italic 400 12.5px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .ln { stroke: #0969da; stroke-width: 1.6; fill: none; }
+    .ln-m { stroke: #8c959f; stroke-width: 1.4; fill: none; stroke-dasharray: 4 4; }
+    .ah { fill: #0969da; }
+    .ah-m { fill: #8c959f; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; }
+      .box { fill: #151b23; stroke: #3d444d; }
+      .core { fill: #0d1117; stroke: #4493f8; }
+      .frame { stroke: #4493f8; }
+      .gate { fill: #272115; stroke: #d29922; }
+      .t { fill: #f0f6fc; }
+      .s { fill: #9198a1; }
+      .lbl { fill: #4493f8; }
+      .muted { fill: #8b949e; }
+      .ln { stroke: #4493f8; }
+      .ln-m { stroke: #6e7681; }
+      .ah { fill: #4493f8; }
+      .ah-m { fill: #6e7681; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah-m" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1000" height="400" rx="12"/>
+
+  <!-- Sources -->
+  <rect class="box" x="24" y="96" width="168" height="58" rx="10"/>
+  <text class="t" x="40" y="121">Tracee (eBPF)</text>
+  <text class="s" x="40" y="141">kernel events, opt-in</text>
+
+  <rect class="box" x="24" y="171" width="168" height="58" rx="10"/>
+  <text class="t" x="40" y="196">/proc polling</text>
+  <text class="s" x="40" y="216">no privileges needed</text>
+
+  <rect class="box" x="24" y="246" width="168" height="58" rx="10"/>
+  <text class="t" x="40" y="271">A recording</text>
+  <text class="s" x="40" y="291">replay for tests and tuning</text>
+
+  <path class="ln" d="M192,125 C216,125 216,200 240,200"/>
+  <path class="ln" d="M192,200 L240,200"/>
+  <path class="ln" d="M192,275 C216,275 216,200 240,200"/>
+  <path class="ln" d="M240,200 L282,200" marker-end="url(#a)"/>
+  <text class="lbl" x="108" y="80" text-anchor="middle">same typed events from each</text>
+
+  <!-- Pipeline frame -->
+  <rect class="frame" x="266" y="44" width="526" height="312" rx="14"/>
+  <text class="lbl" x="284" y="70">one pipeline, runs on event time: replayable</text>
+
+  <!-- Process tree -->
+  <rect class="core" x="286" y="164" width="112" height="72" rx="10"/>
+  <text class="t" x="342" y="194" text-anchor="middle">Process tree</text>
+  <text class="s" x="342" y="214" text-anchor="middle">PID + start time</text>
+
+  <path class="ln" d="M398,200 L418,200" marker-end="url(#a)"/>
+
+  <!-- Enrollment gate -->
+  <rect class="gate" x="420" y="164" width="112" height="72" rx="10"/>
+  <text class="t" x="476" y="194" text-anchor="middle">Enrollment</text>
+  <text class="s" x="476" y="214" text-anchor="middle">AI signal?</text>
+
+  <path class="ln-m" d="M476,236 L476,292" marker-end="url(#am)"/>
+  <text class="muted" x="476" y="312" text-anchor="middle">no AI signal: not scored</text>
+
+  <path class="ln" d="M532,200 L552,200" marker-end="url(#a)"/>
+
+  <!-- Detectors -->
+  <rect class="core" x="554" y="128" width="112" height="144" rx="10"/>
+  <text class="t" x="610" y="156" text-anchor="middle">Detectors</text>
+  <text class="s" x="610" y="184" text-anchor="middle">agent loop</text>
+  <text class="s" x="610" y="204" text-anchor="middle">taint</text>
+  <text class="s" x="610" y="224" text-anchor="middle">canary files</text>
+  <text class="s" x="610" y="244" text-anchor="middle">model loads</text>
+
+  <path class="ln" d="M666,200 L684,200" marker-end="url(#a)"/>
+
+  <!-- Fusion -->
+  <rect class="core" x="686" y="164" width="98" height="72" rx="10"/>
+  <text class="t" x="735" y="194" text-anchor="middle">Fusion</text>
+  <text class="s" x="735" y="214" text-anchor="middle">evidence in bits</text>
+
+  <!-- Outputs -->
+  <path class="ln" d="M784,200 L822,200 L822,138 L840,138" marker-end="url(#a)"/>
+  <text class="lbl" x="830" y="196" text-anchor="start">findings</text>
+
+  <rect class="box" x="842" y="104" width="142" height="68" rx="10"/>
+  <text class="t" x="913" y="132" text-anchor="middle">Events</text>
+  <text class="s" x="913" y="152" text-anchor="middle">stdout or a server</text>
+
+  <path class="ln-m" d="M610,272 L610,378 L913,378 L913,284" marker-end="url(#am)"/>
+  <text class="muted" x="762" y="370" text-anchor="middle">canary or taint, if enabled</text>
+
+  <rect class="box" x="842" y="214" width="142" height="68" rx="10"/>
+  <text class="t" x="913" y="242" text-anchor="middle">Freeze</text>
+  <text class="s" x="913" y="262" text-anchor="middle">SIGSTOP, off by default</text>
+</svg>
