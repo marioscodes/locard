@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from math import exp, fsum
 
 from rich.style import Style
@@ -23,7 +23,13 @@ SPARK = "▁▂▃▄▅▆▇█"
 LOOP_LABEL = "Loop CUSUM  "
 EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
 EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
-EVENT_MARKS = {"taint_flow": "→", "agent_detected": "◆", "canary_touch": "◇", "local_model": "▪"}
+EVENT_MARKS = {
+    "taint_flow": "→",
+    "agent_detected": "◆",
+    "canary_touch": "◇",
+    "local_model": "▪",
+    "freeze": "⏸",
+}
 
 
 class Palette(Static):
@@ -33,16 +39,22 @@ class Palette(Static):
 
 
 def agents_text(
-    widget: Palette, roots: tuple[RootSnapshot, ...], selected_key: ProcKey | None
+    widget: Palette,
+    roots: tuple[RootSnapshot, ...],
+    selected_key: ProcKey | None,
+    frozen: Set[ProcKey] = frozenset(),
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     text = Text(no_wrap=True, overflow="ellipsis")
+    freeze_mark = f" {EVENT_MARKS['freeze']}"
     for root in roots:
         selected = root.key == selected_key
         style = quiet if root.total_bits == 0 else trace
         text.append("› " if selected else "  ", style)
         text.append(root.identity, style + Style(bold=True) if selected else style)
+        if root.key in frozen:
+            text.append(freeze_mark, style)
         text.append("\n")
         if not selected:
             continue
@@ -59,7 +71,8 @@ def agents_text(
             node = by_key[key]
             last = key == children_by_parent[node.parent][-1]
             text.append(indent + ("└ " if last else "├ "), quiet)
-            text.append(f"{node.identity}\n", style)
+            suffix = freeze_mark if key in frozen else ""
+            text.append(f"{node.identity}{suffix}\n", style)
             prefix = indent + ("  " if last else "│ ")
             todo.extend((k, prefix) for k in reversed(children_by_parent.get(key, [])))
             displayed += 1
@@ -184,26 +197,41 @@ def evidence_text(
     return text
 
 
-def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
-    kind = payload["event_type"]
+def _sent_prefix(widget: Widget, elapsed: float, kind: str, label: str) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     signal = widget.get_component_rich_style("signal")
-    trace = widget.get_component_rich_style("trace")
     clock = f"+{elapsed:.1f} s"
     text = Text()
     text.append(f"{clock:<9}", quiet)
     text.append("  ")
     # Give the type its own column even when an SVG renderer uses a fallback glyph.
     text.append(f"{EVENT_MARKS[kind]} ", signal)
-    text.append(f"{kind:<14}", signal)
+    text.append(f"{label:<14}", signal)
     text.append("  ")
+    return text
+
+
+def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
+    kind = payload["event_type"]
+    text = _sent_prefix(widget, elapsed, kind, kind)
     if kind == "taint_flow":
         detail = payload["evidence"][0]["detail"]
         domain = payload["domain"]
         text.append(detail if detail.endswith(domain) else f"{detail} → {domain}")
+    elif kind == "canary_touch":
+        text.append(payload["evidence"][0]["detail"])
     else:
         bits = fsum(item["bits"] for item in payload["evidence"])
-        text.append(payload["process"], trace)
+        text.append(payload["process"], widget.get_component_rich_style("trace"))
         text.append("  ")
-        text.append(f"{bits:.1f} bits", signal)
+        text.append(f"{bits:.1f} bits", widget.get_component_rich_style("signal"))
+    return text
+
+
+def freeze_text(widget: Widget, elapsed: float, identity: str, protected: bool) -> Text:
+    label = "freeze refused" if protected else "freeze"
+    text = _sent_prefix(widget, elapsed, "freeze", label)
+    text.append(identity, widget.get_component_rich_style("trace"))
+    detail = "protected" if protected else "SIGSTOP, simulated: replay sends no signals"
+    text.append(f"  {detail}")
     return text

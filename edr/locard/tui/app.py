@@ -21,11 +21,12 @@ from rich.text import Text
 
 from locard import replaying
 from locard.events import AnyEvent, ProcKey
-from locard.pipeline import Pipeline
+from locard.pipeline import FREEZE_TRIGGERS, Pipeline
 from locard.reader import replay
+from locard.response import Freezer, load_response_config
 from locard.snapshot import Snapshot
 from locard.sources import NS_PER_S
-from locard.tui.views import Palette, agents_text, ease, evidence_text, sent_text
+from locard.tui.views import Palette, agents_text, ease, evidence_text, freeze_text, sent_text
 
 # T1 asks for about 10 snapshots per wall-clock second. Check for due events
 # more often, and give the terminal time to handle input during dense bursts.
@@ -55,11 +56,18 @@ class LocardApp(App[None]):
         Binding("minus", "change_speed(0.5)", "Slower", show=False),
         Binding("up", "select_root(-1)", "Previous agent", show=False, priority=True),
         Binding("down", "select_root(1)", "Next agent", show=False, priority=True),
+        Binding("r", "restart_replay", "Restart", show=False),
+        Binding("question_mark", "toggle_keys", "Keys", show=False),
         Binding("q", "quit", "Quit", show=False, priority=True),
     ]
 
     def __init__(
-        self, recording: Path, speed: float | None = 1.0, config_dir: Path | None = None
+        self,
+        recording: Path,
+        speed: float | None = 1.0,
+        config_dir: Path | None = None,
+        *,
+        freeze: bool = False,
     ) -> None:
         if speed is not None and (not math.isfinite(speed) or speed <= 0):
             raise ValueError("speed must be finite and positive")
@@ -73,6 +81,9 @@ class LocardApp(App[None]):
         self._recording = recording
         self._config_dir = config_dir
         self._speed = speed
+        self._freeze = freeze
+        self._frozen: set[ProcKey] = set()
+        self._freeze_notes: deque[tuple[str, bool] | None] = deque()
         self._paused = False
         self._timer: Timer | None = None
         self._animation_timer: Timer | None = None
@@ -81,7 +92,8 @@ class LocardApp(App[None]):
         self._next_snapshot = 0.0
         self._last_render = monotonic()
         self._snapshot_dirty = False
-        self._events: deque[AnyEvent] = deque()
+        self._recorded_events: list[AnyEvent] | None = None
+        self._event_index = 0
         self._first_ns = 0
         self._next_tick_ns = 0
         self._pipeline: Pipeline
@@ -113,6 +125,13 @@ class LocardApp(App[None]):
         yield Static("Sent", id="sent-title")
         yield Sent(id="events", min_width=1, wrap=True)
         yield Palette(id="status")
+        yield Static(
+            Text(
+                "space pause/resume  + faster  - slower  ↑↓ agent  r restart  ? keys  q quit",
+                no_wrap=True,
+            ),
+            id="keys",
+        )
 
     def on_mount(self) -> None:
         self.set_focus(None)
@@ -124,44 +143,111 @@ class LocardApp(App[None]):
         # Sorting a recording can take a while. Let quit close the UI during loading.
         executor = ThreadPoolExecutor(max_workers=1)
         try:
-            recording = await asyncio.get_running_loop().run_in_executor(
+            self._recorded_events = await asyncio.get_running_loop().run_in_executor(
                 executor, replay, self._recording
             )
-            self._pipeline = replaying.replay_pipeline(self._config_dir)
         except (OSError, ValueError) as exc:
             self.exit(return_code=2, message=str(exc))
             return
         finally:
             executor.shutdown(wait=False)
-        if not recording:
-            self.finished = True
-            self._render_views()
+        self.action_restart_replay()
+
+    def _build_pipeline(self) -> Pipeline:
+        if not self._freeze:
+            return replaying.replay_pipeline(self._config_dir)
+
+        path = self._config_dir / "response.toml" if self._config_dir is not None else None
+        config = load_response_config(path)
+
+        def unexpected_signal(pid: int, signum: int) -> None:
+            raise AssertionError(f"replay tried to send signal {signum} to {pid}")
+
+        # Target selection leaves this path untouched.
+        freezer = Freezer(config, Path("/tmp/locard-tui/frozen.json"), send_signal=unexpected_signal)
+        return replaying.replay_pipeline(
+            self._config_dir,
+            responder=lambda trigger: self._simulate_freeze(trigger, freezer, config.protect),
+            freeze_enabled=lambda: True,
+        )
+
+    def _simulate_freeze(self, trigger: ProcKey, freezer: Freezer, protect: frozenset[str]) -> bool:
+        # Keep a slot for every call so each note follows the matching payload.
+        self._freeze_notes.append(None)
+        tree = self._pipeline.tree
+        target = freezer.target(trigger, tree, self._pipeline.enrollment)
+        if target is None:
+            return False
+        node = tree.get(target)
+        assert node is not None  # The target came from this tree.
+        if node.identity in protect:
+            self._freeze_notes[-1] = (node.identity, True)
+            return False
+        if target not in self._frozen:
+            self._frozen.add(target)
+            self._freeze_notes[-1] = (node.identity, False)
+        return True
+
+    def action_restart_replay(self) -> None:
+        recording = self._recorded_events
+        if recording is None or not self.is_running:
             return
-        self._events.extend(recording)
-        self._first_ns = recording[0].ts_ns
+        try:
+            self._pipeline = self._build_pipeline()
+        except (OSError, ValueError) as exc:
+            self.exit(return_code=2, message=str(exc))
+            return
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        self.payloads.clear()
+        self.query_one("#events", Sent).clear()
+        self.replay_clock_ns = self.snapshot_ns = None
+        self.snapshot = None
+        self._snapshot_dirty = False
+        self._selected_key = None
+        self._selection_locked = False
+        self._shown_bits.clear()
+        self._traces.clear()
+        self._trace_appended_at.clear()
+        self._alarms.clear()
+        self._frozen.clear()
+        self._freeze_notes.clear()
+        self._event_index = 0
+        self._playhead_s = self._next_snapshot = 0.0
+        self._first_ns = recording[0].ts_ns if recording else 0
         self._next_tick_ns = self._first_ns + replaying.TICK_INTERVAL_NS
-        self._steps = replaying.iter_replay(recording, self._pipeline)
-        self._wall_time = monotonic()
-        self._timer = self.set_interval(POLL_S, self._advance, pause=self._paused)
+        self.finished = not recording
+        if recording:
+            self._steps = replaying.iter_replay(recording, self._pipeline)
+            self._wall_time = monotonic()
+            self._timer = self.set_interval(POLL_S, self._advance, pause=self._paused)
+        self._render_views()
 
     def _advance(self) -> None:
+        if not self.is_running:
+            return
+        recording = self._recorded_events
+        assert recording is not None
         now = monotonic()
         if self._speed is not None:
             self._playhead_s += (now - self._wall_time) * self._speed
         self._wall_time = now
 
         while monotonic() - now < SLICE_S:
-            if self._events and self._speed is not None:
+            if self._event_index < len(recording) and self._speed is not None:
                 # The driver yields after mutating the pipeline. Gate next()
                 # on the earlier deadline so nothing runs ahead during pause.
-                due_ns = min(self._events[0].ts_ns, self._next_tick_ns)
+                due_ns = min(recording[self._event_index].ts_ns, self._next_tick_ns)
                 if (due_ns - self._first_ns) / NS_PER_S > self._playhead_s:
                     break
+            self._freeze_notes.clear()
             step = next(self._steps, None)
             if step is None:
                 self.finished = True
                 assert self._timer is not None
                 self._timer.stop()
+                self._timer = None
                 break
             ts_ns, event, payloads = step
             self.replay_clock_ns = ts_ns
@@ -169,13 +255,17 @@ class LocardApp(App[None]):
             if event is None:
                 self._next_tick_ns = ts_ns + replaying.TICK_INTERVAL_NS
             else:
-                self._events.popleft()
+                self._event_index += 1
             if payloads:
                 self.payloads.extend(payloads)
                 log = self.query_one("#events", Sent)
                 elapsed = (ts_ns - self._first_ns) / NS_PER_S
                 for payload in payloads:
                     log.write(sent_text(log, elapsed, payload), animate=False)
+                    if self._freeze_notes and payload["event_type"] in FREEZE_TRIGGERS:
+                        note = self._freeze_notes.popleft()
+                        if note is not None:
+                            log.write(freeze_text(log, elapsed, *note), animate=False)
             if event is None or payloads:
                 # Sample the trace on recording ticks, even when S stays flat or replay
                 # takes less than a frame. Payloads can mark a between-tick alarm.
@@ -229,6 +319,9 @@ class LocardApp(App[None]):
             self.call_after_refresh(self._render_views)
 
     def _render_views(self) -> None:
+        # A queued redraw can run while Textual is removing the widgets.
+        if not self.is_running:
+            return
         now = monotonic()
         dt_s = now - self._last_render
         self._last_render = now
@@ -243,7 +336,7 @@ class LocardApp(App[None]):
         selected = next((root for root in roots if root.key == self._selected_key), None)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
-        agents.update(agents_text(agents, roots, self._selected_key))
+        agents.update(agents_text(agents, roots, self._selected_key, self._frozen))
         key = self._selected_key
         history = self._traces.get(key, ()) if key is not None else ()
         shown_bits = self._shown_bits.get(key) if key is not None else None
@@ -273,14 +366,21 @@ class LocardApp(App[None]):
         rate = count / elapsed if elapsed > 0 else 0
         state = "replay finished" if self.finished else "paused" if self._paused else "running"
         left = f"{elapsed:.1f} s  {speed}  {rate:.0f} events/s  {state}"
-        right = "space resume  q quit" if self._paused else "space pause  q quit"
-        if self.finished:
-            right = "q quit"
+        if self._recorded_events is None:
+            left = f"loading {self._recording.name}…"
+        if self._freeze:
+            left += "  freeze on (simulated)"
         width = self.size.width - 2
-        if len(left) + len(right) + 2 > width:
-            right = "q quit"
+        right = "? keys  q quit"
+        pause = "space resume  " if self._paused else "space pause  "
+        if not self.finished and len(left) + len(pause) + len(right) + 2 <= width:
+            right = pause + right
         gap = max(2, width - len(left) - len(right))
         status.update(Text(left + " " * gap + right, no_wrap=True))
+
+    def action_toggle_keys(self) -> None:
+        keys = self.query_one("#keys", Static)
+        keys.display = not keys.display
 
     def action_pause_replay(self) -> None:
         if self.finished:

@@ -170,7 +170,7 @@ def _cmd_replay(files: Sequence[Path], as_json: bool) -> int:
     return 0
 
 
-def _cmd_tui(recording: Path, speed: float) -> int:
+def _cmd_tui(recording: Path, speed: float, *, freeze: bool = False) -> int:
     try:
         from locard.tui.app import LocardApp
     except ModuleNotFoundError as exc:
@@ -181,7 +181,7 @@ def _cmd_tui(recording: Path, speed: float) -> int:
     if not math.isfinite(speed) or speed <= 0:
         print("error: --speed must be finite and positive", file=sys.stderr)
         return 2
-    app = LocardApp(recording, speed=speed)
+    app = LocardApp(recording, speed=speed, freeze=freeze)
     app.run()
     return app.return_code or 0
 
@@ -445,6 +445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     tui_parser = subparsers.add_parser("tui", help="watch a replay in the terminal")
     tui_parser.add_argument("recording", type=Path, help="NDJSON recording file")
     tui_parser.add_argument("--speed", type=float, default=1.0, help="replay speed (default: 1)")
+    tui_parser.add_argument("--freeze", action="store_true", help="show simulated freeze actions")
 
     run_parser = subparsers.add_parser(
         "run",
@@ -499,7 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "replay":
         return _cmd_replay(args.files, args.as_json)
     if args.command == "tui":
-        return _cmd_tui(args.recording, args.speed)
+        return _cmd_tui(args.recording, args.speed, freeze=args.freeze)
     if args.command == "run":
         return _cmd_run(args, run_parser)
     if args.command == "canaries":

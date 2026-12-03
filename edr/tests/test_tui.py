@@ -709,3 +709,352 @@ def test_p9_item_10_redraw_rate_is_fast_while_easing_and_slow_once_settled():
             assert len(calls) - start <= 3, "the redraw rate must drop back once settled"
 
     _run(scenario)
+
+
+# ---------------------------------------------------------------- P10: freeze line and small fixes
+
+
+def _p10_freeze_app(App, **kwargs):
+    return App(GIF_SAMPLE, speed=None, freeze=True, **kwargs)
+
+
+def _p10_freeze_lines(app) -> list[str]:
+    return [line for line in _view(app, "#events").splitlines() if "⏸" in line]
+
+
+def _p10_config_with_protect(tmp_path: Path, name: str) -> Path:
+    """A copy of the package config whose [protect] list also holds ``name``."""
+    import shutil
+
+    config = tmp_path / "config"
+    shutil.copytree(EDR_ROOT / "config", config)
+    path = config / "response.toml"
+    text = path.read_text(encoding="utf-8")
+    marker = "[protect]\nvalue = [\n"
+    assert marker in text
+    path.write_text(text.replace(marker, marker + f'    "{name}",\n', 1), encoding="utf-8")
+    return config
+
+
+def test_p10_item_3_freeze_line_follows_the_taint_flow_line_and_payload_is_blocked():
+    """P10 item 3"""
+    App = _app_class()
+
+    async def scenario():
+        app = _p10_freeze_app(App)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            lines = _view(app, "#events").splitlines()
+            taint = next(i for i, line in enumerate(lines) if "taint_flow" in line)
+            assert "⏸" in lines[taint + 1] and "freeze" in lines[taint + 1]
+            assert "claude" in lines[taint + 1]
+            assert "simulated" in lines[taint + 1]
+            actions = {p["event_type"]: p["action_taken"] for p in app.payloads}
+            assert actions["taint_flow"] == "blocked"
+            assert actions["agent_detected"] == "logged"
+
+    _run(scenario)
+
+
+def test_p10_item_4_agents_view_marks_the_frozen_target_and_status_says_simulated():
+    """P10 item 4"""
+    App = _app_class()
+
+    async def scenario():
+        app = _p10_freeze_app(App)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            assert "claude ⏸" in _view(app, "#agents")
+            assert "freeze on (simulated)" in _view(app, "#status")
+
+    _run(scenario)
+
+
+def test_p10_item_5_without_freeze_nothing_shows_it():
+    """P10 item 5"""
+    App = _app_class()
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=None)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            assert "⏸" not in _screen_text(app)
+            assert "freeze" not in _view(app, "#status")
+            assert {p["action_taken"] for p in app.payloads} == {"logged"}
+
+    _run(scenario)
+
+
+def test_p10_item_6_simulated_freeze_sends_no_signal_and_writes_no_state(tmp_path, monkeypatch):
+    """P10 item 6"""
+    App = _app_class()
+
+    def fail(*args, **kwargs):
+        pytest.fail(f"os.kill called: {args}")
+
+    monkeypatch.setattr(os, "kill", fail)
+    monkeypatch.setattr(os, "killpg", fail, raising=False)
+    import locard.response as response
+
+    monkeypatch.setattr(response.os, "kill", fail)
+    monkeypatch.chdir(tmp_path)
+
+    async def scenario():
+        app = _p10_freeze_app(App)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            assert _p10_freeze_lines(app)  # the freeze really was simulated
+
+    _run(scenario)
+    assert not list(tmp_path.rglob("frozen.json"))
+    from locard.settings import DEFAULT_STATE_DIR
+
+    assert not (DEFAULT_STATE_DIR / "frozen.json").exists()
+
+
+def test_p10_item_7_protected_target_is_refused_and_stays_logged(tmp_path):
+    """P10 item 7"""
+    App = _app_class()
+    config = _p10_config_with_protect(tmp_path, "claude")
+
+    async def scenario():
+        app = _p10_freeze_app(App, config_dir=config)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            lines = _p10_freeze_lines(app)
+            assert len(lines) == 1
+            assert "freeze refused" in lines[0] and "claude" in lines[0]
+            assert "protected" in lines[0]
+            assert {p["action_taken"] for p in app.payloads} == {"logged"}
+            assert "claude ⏸" not in _view(app, "#agents")
+
+    _run(scenario)
+
+
+def test_p10_item_8_a_second_trigger_under_the_same_target_writes_one_line():
+    """P10 item 8"""
+    App = _app_class()
+
+    async def scenario():
+        app = _p10_freeze_app(App)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            # The app's responder is the one handed to the pipeline: call it again with the
+            # trigger the pipeline already used.
+            responder = app._pipeline._responder
+            assert responder is not None
+            root = next(r for r in app.snapshot.roots if r.identity == "claude")
+            # Two triggers under the one target: the root itself and one of its descendants.
+            triggers = [root.key] + [n.key for n in root.nodes[1:2]]
+            assert len(_p10_freeze_lines(app)) == 1  # the pipeline's own call already wrote one
+            for key in triggers:
+                assert responder(key) is True
+            await pilot.pause(0.3)
+            assert len(_p10_freeze_lines(app)) == 1
+
+    _run(scenario)
+
+
+def test_p10_item_9_cli_lists_freeze_and_passes_it_to_the_app(monkeypatch, capsys):
+    """P10 item 9"""
+    pytest.importorskip("textual")
+    from locard.__main__ import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["tui", "--help"])
+    assert exit_info.value.code == 0
+    assert "--freeze" in capsys.readouterr().out
+
+    import locard.tui.app as app_module
+
+    seen: dict = {}
+
+    class FakeApp:
+        return_code = 0
+
+        def __init__(self, recording, **kwargs):
+            seen["recording"] = recording
+            seen["kwargs"] = kwargs
+
+        def run(self):
+            seen["ran"] = True
+
+    monkeypatch.setattr(app_module, "LocardApp", FakeApp)
+    assert main(["tui", str(GIF_SAMPLE), "--freeze"]) == 0
+    assert seen["ran"] and seen["kwargs"]["freeze"] is True
+    seen.clear()
+    assert main(["tui", str(GIF_SAMPLE)]) == 0
+    assert not seen["kwargs"].get("freeze", False)
+
+
+def test_p10_item_10_question_mark_toggles_the_key_line():
+    """P10 item 10"""
+    App = _app_class()
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=None)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            assert "r restart" not in _screen_text(app)
+            await pilot.press("question_mark")
+            await pilot.pause(0.3)
+            text = _screen_text(app)
+            assert "r restart" in text and "q quit" in text
+            await pilot.press("question_mark")
+            await pilot.pause(0.3)
+            assert "r restart" not in _screen_text(app)
+
+    _run(scenario)
+
+
+def test_p10_item_11_restart_after_finish_replays_once_and_keeps_one_freeze_line():
+    """P10 item 11"""
+    App = _app_class()
+
+    import locard.replaying as replaying_mod
+
+    # At max speed the second replay can finish before a poll sees finished == False,
+    # so count replay runs instead (advisor edit: avoids a timing race).
+    runs = []
+    original_iter = replaying_mod.iter_replay
+
+    def counting_iter(*args, **kwargs):
+        runs.append(1)
+        return original_iter(*args, **kwargs)
+
+    async def scenario():
+        app = _p10_freeze_app(App)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.finished, "replay to finish")
+            await pilot.pause(0.3)
+            first = [p["event_type"] for p in app.payloads]
+            assert len(runs) == 1
+            await pilot.press("r")
+            await _wait_until(
+                pilot, lambda: len(runs) == 2 and app.finished, "the second replay to finish"
+            )
+            await pilot.pause(0.3)
+            assert [p["event_type"] for p in app.payloads] == first
+            text = _view(app, "#events")
+            assert text.count("taint_flow") == 1 and text.count("agent_detected") == 1
+            assert len(_p10_freeze_lines(app)) == 1
+            assert "freeze on (simulated)" in _view(app, "#status")
+
+    replaying_mod.iter_replay = counting_iter
+    try:
+        _run(scenario)
+    finally:
+        replaying_mod.iter_replay = original_iter
+
+
+def test_p10_item_12_restart_while_paused_goes_back_to_the_recording_start():
+    """P10 item 12"""
+    App = _app_class()
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=2.0)
+        async with app.run_test(size=SIZE) as pilot:
+            await _wait_until(pilot, lambda: app.replay_clock_ns is not None, "first event")
+            await _wait_until(
+                pilot,
+                lambda: app.replay_clock_ns - app.snapshot_ns >= 0
+                and app.replay_clock_ns > min(e.ts_ns for e in replay(GIF_SAMPLE)) + 1_500_000_000,
+                "the clock to move past the start",
+            )
+            await pilot.press("space")
+            await pilot.pause(0.3)
+            assert "paused" in _view(app, "#status").lower()
+            paused_at = app.replay_clock_ns
+            first_ns = replay(GIF_SAMPLE)[0].ts_ns
+            await pilot.press("r")
+            await pilot.pause(0.5)
+            # Paused-consistent: the clock sits at (or before) the start and does not run.
+            assert app.replay_clock_ns is None or app.replay_clock_ns < paused_at
+            assert app.replay_clock_ns is None or app.replay_clock_ns - first_ns < 1_000_000_000
+            held = app.replay_clock_ns
+            await pilot.pause(0.6)
+            assert app.replay_clock_ns == held
+            assert not app.finished
+
+    _run(scenario)
+
+
+def test_p10_item_13_status_says_loading_with_the_file_name_until_the_load_ends(monkeypatch):
+    """P10 item 13"""
+    import threading
+
+    App = _app_class()
+    import locard.tui.app as app_module
+
+    release = threading.Event()
+    real_replay = app_module.replay
+
+    def slow_replay(path):
+        assert release.wait(30), "test never released the load"
+        return real_replay(path)
+
+    monkeypatch.setattr(app_module, "replay", slow_replay)
+
+    async def scenario():
+        app = App(GIF_SAMPLE, speed=None)
+        try:
+            async with app.run_test(size=SIZE) as pilot:
+                await pilot.pause(0.5)
+                status = _view(app, "#status")
+                assert "loading" in status and GIF_SAMPLE.name in status
+                release.set()
+                await _wait_until(pilot, lambda: app.finished, "replay to finish")
+                await pilot.pause(0.3)
+                assert "loading" not in _view(app, "#status")
+        finally:
+            release.set()
+
+    _run(scenario)
+
+
+def test_p10_item_14_sent_text_shows_canary_detail_but_agent_detected_keeps_bits():
+    """P10 item 14"""
+    pytest.importorskip("textual")
+    from textual.widgets import Static
+
+    from locard.tui.views import sent_text
+
+    class Widget(Static):
+        COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
+
+    from textual.app import App as TextualApp
+
+    canary = {
+        "event_type": "canary_touch",
+        "process": "claude",
+        "evidence": [{"detector": "canary", "bits": 12.0,
+                      "detail": "canary ssh_key_backup opened by claude"}],
+    }
+    detected = {
+        "event_type": "agent_detected",
+        "process": "claude",
+        "evidence": [{"detector": "agent_loop", "bits": 7.5, "detail": "loop"}],
+    }
+
+    class Host(TextualApp[None]):
+        def compose(self):
+            yield Widget(id="w")
+
+    async def scenario():
+        host = Host()
+        async with host.run_test(size=SIZE):
+            widget = host.query_one("#w", Widget)
+            canary_row = sent_text(widget, 4.2, canary).plain
+            assert "canary ssh_key_backup opened by claude" in canary_row
+            assert "bits" not in canary_row
+            detected_row = sent_text(widget, 4.2, detected).plain
+            assert "claude" in detected_row and "7.5 bits" in detected_row
+
+    _run(scenario)

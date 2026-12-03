@@ -100,3 +100,38 @@ def test_replay_pipeline_has_the_agent_loop_detector_enabled():
     # Regression: Pipeline() defaults to detectors=() = no detectors, so no agent_detected.
     pipeline = replay_pipeline()
     assert any(isinstance(d, AgentLoopDetector) for d in pipeline._detectors)
+
+
+# ---------------------------------------------------------------- P10 (responder glue)
+
+
+def _p10_payloads(pipeline) -> list[dict]:
+    out: list[dict] = []
+    for _ts, _ev, payloads in iter_replay(replay(GIF_SAMPLE), pipeline):
+        out.extend(payloads)
+    return out
+
+
+def test_p10_item_1_defaults_keep_every_payload_logged():
+    """P10 item 1"""
+    payloads = _p10_payloads(replay_pipeline())
+    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
+    assert [p["action_taken"] for p in payloads] == ["logged", "logged"]
+    assert _stable(payloads) == _stable(_reference_payloads(GIF_SAMPLE))
+
+
+def test_p10_item_2_responder_is_called_only_for_the_taint_flow_trigger():
+    """P10 item 2"""
+    calls: list = []
+
+    def responder(key) -> bool:
+        calls.append(key)
+        return True
+
+    pipeline = replay_pipeline(responder=responder, freeze_enabled=lambda: True)
+    payloads = _p10_payloads(pipeline)
+    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
+    assert len(calls) == 1  # once, for taint_flow; agent_detected is not a freeze trigger
+    by_type = {p["event_type"]: p for p in payloads}
+    assert by_type["taint_flow"]["action_taken"] == "blocked"
+    assert by_type["agent_detected"]["action_taken"] == "logged"
