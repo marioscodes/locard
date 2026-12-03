@@ -18,7 +18,9 @@ Interface these tests assume (the implementer follows it; field names copy the e
 - ``Pipeline.snapshot(now_ns: int) -> Snapshot``: changes nothing.
 - ``sentinel_edr/detectors/agent_loop.py`` gains ``LoopState`` (frozen dataclass: ``s`` the
   CUSUM statistic, ``h`` the alarm level from the config, ``window_count`` the spawns counted in
-  the window that is still open) and ``AgentLoopDetector.state(root) -> LoopState | None``
+  the window that is still open, ``last_alarm_s`` float or None: S at the most recent alarm,
+  before the reset to 0, ``last_alarm_ns`` int or None: that alarm's time; both None before any
+  alarm) and ``AgentLoopDetector.state(root) -> LoopState | None``
   (None for a root the detector has never seen; otherwise a copy).
 - ``RootSnapshot.loop`` is ``state()`` of the pipeline's ``AgentLoopDetector``, or None when the
   pipeline has none.
@@ -31,11 +33,16 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from pathlib import Path
 
 import pytest
 
-from sentinel_edr.detectors.agent_loop import AgentLoopConfig, AgentLoopDetector
+from sentinel_edr.detectors.agent_loop import (
+    AgentLoopConfig,
+    AgentLoopDetector,
+    load_agent_loop_config,
+)
 from sentinel_edr.events import ProcKey
 from sentinel_edr.fusion import load_fusion_config
 from sentinel_edr.pipeline import Pipeline
@@ -196,6 +203,7 @@ def test_loop_state_matches_hand_computed_cusum_and_is_a_copy() -> None:
     assert state.s == pytest.approx(expected_s)
     assert state.h == cfg.h
     assert state.window_count == 3
+    assert state.last_alarm_s is None and state.last_alarm_ns is None  # no alarm yet (h = 100)
     assert det.state(other) is None
 
     # A copy: changing what came back must not change the detector.
@@ -212,13 +220,15 @@ def test_loop_state_matches_hand_computed_cusum_and_is_a_copy() -> None:
 
 
 # 13
-def test_gif_sample_loop_score_rises_toward_h_before_agent_detected() -> None:
-    """The GIF's story is real: S climbs before ``agent_detected``, and resets after it.
+def test_gif_sample_loop_score_rises_then_alarm_s_bits_and_decay_line_up() -> None:
+    """CUSUM -> bits -> decay on the GIF sample (card "Test 13, option B").
 
-    Card wording was "S is above h at some snapshot". The detector resets ``S`` to 0 in the same
-    step that crosses ``h`` (``_close_window``), so a stored S never exceeds h. This test checks
-    what is observable: before the alarm S reaches at least h / 2 (and never exceeds h); after
-    it, the root whose evidence total passed the threshold shows S back at 0.
+    The detector resets ``S`` to 0 in the step that crosses ``h``, so a stored S never exceeds
+    h; ``LoopState.last_alarm_s`` keeps the S of the alarm. Checked: (a) before the alarm S
+    reaches h / 2 and never exceeds h; (b) right after ``agent_detected`` the agent root has
+    ``S == 0`` and ``last_alarm_s > h``; (c) its agent_loop evidence bits equal
+    ``delta * last_alarm_s / ln 2`` decayed from ``last_alarm_ns`` to the snapshot time, at the
+    alarm snapshot and at the last one. ``delta`` and ``half_life_s`` come from the configs.
     """
     _pipeline, payloads, _last, snaps = _replay_all(GIF_SAMPLE, snapshots=True)
     assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
@@ -235,11 +245,28 @@ def test_gif_sample_loop_score_rises_toward_h_before_agent_detected() -> None:
     assert all(state.s <= h for state in loops)
     assert max(state.window_count for state in loops) > 0
 
-    after = snaps[detect_idx][3]
-    fired = [r for r in after.roots if r.total_bits >= r.threshold_bits]
-    assert len(fired) == 1
-    assert fired[0].loop is not None
-    assert fired[0].loop.s == 0.0
+    delta = load_agent_loop_config().delta
+    half_life_ns = load_fusion_config().half_life_s * 1e9
+
+    _i, alarm_now, _out, at_alarm = snaps[detect_idx]
+    _i, last_now, _out, at_end = snaps[-1]
+    for snap, now in ((at_alarm, alarm_now), (at_end, last_now)):
+        fired = [r for r in snap.roots if r.total_bits >= r.threshold_bits]
+        assert len(fired) == 1
+        loop = fired[0].loop
+        assert loop is not None
+        assert loop.last_alarm_s is not None and loop.last_alarm_ns is not None
+        assert loop.last_alarm_s > h
+        items = [e for e in fired[0].evidence if e.detector == "agent_loop"]
+        assert len(items) == 1
+        expected = (
+            delta * loop.last_alarm_s / math.log(2.0)
+            * 2.0 ** (-(now - loop.last_alarm_ns) / half_life_ns)
+        )
+        assert items[0].bits == pytest.approx(expected, rel=1e-9)
+    assert at_alarm.roots and next(
+        r for r in at_alarm.roots if r.total_bits >= r.threshold_bits
+    ).loop.s == 0.0
 
 
 # 14
