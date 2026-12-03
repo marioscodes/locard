@@ -43,6 +43,18 @@ def iso_to_ns(value: str) -> int:
     return secs * 1_000_000_000 + int(frac.ljust(9, "0")[:9] or 0)
 
 
+def _integer(value: object, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer")
+    return value
+
+
+def _string(value: object, name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    return value
+
+
 def _header(raw: dict[str, Any]) -> dict[str, Any]:
     # T73 / Astra #1: reject malformed integer headers before they reach the pipeline.
     for name in (
@@ -52,10 +64,10 @@ def _header(raw: dict[str, Any]) -> dict[str, Any]:
         "hostParentProcessId",
         "userId",
         "threadStartTime",
+        "processEntityId",
+        "parentEntityId",
     ):
-        value = raw[name]
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise TypeError(f"{name} must be an integer")
+        _integer(raw[name], name)
 
     return {
         "ts_ns": raw["timestamp"],
@@ -63,78 +75,112 @@ def _header(raw: dict[str, Any]) -> dict[str, Any]:
         "tid": raw["hostThreadId"],
         "ppid": raw["hostParentProcessId"],
         "uid": raw["userId"],
-        "comm": raw["processName"],
+        "comm": _string(raw["processName"], "processName"),
         "thread_start_ns": raw["threadStartTime"],
         "entity_id": raw["processEntityId"],
         "parent_entity_id": raw["parentEntityId"],
-        "container_id": raw.get("containerId") or "",
+        "container_id": _string(raw.get("containerId", ""), "containerId"),
     }
 
 
 def _fork(h: dict[str, Any], a: dict[str, Any]) -> Fork:
     return Fork(
         **h,
-        parent_pid=a["parent_pid"],
-        parent_tid=a["parent_tid"],
-        parent_start_ns=iso_to_ns(a["parent_start_time"]),
-        child_pid=a["child_pid"],
-        child_tid=a["child_tid"],
-        child_start_ns=iso_to_ns(a["start_time"]),
+        parent_pid=_integer(a["parent_pid"], "parent_pid"),
+        parent_tid=_integer(a["parent_tid"], "parent_tid"),
+        parent_start_ns=iso_to_ns(_string(a["parent_start_time"], "parent_start_time")),
+        child_pid=_integer(a["child_pid"], "child_pid"),
+        child_tid=_integer(a["child_tid"], "child_tid"),
+        child_start_ns=iso_to_ns(_string(a["start_time"], "start_time")),
     )
 
 
 def _exec(h: dict[str, Any], a: dict[str, Any]) -> Exec:
+    argv = a.get("argv", [])
+    if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+        raise TypeError("argv must be a list of strings")
+    # The checked-in Tracee sample uses null for an unavailable hash.
+    sha256 = a.get("sha256")
     return Exec(
         **h,
-        pathname=a.get("pathname") or "",
-        argv=tuple(a.get("argv") or ()),
-        interpreter=a.get("interpreter_pathname") or "",
-        cwd=a.get("pwd") or "",
-        dev=a.get("dev", 0),
-        inode=a.get("inode", 0),
-        ctime=a.get("ctime", 0),
-        sha256=a.get("sha256") or "",
+        pathname=_string(a.get("pathname", ""), "pathname"),
+        argv=tuple(argv),
+        interpreter=_string(a.get("interpreter_pathname", ""), "interpreter_pathname"),
+        cwd=_string(a.get("pwd", ""), "pwd"),
+        dev=_integer(a.get("dev", 0), "dev"),
+        inode=_integer(a.get("inode", 0), "inode"),
+        ctime=_integer(a.get("ctime", 0), "ctime"),
+        sha256="" if sha256 is None else _string(sha256, "sha256"),
     )
 
 
 def _exit(h: dict[str, Any], a: dict[str, Any]) -> Exit:
+    process_exit = a.get("process_group_exit", False)
+    if not isinstance(process_exit, bool):
+        raise TypeError("process_group_exit must be a boolean")
     return Exit(
         **h,
-        exit_code=a.get("exit_code", 0),
-        signal=a.get("signal_code", 0),
-        process_exit=bool(a.get("process_group_exit", False)),
+        exit_code=_integer(a.get("exit_code", 0), "exit_code"),
+        signal=_integer(a.get("signal_code", 0), "signal_code"),
+        process_exit=process_exit,
     )
 
 
 def _file_open(h: dict[str, Any], a: dict[str, Any]) -> FileOpen:
     return FileOpen(
         **h,
-        pathname=a.get("pathname") or "",
-        flags=a.get("flags") or "",
-        dev=a.get("dev", 0),
-        inode=a.get("inode", 0),
+        pathname=_string(a.get("pathname", ""), "pathname"),
+        flags=_string(a.get("flags", ""), "flags"),
+        dev=_integer(a.get("dev", 0), "dev"),
+        inode=_integer(a.get("inode", 0), "inode"),
     )
 
 
 def _connect(h: dict[str, Any], a: dict[str, Any]) -> Connect:
-    sa = a.get("remote_addr") or {}
-    family = sa.get("sa_family", "")
-    addr = sa.get("sin_addr") or sa.get("sin6_addr") or ""
+    sa = a.get("remote_addr", {})
+    if not isinstance(sa, dict):
+        raise TypeError("remote_addr must be an object")
+    addr = _string(sa.get("sin_addr", ""), "sin_addr")
+    addr6 = _string(sa.get("sin6_addr", ""), "sin6_addr")
     port = sa.get("sin_port") or sa.get("sin6_port") or 0  # a string with parse-arguments
-    return Connect(**h, family=family, addr=addr, port=int(port), unix_path=sa.get("sun_path") or "")
+    return Connect(
+        **h,
+        family=_string(sa.get("sa_family", ""), "sa_family"),
+        addr=addr or addr6,
+        port=int(port),
+        unix_path=_string(sa.get("sun_path", ""), "sun_path"),
+    )
 
 
 def _dns(h: dict[str, Any], a: dict[str, Any]) -> Dns:
-    d = a.get("proto_dns") or {}
+    d = a.get("proto_dns", {})
+    if not isinstance(d, dict):
+        raise TypeError("proto_dns must be an object")
+    questions = d.get("questions", [])
+    records = d.get("answers", [])
+    if not isinstance(questions, list) or not isinstance(records, list):
+        raise TypeError("DNS questions and answers must be lists")
+
+    names = []
+    for q in questions:
+        if not isinstance(q, dict):
+            raise TypeError("DNS question must be an object")
+        names.append(_string(q.get("name", ""), "DNS question name"))
+
     answers = []
-    for r in d.get("answers") or ():
-        rtype = r.get("type", "")
-        value = r.get("IP") if rtype in ("A", "AAAA") else r.get("CNAME") if rtype == "CNAME" else ""
-        answers.append(DnsAnswer(r.get("name", ""), rtype, value or ""))
+    for r in records:
+        if not isinstance(r, dict):
+            raise TypeError("DNS answer must be an object")
+        name = _string(r.get("name", ""), "DNS answer name")
+        rtype = _string(r.get("type", ""), "DNS answer type")
+        ip = _string(r.get("IP", ""), "DNS answer IP")
+        cname = _string(r.get("CNAME", ""), "DNS answer CNAME")
+        value = ip if rtype in ("A", "AAAA") else cname if rtype == "CNAME" else ""
+        answers.append(DnsAnswer(name, rtype, value))
     return Dns(
         **h,
-        is_response=d.get("QR") == 1,
-        questions=tuple(q.get("name", "") for q in d.get("questions") or ()),
+        is_response=_integer(d.get("QR", 0), "QR") == 1,
+        questions=tuple(names),
         answers=tuple(answers),
     )
 
@@ -167,7 +213,7 @@ def parse_lines(lines: Iterable[str], stats: ReadStats | None = None) -> Iterato
         try:
             raw = json.loads(line)
             ev = parse_event(raw)
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             stats.bad_lines += 1
             continue
         if ev is None:

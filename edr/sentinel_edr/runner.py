@@ -157,7 +157,10 @@ def _push_domains(
         return
     domains = policy_body.get("ai_tool_domains")
     if isinstance(domains, dict):
-        on_policy_domains(domains)
+        try:
+            on_policy_domains(domains)
+        except (TypeError, ValueError, AttributeError) as exc:
+            log.warning("policy domain update failed (%s); keeping previous domains", type(exc).__name__)
 
 
 def _fetch_policy(
