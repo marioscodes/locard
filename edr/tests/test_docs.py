@@ -368,6 +368,10 @@ def test_backlog_ids_cited_have_an_entry() -> None:
 # ---------------------------------------------------------------- item 9
 
 _OLD_NAMES = ("S1-FINDINGS", "AI-LOOP-LABELS")
+# The Wed 18 freeze is hashed (eval/edr/freeze-wed18/manifest-*.json); edr/config/ai_loop.toml is
+# byte-identical to its frozen copies. Editing their comments would break that, so they are exempt.
+FROZEN_PREFIX = "eval/edr/freeze-wed18/"
+FROZEN_TWIN = "edr/config/ai_loop.toml"
 
 
 def test_old_doc_names_are_gone() -> None:
@@ -380,6 +384,8 @@ def test_old_doc_names_are_gone() -> None:
         p = REPO_ROOT / rel
         if p.resolve() == THIS_FILE or not p.is_file():
             continue
+        if rel.startswith(FROZEN_PREFIX) or rel == FROZEN_TWIN:
+            continue  # frozen configs, and the shipped file kept byte-identical to them, keep the old name
         for n, line in enumerate(_lines(p), 1):
             for name in _OLD_NAMES:
                 if name in line:

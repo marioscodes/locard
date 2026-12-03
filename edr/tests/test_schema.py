@@ -364,6 +364,8 @@ def test_no_code_file_names_the_old_shared_folder() -> None:
     for path in paths:
         if "__pycache__" in path.parts or path.suffix == ".md":
             continue
+        if path.name == "test_docs.py":
+            continue  # D1: the docs check names the old folder in order to forbid it in docs
         try:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):

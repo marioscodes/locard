@@ -97,9 +97,14 @@ def test_edr_pid_mode_defaults_to_agent_sim() -> None:
 
 
 def test_pid_mode_override_documented() -> None:
-    """T39c: README tells how to enable the host PID namespace and the risk and recovery."""
+    """T39c: README documents the PID-mode override (`EDR_PID_MODE`, value `host`), the freeze and its recovery.
+
+    D1: the literal `EDR_PID_MODE=host` command left the README because the compose demo runs
+    --dry-run, where the freeze cannot trigger; the variable and its `host` value stay documented.
+    """
     text = README_PATH.read_text(encoding="utf-8")
-    for needle in ("EDR_PID_MODE=host", "--profile ebpf", "SIGSTOP", "thaw"):
+    assert re.search(r"EDR_PID_MODE[^\n]*`host`", text), "README.md must document EDR_PID_MODE's `host` value"
+    for needle in ("--profile ebpf", "SIGSTOP", "thaw"):
         assert needle in text, f"README.md missing {needle!r}"
 
 
