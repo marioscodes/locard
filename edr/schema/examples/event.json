@@ -1,0 +1,15 @@
+{
+  "event_id": "7642978c-8e14-4a2d-b803-3a8645ed7291",
+  "agent_id": "cdd69b7a-86c0-469f-84bc-8585577048b4",
+  "occurred_at": "2026-12-03T08:30:12.347Z",
+  "event_type": "taint_flow",
+  "process": "python3",
+  "process_chain": ["bash", "python3"],
+  "evidence": [
+    { "detector": "taint", "bits": 7.25, "detail": "Finance label read before AI connection" }
+  ],
+  "action_taken": "logged",
+  "policy_version": 3,
+  "ai_tool": "Example Assistant",
+  "domain": "api.assistant.example"
+}

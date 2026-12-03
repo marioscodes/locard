@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 
 NS_PER_SECOND = 1_000_000_000
 
-# From contract/schemas/agent-event.schema.json, process_chain.maxItems (also report.py
+# Process chain limit in edr/schema/event.schema.json (also report.py
 # MAX_CHAIN_LENGTH). E19: a longer chain keeps the entries nearest the process.
 MAX_CHAIN_LENGTH = 16
 

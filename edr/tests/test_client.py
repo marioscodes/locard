@@ -1,7 +1,7 @@
 """Tests for sentinel_edr.client (T8).
 
 Uses a local ThreadingHTTPServer on 127.0.0.1:0 with per-test scripted responses
-and validates every outgoing request body against ../contract/schemas/.
+and validates every outgoing request body against edr/schema/.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from sentinel_edr.client import (
     registration_info,
 )
 
-CONTRACT_DIR = Path(__file__).resolve().parents[2] / "contract"
-SCHEMA_BASE = "https://sentinel.example/schemas/"
+SCHEMA_DIR = Path(__file__).resolve().parents[1] / "schema"
+SCHEMA_BASE = "https://sentinel-edr.example/schema/"
 AGENT_ID = "8d116ece-1738-47d9-bd9c-172411e20b8f"
 TOKEN_1 = "stk_test_token_one_0123456789abcdef0123456789abcdef"
 TOKEN_2 = "stk_test_token_two_fedcba9876543210fedcba9876543210"
@@ -42,7 +42,7 @@ HASH_KEY = "9c" * 32
 def _build_registry() -> Registry:
     resources = [
         (SCHEMA_BASE + path.name, Resource.from_contents(json.loads(path.read_text())))
-        for path in (CONTRACT_DIR / "schemas").glob("*.schema.json")
+        for path in SCHEMA_DIR.glob("*.schema.json")
     ]
     return Registry().with_resources(resources)
 
@@ -224,7 +224,7 @@ def _make_client(
     )
 
 
-def test_register_sends_contract_payload(fake_server: FakeServer, tmp_path: Path) -> None:
+def test_register_sends_schema_payload(fake_server: FakeServer, tmp_path: Path) -> None:
     fake_server.script((201, _reg_response(policy_version=4)))
     client = _make_client(fake_server, tmp_path)
 
@@ -331,7 +331,7 @@ def test_heartbeat_returns_policy_version(fake_server: FakeServer, tmp_path: Pat
     hb_req = fake_server.requests[1]
     assert hb_req.method == "POST"
     assert hb_req.path == f"/api/agents/{AGENT_ID}/heartbeat"
-    validator_for("heartbeat.schema.json", "/$defs/request").validate(hb_req.body)
+    validator_for("heartbeat.schema.json").validate(hb_req.body)
 
 
 def test_batches_of_at_most_50(fake_server: FakeServer, tmp_path: Path) -> None:
@@ -354,7 +354,7 @@ def test_batches_of_at_most_50(fake_server: FakeServer, tmp_path: Path) -> None:
     assert delivered == 120
     event_reqs = [r for r in fake_server.requests if r.path == "/api/events"]
     assert [len(r.body) for r in event_reqs] == [50, 50, 20]
-    batch_validator = validator_for("events-batch.schema.json", "/$defs/request")
+    batch_validator = validator_for("events-batch.schema.json")
     for r in event_reqs:
         batch_validator.validate(r.body)
     sent_ids = [e["event_id"] for r in event_reqs for e in r.body]

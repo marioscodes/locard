@@ -1,0 +1,7 @@
+{
+  "policy_version": 3,
+  "mode": "monitor",
+  "ai_tool_domains": {
+    "Example Assistant": ["api.assistant.example", "chat.assistant.example"]
+  }
+}

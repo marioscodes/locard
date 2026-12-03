@@ -21,8 +21,8 @@ from tests.recordings import meta_paths, recording_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 RECORDINGS_DIR = EDR_ROOT / "recordings"
-SCHEMAS = EDR_ROOT.parent / "contract" / "schemas"
-BASE = "https://sentinel.example/schemas/"
+SCHEMAS = EDR_ROOT / "schema"
+BASE = "https://sentinel-edr.example/schema/"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
@@ -35,7 +35,7 @@ def _validator() -> Draft202012Validator:
     ]
     registry = Registry().with_resources(resources)
     return Draft202012Validator(
-        {"$ref": BASE + "agent-event.schema.json#"},
+        {"$ref": BASE + "event.schema.json#"},
         registry=registry,
         format_checker=FormatChecker(),
     )

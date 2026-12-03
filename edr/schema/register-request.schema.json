@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-edr.example/schema/register-request.schema.json",
+  "title": "Registration request",
+  "description": "Sensor and host metadata sent to POST /api/agents/register.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "hostname", "os", "os_version", "agent_version", "os_user"],
+  "properties": {
+    "kind": { "const": "edr" },
+    "hostname": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "os": { "const": "linux" },
+    "os_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "agent_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "os_user": { "type": "string", "minLength": 1 },
+    "enroll_code": { "type": "string", "minLength": 1 }
+  }
+}

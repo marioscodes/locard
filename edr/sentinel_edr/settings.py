@@ -33,7 +33,7 @@ DEFAULT_REORDER_MS = 100  # T21 / sources.py (~3x Fable's 34.8 ms measured max, 
 DEFAULT_TICK_S = 1.0  # T22 card
 # T73 card / Astra #5: unverified judgement for the replay drain budget.
 DEFAULT_EOF_DRAIN_S = 60
-DEFAULT_HEARTBEAT_S = 30  # T22 card / contract policy.schema.json heartbeat_seconds min
+DEFAULT_HEARTBEAT_S = 30  # T22 card
 DEFAULT_HTTP_TIMEOUT_S = 2.0  # T22 card rule 3 / E53 (unverified)
 DEFAULT_PRUNE_GRACE_S = 60  # E16 draft (unverified) / pipeline.py DEFAULT_PRUNE_GRACE_NS
 DEFAULT_DRY_RUN = False  # T22 card

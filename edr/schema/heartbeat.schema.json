@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-edr.example/schema/heartbeat.schema.json",
+  "title": "Heartbeat request",
+  "description": "Status and queue depth sent to POST /api/agents/{agent_id}/heartbeat.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "sent_at", "queue_depth"],
+  "properties": {
+    "status": { "const": "ok" },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "maxLength": 20
+    },
+    "queue_depth": { "type": "integer", "minimum": 0 }
+  }
+}
