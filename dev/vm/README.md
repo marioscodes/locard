@@ -1,97 +1,72 @@
 # Dev VMs
 
-Ubuntu 24.04 VMs for the parts of Sentinel that need root or can damage a machine: the EDR sensor (eBPF, privileged containers), firewall and proxy work, and red-team runs. Setup is three commands and takes about 5 minutes, most of it the first download.
+Use a VM for Tracee recording, privileged containers, and red-team runs. The VM keeps those workloads off your host kernel.
 
-## Who needs one
+## Start a VM
 
-|Person|VM?|Notes|
-|---|---|---|
-|EDR|Yes|Needs kernel BTF; `wait` checks it|
-|Network / firewall|Yes|`post-install.sh --net-tools`|
-|Red team|Yes|`--node` for terminal agents, `--ollama` for local models, `--desktop` for GUI tools. Run scenarios with `NET_RESTRICT=1` (see below)|
-|Go backend|Only for integration tests|The backend runs in normal Docker|
-|Dashboard / extension|No||
-
-## Quick start (Linux host)
+Use an x86 Linux host with QEMU, access to `/dev/kvm`, an SSH client, `curl`, `sha256sum`, and `rsync`. The first boot needs the network. The package and KVM setup commands below come from [vm.sh](vm.sh).
 
 ```bash
-# once per laptop: QEMU, an ISO tool, and access to KVM
-sudo dnf install @virtualization genisoimage          # Fedora
-sudo apt install qemu-system-x86 qemu-utils cloud-image-utils   # Ubuntu
-sudo usermod -aG kvm $USER                            # then log out and back in
+# Fedora
+sudo dnf install @virtualization genisoimage
+# Ubuntu
+sudo apt install qemu-system-x86 qemu-utils cloud-image-utils
+# If your user cannot access KVM, log out and back in after this
+sudo usermod -aG kvm "$USER"
+```
 
-# the VM
-./dev/vm/vm.sh create      # downloads Ubuntu 24.04 once (~600 MB), makes a 40 GB disk
+Run these commands from the repo root on the host.
+
+```bash
+./dev/vm/vm.sh create
 ./dev/vm/vm.sh start
-./dev/vm/vm.sh wait        # first boot installs Docker etc., then checks kernel + BTF
-./dev/vm/vm.sh ssh
+./dev/vm/vm.sh wait
+./dev/vm/vm.sh sync
+./dev/vm/vm.sh tracee check
 ```
 
-No installer screens: first-boot setup comes from `user-data.yaml`. Then, inside the VM, put the code there (below) and check the environment:
+`create` caches the Ubuntu 24.04 cloud image and prepares the disk and first-boot seed. Cloud-init installs Docker and Compose. `wait` prints the setup status, kernel version, and BTF availability. Check for `setup: done` and `BTF: yes`. With the network open, `tracee check` checks BTF, Docker access, and the recording policy, and pulls the Tracee image if needed.
+
+## Work in the VM
+
+`sync` copies the checkout to `~/panopticon` in the VM. It runs one way and can overwrite or delete files there. Keep your working copy on the host. Check the source tree for secrets before syncing.
+
+VM files live under `~/.local/share/panopticon-vms/<name>/` by default. Check `console.log` there if boot fails. The shared VM SSH key is `~/.local/share/panopticon-vms/id_ed25519`. The VM storage and sync paths keep the old project name for now.
+
+Use `./dev/vm/vm.sh ssh` to log in as `dev`. For VS Code Remote-SSH, `./dev/vm/vm.sh ssh-config` prints an entry for `~/.ssh/config`. Use the host checkout and `sync` for red-team work so you can keep Git credentials out of the VM.
+
+To try the standalone sensor demo, run these from `~/panopticon` inside the VM. Use a second terminal for the logs command.
 
 ```bash
-cd ~/panopticon && docker compose run --rm dev ./check_env.sh
+cd ~/panopticon
+docker compose -f edr/compose.yaml up --build
 ```
 
-Windows or macOS laptop? Use VirtualBox, Hyper-V or UTM with the Ubuntu 24.04 ISO and the same specs. eBPF work needs a real Linux kernel, so not WSL.
+```bash
+cd ~/panopticon
+docker compose -f edr/compose.yaml logs -f edr
+```
 
-**EDR work:** recording with Tracee is described in [TRACEE.md](TRACEE.md).
+The `edr` service runs in `--dry-run` and prints one JSON line per detection to stdout. The sensor skips registration and policy fetches in this mode. Its policy stays in `monitor`, so the demo cannot freeze processes.
 
-## Getting code into the VM
+See [Recording with Tracee](TRACEE.md) for recording and fetching traces. See [Scripted recordings](SCENARIOS.md) for batches.
 
-Pick one:
+## VM commands and options
 
-- **Edit on your laptop, copy in:** `./dev/vm/vm.sh sync` copies this repo to `~/panopticon` in the VM. One way: changes made inside the VM are overwritten. No GitHub credentials in the VM, so this is the right choice for the red-team VM.
-- **Work inside the VM:** `./dev/vm/vm.sh ssh-config >> ~/.ssh/config`, then connect with VS Code Remote-SSH and clone there. Use a GitHub fine-grained token limited to this one repository and expiring after the hackathon, never your main account's credentials.
+Run `./dev/vm/vm.sh help` for the command list. `status` shows the VM state and disk use. `stop` powers the VM off. With the VM stopped, use `snapshot NAME` to save a state, `restore NAME` to roll back, or `clone NEW` to make a thin copy. `snapshots` lists saved states. `destroy` deletes the VM after you confirm its name.
 
-## Every command
+Give each VM its own `VM_NAME` and `SSH_PORT`. The default extra forwards bind to host loopback. Set `FORWARDS=" "` (a single space) at startup to keep only SSH forwarding. An empty value selects the default forwards.
 
-|Command|Does|
-|---|---|
-|`create`|Download Ubuntu once, make the disk and first-boot setup|
-|`start` / `stop`|Boot in the background / shut down cleanly|
-|`wait`|Wait for first-boot setup, then print kernel and BTF status|
-|`ssh [cmd]`|Log in, or run one command|
-|`sync [src] [dest]`|Copy a folder in (default: this repo → `~/panopticon`)|
-|`snapshot NAME` / `restore NAME` / `snapshots`|Save, roll back and list states (VM must be stopped)|
-|`status` / `destroy`|Show state / delete the VM|
-|`ssh-config`|Print a `~/.ssh/config` entry|
+Run `./dev/vm/post-install.sh` with an option from the synced checkout inside the VM. Keep the network open during setup. Choose `--node` for Node.js, `--ollama` for local models, `--net-tools` for network tools, `--scenarios` for batch tools, or `--desktop` for a desktop. After `--desktop`, stop the VM on the host and start it with `GUI=1` to open a window.
 
-Settings are environment variables: `CPUS=4 MEM=8G DISK=40G SSH_PORT=2222 FORWARDS="3000 3100" BIND=127.0.0.1 GUI=0 NET_RESTRICT=0`.
+## Safety
 
-- **Two VMs on one laptop:** give each a name and port, e.g. `VM_NAME=redteam SSH_PORT=2223 FORWARDS="" ./dev/vm/vm.sh create`.
-- **Desktop VM:** `./dev/vm/post-install.sh --desktop` inside the VM, then `./dev/vm/vm.sh stop && GUI=1 MEM=10G ./dev/vm/vm.sh start`.
-- **No network for agents:** `./dev/vm/vm.sh stop && NET_RESTRICT=1 ./dev/vm/vm.sh start`. Details in the next section.
-- **Shared demo VM:** start it with `BIND=0.0.0.0` so other laptops can reach the dashboard on port 3000. Every other VM keeps the default, so its ports stay on your laptop only.
-- **Laptop with 8 GB RAM:** use `MEM=4G` and skip local models.
+- **Keep real secrets out of the VM.** Use throwaway test credentials. Keep your personal API keys, SSH keys, and logged-in accounts on the host.
+- **Run agents and red-team scripts as `agent`.** From `dev`, switch with `sudo -iu agent`. Check the account with `sudo -l -U agent` and `id agent`. It should have no sudo permission or Docker group membership. Run privileged setup and recording yourself as `dev`.
+- **Treat `dev` as root.** It has passwordless sudo and belongs to the Docker group. An agent running as `dev` can read anything in the VM, stop the sensor or Tracee, and change recordings.
+- **Snapshot before risky work.** Stop the VM before taking or restoring a snapshot. Keep the kernel fixed during a recording campaign. Cloud-init skips package upgrades on first boot.
+- **Restrict guest networking after setup.** With normal networking, the guest can reach host loopback services through `10.0.2.2`, even as `agent`. Check host listeners with `ss -ltn`. Stop the VM and restart it with `NET_RESTRICT=1` when the run can use the in-VM fake AI endpoint or work offline. QEMU blocks guest outbound traffic even to the host. Forwarded ports such as SSH still work. Finish first-boot setup and pull the Tracee image before switching.
 
-## What an AI agent in the VM can do
+The VM uses its own SSH key and starts without shared host folders. A hypervisor flaw could still let a guest escape.
 
-**As `dev`, it owns the VM.** `dev` has passwordless sudo, and the `docker` group is a second route to root (`docker run -v /:/host …`). Either one gives any process running as `dev` full control, without asking.
-
-What that means while testing:
-
-1. **It can quietly break your results.** It can stop the EDR container, unload Tracee's eBPF programs or edit your recordings. A test that passes because the detector was blinded is worse than one that fails.
-2. **It can read anything in the VM,** including a GitHub token if you put one there.
-3. **It can reach services on your laptop, as any user, root or not.** QEMU's default networking lets the VM connect to `10.0.2.2`, which lands on your laptop's localhost: a dev database, a local model server, anything bound to `127.0.0.1`. Check what's listening with `ss -ltn`.
-
-What it almost certainly can't do is break out of the VM. There are no shared folders, it has its own SSH key, and forwarded ports bind only to your laptop's localhost. Escaping QEMU/KVM takes a hypervisor exploit.
-
-How to stay safe:
-
-- **Run every AI agent as `agent`**, including your own coding assistant if you use one inside the VM: `sudo -iu agent`. Check it once, as `dev`: `sudo -l -U agent` should say agent is not allowed to run sudo, and `id agent` should list no `sudo` or `docker` group. (As `agent`, `sudo` still asks for a password: it always asks before checking permissions, and `agent` has none, so nothing typed can pass.) As `agent` it can still run pytest on recorded traces, which is most detector work. Anything that needs root (Tracee, the privileged containers) you run yourself as `dev`.
-- **Cut the network for agent and red-team runs** once setup is done: `./dev/vm/vm.sh stop && NET_RESTRICT=1 ./dev/vm/vm.sh start`. Nothing leaves the VM, not to the internet and not to your laptop; SSH and the forwarded ports still work. Scenarios that talk to `mock-ai` inside the VM keep working. Ones that call real AI APIs, or `post-install.sh` extras, need a normal start. The script refuses a restricted start before first-boot setup has finished, because that setup needs the internet.
-
-**Turn it into a test, not just a risk.** Real developers often have sudo and Docker, so an agent escalating that way is a realistic evasion. Run some red-team scenarios deliberately as `dev`: the agent calls `sudo`, or stops the EDR container. The EDR should flag the escalation, and the server should alert on the missing heartbeat. Each one becomes a row in the evasion matrix.
-
-## Rules
-
-1. **Snapshot before anything risky:** `stop`, `snapshot before-redteam`, `start`. Rolling back takes seconds.
-2. **No real secrets in a VM:** no personal API keys, SSH keys or logged-in accounts. Use throwaway test keys. The VMs use their own SSH key (`~/.local/share/panopticon-vms/id_ed25519`), not yours.
-3. **Run AI agents and red-team scripts as the `agent` user** (`sudo -iu agent`), unless a scenario is deliberately testing escalation. As `dev`, an agent has root (see above).
-4. **Start agent and red-team VMs with `NET_RESTRICT=1`** whenever the scenario doesn't need real AI APIs.
-5. **Don't upgrade the kernel mid-week.** The VM is set up not to, so the eBPF environment stays the same until Friday.
-
-## Where things live
-
-Each VM is a folder in `~/.local/share/panopticon-vms/<name>/`: the disk (only the changes on top of the shared Ubuntu image), the first-boot seed, a console log (`console.log`, the first place to look if boot fails) and its SSH host key list.
+For a deliberate escalation test as `dev`, use a snapshotted VM. Check the trace for the `sudo` process start and the sensor log for any detections. If the sensor stops, its detection output and periodic health lines stop too. Record what you observed in the evasion matrix.
