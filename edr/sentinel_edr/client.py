@@ -35,6 +35,8 @@ the events this module delivers. Why it is built this way:
 - **The token is a secret.** It goes only into the `Authorization: Bearer` header and the state
   file (mode 0600). It is never logged and never put into an exception message: errors carry
   only the method, the path (which holds the agent_id, not the token) and the status.
+- **The enrollment code is a secret.** `SENTINEL_ENROLL_CODE`, when set to a nonblank value,
+  goes only into the register request body. It is never written to disk or logged.
 - **Standard library only** (E8): `urllib.request` and `json` are enough for a few small JSON
   calls, and nothing extra has to be installed in the sensor image.
 
@@ -83,6 +85,9 @@ DEFAULT_MAX_EVENTS = 10_000
 # os_version up to 64 characters, agent_version in x.y.z form).
 HOSTNAME_MAX = 128
 OS_VERSION_MAX = 64
+# Longest enrollment code the register schema allows (P6). A longer value is a config error,
+# so registration_info() refuses it instead of cutting it.
+ENROLL_CODE_MAX = 256
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
 # Regular (human) accounts start at uid 1000 on Debian, Ubuntu and Fedora (UID_MIN in
@@ -283,6 +288,11 @@ class ServerClient:
         if self._info is None:
             raise ClientError("cannot register: no registration info (call ensure_registered)")
         status, answer = self._request("POST", "/api/agents/register", self._info, token=None)
+        if status in (401, 403):
+            raise ClientError(
+                f"POST /api/agents/register: HTTP {status}; "
+                "the server refused registration (check SENTINEL_ENROLL_CODE)"
+            )
         if status not in (200, 201) or not isinstance(answer, dict):
             raise ClientError(f"POST /api/agents/register: HTTP {status}")
         try:
@@ -447,7 +457,10 @@ def registration_info(
     In a container, pass the host's files (e.g. a bind-mounted /etc/passwd); the container's
     own files describe the image, not the laptop (unverified how compose will mount them).
     """
-    return {
+    enroll_code = env.get("SENTINEL_ENROLL_CODE", "").strip()
+    if len(enroll_code) > ENROLL_CODE_MAX:
+        raise ClientError(f"SENTINEL_ENROLL_CODE is longer than {ENROLL_CODE_MAX} characters")
+    info = {
         "kind": "edr",
         "hostname": socket.gethostname()[:HOSTNAME_MAX] or "unknown-host",
         "os": "linux",
@@ -455,6 +468,9 @@ def registration_info(
         "agent_version": _agent_version(),
         "os_user": os_user or env.get("SENTINEL_OS_USER") or _lowest_human_user(passwd_path),
     }
+    if enroll_code:
+        info["enroll_code"] = enroll_code
+    return info
 
 
 def _lowest_human_user(passwd_path: Path) -> str:
