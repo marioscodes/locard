@@ -28,7 +28,7 @@ jobs:
           cache: pip
           cache-dependency-path: edr/pyproject.toml
       - name: Install the sensor with test dependencies
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test]" "setuptools>=68" wheel
       # Tests that need raw Tracee recordings (kept out of git) or a VM skip themselves; -rs lists why.
       - name: Run the test suite
         run: python -m pytest -q -rs

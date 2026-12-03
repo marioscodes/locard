@@ -7,7 +7,7 @@ import pytest
 
 from sentinel_edr.events import Fork, ProcKey
 from sentinel_edr.reader import replay
-from sentinel_edr.tree import Node, ProcessTree
+from sentinel_edr.tree import Node, ProcessTree, load_identity_rules
 from tests.factories import exec_, exit_, fork, open_
 from tests.recordings import recording_paths
 
@@ -417,3 +417,35 @@ def test_smoke_replay_has_only_preexisting_orphans():
     orphans = [n for n in seen_nodes.values() if n.parent is None]
     for orphan in orphans:
         assert orphan.key.pid not in forked_pids
+
+
+def _identity_toml_without_python(tmp_path: Path) -> Path:
+    """A copy of config/identity.toml with the [interpreter.python] table removed."""
+    source = Path(__file__).resolve().parents[1] / "config" / "identity.toml"
+    kept: list[str] = []
+    skipping = False
+    for line in source.read_text(encoding="utf-8").splitlines(keepends=True):
+        if line.startswith("["):
+            skipping = line.strip() == "[interpreter.python]"
+        if not skipping:
+            kept.append(line)
+    path = tmp_path / "identity.toml"
+    path.write_text("".join(kept), encoding="utf-8")
+    return path
+
+
+def _train_identity(tree: ProcessTree) -> str:
+    key = ProcKey(100, 1)
+    tree.apply(exec_(t=10, proc=key, path="/usr/bin/python3", argv=["/usr/bin/python3", "/x/train.py"]))
+    node = tree.get(key)
+    assert node is not None
+    return node.identity
+
+
+def test_process_tree_default_rules_unchanged():
+    assert _train_identity(ProcessTree()) == "python3:train"
+
+
+def test_process_tree_uses_given_identity_rules(tmp_path):
+    rules = load_identity_rules(_identity_toml_without_python(tmp_path))
+    assert _train_identity(ProcessTree(identity_rules=rules)) == "python3"

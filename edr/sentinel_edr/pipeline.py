@@ -74,7 +74,7 @@ from sentinel_edr.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
 from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
 from sentinel_edr.loop_context import LoopContext
 from sentinel_edr.netmap import NetMap
-from sentinel_edr.tree import Node, ProcessTree
+from sentinel_edr.tree import Node, ProcessTree, load_identity_rules
 
 # E106 (b): only these near-certain detections may freeze an agent.
 FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})
@@ -183,18 +183,20 @@ class Pipeline:
             )
             sensitive_rules = load_sensitive_rules(path=config_dir / "sensitive.toml")
             fusion_cfg = load_fusion_config(path=config_dir / "fusion.toml")
+            identity_rules = load_identity_rules(config_dir / "identity.toml")
         else:
             ai_rules = load_ai_signal_rules()
             canary_rules = load_canary_rules(manifest_path=manifest_path)
             sensitive_rules = load_sensitive_rules()
             fusion_cfg = load_fusion_config()
+            identity_rules = None
 
         self._ai_rules: AiSignalRules = ai_rules
         self._canary_rules: CanaryRules = canary_rules
         self._sensitive_rules: SensitiveRules = sensitive_rules
         self._fusion_cfg: FusionConfig = fusion_cfg
 
-        self.tree = ProcessTree()
+        self.tree = ProcessTree(identity_rules=identity_rules)
         behaviour = load_behaviour(config_dir)
         self._behaviour = Behaviour(behaviour, self.tree) if behaviour.enabled or behaviour.loop_context else None
         self._loop_context = LoopContext() if behaviour.loop_context else None

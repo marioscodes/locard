@@ -611,7 +611,7 @@ def test_inotify_canary_open_gives_canary_event(tmp_path: Path) -> None:
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir()
     src_cfg = Path(__file__).resolve().parents[1] / "config"
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml"):
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "identity.toml"):
         shutil.copy2(src_cfg / name, cfg_dir / name)
     (cfg_dir / "canaries.toml").write_text(
         f'canary_bits = 20.0\ndedupe_s = 60\n\n[[canary]]\nlabel = "aws-creds-canary"\npath = "{canary_file}"\n',
@@ -688,7 +688,7 @@ def test_env_key_name_enrolls(tmp_path: Path) -> None:
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir()
     src_cfg = Path(__file__).resolve().parents[1] / "config"
-    for name in ("ai_domains.toml", "canaries.toml", "sensitive.toml", "fusion.toml"):
+    for name in ("ai_domains.toml", "canaries.toml", "sensitive.toml", "fusion.toml", "identity.toml"):
         shutil.copy2(src_cfg / name, cfg_dir / name)
     (cfg_dir / "ai_signals.toml").write_text(
         '[env_key.openai]\nnames = ["OPENAI_API_KEY"]\nsource = "OpenAI API docs"\n',
