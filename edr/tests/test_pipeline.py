@@ -1539,3 +1539,114 @@ def test_malformed_policy_entries_skipped(caplog: pytest.LogCaptureFixture) -> N
     payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
     taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
     assert len(taint) == 1
+
+
+# --- P2: malformed input never crashes the sensor ------------------------------------------------
+
+P2_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+
+
+def _p2_mutated(lines: list[str], event_name: str, mutate: Any, *, nth: int = 0) -> str:
+    """A copy of the ``nth`` sample line of ``event_name`` after ``mutate(raw, args)`` broke it."""
+    matches = [json.loads(x) for x in lines if json.loads(x)["eventName"] == event_name]
+    raw = matches[nth]
+    args = {a["name"]: a for a in raw["args"]}
+    mutate(raw, args)
+    return json.dumps(raw)
+
+
+def _p2_dns_with_answers(lines: list[str]) -> int:
+    for i, x in enumerate(lines):
+        raw = json.loads(x)
+        if raw["eventName"] != "net_packet_dns":
+            continue
+        proto = next(a["value"] for a in raw["args"] if a["name"] == "proto_dns")
+        if proto.get("questions") and proto.get("answers"):
+            return sum(
+                1 for y in lines[:i] if json.loads(y)["eventName"] == "net_packet_dns"
+            )
+    raise AssertionError("sample has no DNS response with a question and an answer")
+
+
+def _p2_payloads(lines: list[str]) -> list[dict]:
+    """Parse ``lines`` and run them through a fresh Pipeline (feed in time order, then tick)."""
+    from sentinel_edr.reader import parse_lines
+
+    events = sorted(parse_lines(lines), key=lambda e: e.ts_ns)  # stable, like reader.replay
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    payloads: list[dict] = []
+    for ev in events:
+        payloads.extend(pipeline.feed(ev))
+    payloads.extend(pipeline.tick(events[-1].ts_ns))
+    return payloads
+
+
+def _p2_without_random_ids(payloads: list[dict]) -> list[dict]:
+    # report.build_event makes a random uuid4 event_id; occurred_at comes from the event time.
+    return [{k: v for k, v in p.items() if k != "event_id"} for p in payloads]
+
+
+def test_pipeline_survives_malformed_stream() -> None:
+    valid = [x for x in P2_SAMPLE.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def set_arg(name: str, value: Any) -> Any:
+        return lambda raw, args: args[name].__setitem__("value", value)
+
+    def set_dns_name(part: str, value: Any) -> Any:
+        return lambda raw, args: args["proto_dns"]["value"][part][0].__setitem__("name", value)
+
+    dns_nth = _p2_dns_with_answers(valid)
+    malformed = [
+        _p2_mutated(valid, "security_file_open", set_arg("flags", 7)),
+        _p2_mutated(valid, "security_file_open", set_arg("pathname", 123)),
+        _p2_mutated(valid, "sched_process_exec", set_arg("argv", "abc")),
+        _p2_mutated(valid, "sched_process_exec", set_arg("argv", ["x", 5])),
+        _p2_mutated(valid, "net_packet_dns", set_dns_name("questions", 42), nth=dns_nth),
+        _p2_mutated(valid, "net_packet_dns", set_dns_name("answers", 42), nth=dns_nth),
+        _p2_mutated(valid, "security_file_open", set_arg("inode", [1])),
+        _p2_mutated(valid, "security_file_open", set_arg("inode", True)),
+        _p2_mutated(valid, "security_file_open", lambda raw, args: raw.__setitem__("processName", 5)),
+    ]
+    # One malformed line before each valid line (round robin), so every kind meets live state.
+    mixed: list[str] = []
+    for i, x in enumerate(valid):
+        if i < len(malformed):
+            mixed.append(malformed[i])
+        mixed.append(x)
+    mixed.extend(malformed[len(valid):])
+
+    expected = _p2_without_random_ids(_p2_payloads(valid))
+    assert expected  # the sample must produce payloads, or the comparison proves nothing
+    actual = _p2_without_random_ids(_p2_payloads(mixed))  # must not raise
+    assert actual == expected
+
+
+# --- P2: a malformed policy entry is skipped with a warning; valid entries still apply -------------
+
+
+def _p2_x_example_flows(pipeline: Any) -> list[dict]:
+    payloads = _enrolled_root_reads_then_connects(pipeline, "ai.example")
+    return [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "ai.example"]
+
+
+def test_policy_domains_skip_non_string_host(caplog: pytest.LogCaptureFixture) -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+        pipeline.set_policy_domains({"Fixture AI": [1, "ai.example"]})
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    flows = _p2_x_example_flows(pipeline)
+    assert len(flows) == 1
+    assert flows[0]["ai_tool"] == "Fixture AI"
+
+
+def test_policy_domains_skip_non_string_tool(caplog: pytest.LogCaptureFixture) -> None:
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+        pipeline.set_policy_domains({5: ["bad.example"], "Fixture AI": ["ai.example"]})  # type: ignore[dict-item]
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    flows = _p2_x_example_flows(pipeline)
+    assert [f["ai_tool"] for f in flows] == ["Fixture AI"]

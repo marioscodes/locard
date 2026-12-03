@@ -173,3 +173,84 @@ def test_bad_timestamp_does_not_crash_live_source():
     out = [e for e in reorder(src, stats=stats) if e is not None]
     assert [e.ts_ns for e in out] == [1_000, 3_000]
     assert stats.bad_lines == 1
+
+
+# ---- P2: a malformed record is one bad line, never an event with wrong-typed fields --------
+
+
+def _assert_one_bad_line_then_valid_parsed(bad: str) -> None:
+    """``bad`` counts as one bad line and yields nothing; the valid OPEN after it still parses."""
+    stats = ReadStats()
+    out = list(parse_lines([bad, OPEN], stats))
+    assert stats.bad_lines == 1
+    assert stats.events == 1
+    assert [type(e) for e in out] == [FileOpen]
+    assert out[0].ts_ns == 1794661133336925255
+
+
+def test_file_open_integer_flags_is_bad_line():
+    # Tracee emits an integer when run without parse-arguments (P2 card: rejected on purpose).
+    _assert_one_bad_line_then_valid_parsed(
+        line("security_file_open", 1794661133336925000, {**OPEN_ARGS, "flags": 7}))
+
+
+def test_file_open_non_string_pathname_is_bad_line():
+    _assert_one_bad_line_then_valid_parsed(
+        line("security_file_open", 1794661133336925000, {**OPEN_ARGS, "pathname": 123}))
+
+
+def test_exec_argv_string_is_bad_line():
+    # Today tuple("abc") silently becomes ('a', 'b', 'c').
+    _assert_one_bad_line_then_valid_parsed(
+        line("sched_process_exec", 1794661134472758280, {"pathname": "/usr/bin/docker", "argv": "abc"}))
+
+
+def test_exec_argv_non_string_item_is_bad_line():
+    _assert_one_bad_line_then_valid_parsed(
+        line("sched_process_exec", 1794661134472758280,
+             {"pathname": "/usr/bin/docker", "argv": ["docker", 5, "-q"]}))
+
+
+@pytest.mark.parametrize("where", ["question", "answer"])
+def test_dns_non_string_name_is_bad_line(where):
+    proto = {"QR": 1,
+             "questions": [{"name": "example.com", "type": "A"}],
+             "answers": [{"name": "example.com", "type": "A", "IP": "172.66.147.243", "CNAME": ""}]}
+    if where == "question":
+        proto["questions"][0]["name"] = 42
+    else:
+        proto["answers"][0]["name"] = ["example.com"]
+    _assert_one_bad_line_then_valid_parsed(
+        line("net_packet_dns", 1794661136700000000, {"proto_dns": proto}))
+
+
+@pytest.mark.parametrize("inode", [[86365], True], ids=["list", "bool"])
+@pytest.mark.parametrize("event", ["file_open", "exec"])
+def test_non_integer_inode_is_bad_line(event, inode):
+    if event == "file_open":
+        bad = line("security_file_open", 1794661133336925000, {**OPEN_ARGS, "inode": inode})
+    else:
+        bad = line("sched_process_exec", 1794661134472758280,
+                   {"pathname": "/usr/bin/docker", "argv": ["docker"], "inode": inode})
+    _assert_one_bad_line_then_valid_parsed(bad)
+
+
+def test_non_string_comm_is_bad_line():
+    _assert_one_bad_line_then_valid_parsed(
+        line("security_file_open", 1794661133336925000, OPEN_ARGS, processName=123))
+
+
+def test_connect_non_numeric_port_is_bad_line():
+    # Regression: int("https") already raises, so this already worked before P2.
+    _assert_one_bad_line_then_valid_parsed(
+        line("security_socket_connect", 1794661136000000000, {
+            "remote_addr": {"sa_family": "AF_INET", "sin_addr": "1.2.3.4", "sin_port": "https"}}))
+
+
+def test_missing_optional_fields_keep_defaults():
+    # Regression: an exec without pwd / sha256 / interpreter_pathname still parses.
+    ev = parse_one(line("sched_process_exec", 1794661134472758280,
+                        {"pathname": "/usr/bin/docker", "argv": ["docker", "ps"]}))
+    assert isinstance(ev, Exec)
+    assert ev.cwd == "" and ev.sha256 == "" and ev.interpreter == ""
+    assert ev.pathname == "/usr/bin/docker" and ev.argv == ("docker", "ps")

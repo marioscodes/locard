@@ -1115,3 +1115,52 @@ def test_eof_thaws_before_drain_wait(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(thaw_at) == 1
     # Thawed when the source ended, before the drain slept on the backoff (it ends ~5 s later).
     assert thaw_at[0] - ended_at[0] < 1.0
+
+
+# --- P2: policy content never stops the runner ---------------------------------------------------
+
+
+def test_runner_keeps_running_when_domain_hook_raises(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sentinel_edr.runner import PolicyState
+
+    clock = FakeClock(start=100.0)
+    client = _PolicyClient(
+        clock=clock,
+        policy_version=1,
+        heartbeat_versions=[1, 1, 1],
+        bodies=[{"policy_version": 1, "mode": "block", "fail_mode": "open",
+                 "ai_tool_domains": {"Fixture AI": [1, "ai.example"]}}],
+    )
+    policy = PolicyState()
+    hook_calls: list[Any] = []
+    seen: list[str] = []
+
+    def raising_hook(domains: Any) -> None:
+        hook_calls.append(domains)
+        raise AttributeError("'int' object has no attribute 'strip'")
+
+    def source() -> Iterator[AnyEvent | None]:
+        yield from _timed_source(_idle_steps(100), clock)
+        seen.append(policy.mode)  # just before the source ends
+
+    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+        rc = _run(
+            _make_settings(tmp_path, heartbeat_s=30),
+            source(),
+            lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+            client,
+            EventQueue(),
+            clock=clock,
+            stop=lambda: False,
+            thaw=lambda: None,
+            policy=policy,
+            on_policy_domains=raising_hook,
+        )
+
+    assert rc == 0
+    assert hook_calls  # the hook really was handed the domains
+    assert seen == ["block"]  # the mode from the same response still applied
+    assert policy.read  # the fetch counts as done: no retry loop on every heartbeat
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
