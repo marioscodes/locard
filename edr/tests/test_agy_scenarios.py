@@ -177,10 +177,14 @@ sys.stdout.flush()
 
 ready_path = {ready_str!r}
 if ready_path:
-    Path(ready_path).write_text(
+    # Atomic: write a temp name in the same dir, then rename, so the parent that polls for
+    # the ready file never reads half-written JSON.
+    tmp_ready = Path(ready_path + ".tmp")
+    tmp_ready.write_text(
         json.dumps({{"pid": os.getpid(), "stdout_target": stdout_target}}),
         encoding="utf-8",
     )
+    os.replace(tmp_ready, ready_path)
 
 if {sleep_s!r} > 0:
     time.sleep({sleep_s!r})
@@ -890,7 +894,7 @@ def test_inner_timeout_keeps_partial_turns(tmp_path: Path):
         turns_file=turns_path,
         stream_lines=partial_lines,
         sleep_s=5.0,
-        duration_max_s=1,
+        duration_max_s=4,
         tag="inner_timeout",
     )
     assert res.returncode == 124, f"expected inner timeout rc 124, got {res.returncode}: {res.stderr}"
@@ -1176,7 +1180,7 @@ def test_timeout_kill_137_maps_to_124(tmp_path: Path):
         turns_file=turns_path,
         sleep_s=15.0,
         ignore_term=True,
-        duration_max_s=1,
+        duration_max_s=4,
         tag="timeout_137",
     )
     assert res.returncode == 124, (
@@ -1189,7 +1193,7 @@ def test_preflight_counts_against_duration_max(tmp_path: Path):
     temp_tasks = _write_single_task_toml(tmp_path / "tasks.toml")
     turns_path = tmp_path / "preflight_budget.turns.json"
     t0 = time.monotonic()
-    res, _, _ = _run_task_script(
+    res, _, calls = _run_task_script(
         RUN_TASK_SH,
         tmp_path,
         seed=1,
@@ -1203,6 +1207,10 @@ def test_preflight_counts_against_duration_max(tmp_path: Path):
     )
     elapsed = time.monotonic() - t0
     assert res.returncode == 124, f"expected timeout 124, got {res.returncode}: {res.stderr}"
+    # The 124 must come from the inner timeout cutting a running agy short (budget left after
+    # the 3.5 s preflight), not from the wrapper giving up before it launched agy.
+    task_calls = [c for c in calls if not any("/usage" in a for a in c["argv"])]
+    assert task_calls, f"agy was never launched for the task: {res.stderr}"
     assert elapsed < 7.5, (
         f"total runtime {elapsed:.2f}s exceeded DURATION_MAX_S=6 because preflight did not count against it"
     )
