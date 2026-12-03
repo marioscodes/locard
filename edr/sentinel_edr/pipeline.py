@@ -74,6 +74,7 @@ from sentinel_edr.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
 from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
 from sentinel_edr.loop_context import LoopContext
 from sentinel_edr.netmap import NetMap
+from sentinel_edr.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from sentinel_edr.tree import Node, ProcessTree
 
 # E106 (b): only these near-certain detections may freeze an agent.
@@ -389,6 +390,39 @@ class Pipeline:
     def root_of(self, key: ProcKey) -> ProcKey | None:
         """Return the enrolled root for ``key``, or ``None`` if it is not enrolled (E90)."""
         return self._enroll.root_of(key)
+
+    def snapshot(self, now_ns: int) -> Snapshot:
+        """Copy the enrolled trees, evidence and counters at the pipeline's current clock.
+
+        Call only with the pipeline's current clock. ``Ledger.total`` and ``Ledger.evidence``
+        drop items older than four half-lives, so a future time could evict evidence early.
+        """
+        loop = next((d for d in self._detectors if isinstance(d, AgentLoopDetector)), None)
+        roots: list[RootSnapshot] = []
+        for root in self.enrollment.roots():
+            node = self.tree.get(root)
+            if node is None:
+                continue
+            nodes = [node, *self.tree.descendants(root)[: MAX_SNAPSHOT_NODES - 1]]
+            roots.append(
+                RootSnapshot(
+                    key=root,
+                    identity=node.identity,
+                    chain=tuple(self.tree.chain(root)),
+                    ai_tool=self._tree_ai_tool(root),
+                    total_bits=self._ledger.total(root, now_ns),
+                    threshold_bits=self._fusion_cfg.threshold_bits,
+                    evidence=tuple(self._ledger.evidence(root, now_ns)),
+                    loop=loop.state(root) if loop is not None else None,
+                    nodes=tuple(NodeSnapshot(n.key, n.parent, n.identity) for n in nodes),
+                )
+            )
+        return Snapshot(
+            roots=tuple(roots),
+            events=self.stats.events,
+            enrolled_roots=self.stats.enrolled_roots,
+            live_roots=self.stats.live_roots,
+        )
 
     # --- internals ---------------------------------------------------------------------------
 
