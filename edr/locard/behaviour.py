@@ -10,10 +10,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import tomllib
 
-from sentinel_edr.config import config_path
-from sentinel_edr.events import AnyEvent, Exec, Exit, FileOpen, Fork, ProcKey
-from sentinel_edr.tree import Node, ProcessTree
-from sentinel_edr.workspace_signal import WorkspaceEvidence, file_key
+from locard.config import config_path
+from locard.events import AnyEvent, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.tree import Node, ProcessTree
+from locard.workspace_signal import WorkspaceEvidence, file_key
 
 # Unit conversion, exact.
 NS = 10**9

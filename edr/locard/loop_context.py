@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.events import ProcKey
+from locard.detectors.base import Finding
+from locard.events import ProcKey
 
 # B25v lock: unfitted judgement, unverified as a likelihood ratio.
 CONTEXT_BITS = 1.5

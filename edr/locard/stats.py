@@ -4,7 +4,7 @@ What: provides stateless functions for median, median absolute deviation (MAD),
 clipped robust z-score, and one-sided CUSUM step.
 
 Why it is built this way:
-- **Standard library only (E8).** No numpy or scipy dependency in ``sentinel_edr/``.
+- **Standard library only (E8).** No numpy or scipy dependency in ``locard/``.
 - **Pure functions.** Keeping statistics stateless makes every step easy to test
   in isolation and easy to explain: baseline ``median`` and ``mad`` are fitted
   offline on non-agent trees (E25, E42) and never updated on the tree being scored.

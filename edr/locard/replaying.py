@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from sentinel_edr.events import AnyEvent
-from sentinel_edr.pipeline import Pipeline
+from locard.events import AnyEvent
+from locard.pipeline import Pipeline
 
 # T20 card: fixed placeholder identity and policy version for offline replay.
 REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"

@@ -5,7 +5,7 @@
         "role": "model",
         "parts": [
           {
-            "text": "FAKEAI CANNED REPLY (Gemini shape). This text comes from the Panopticon test endpoint in the dev VM, not from a model."
+            "text": "FAKEAI CANNED REPLY (Gemini shape). This text comes from the Locard test endpoint in the dev VM, not from a model."
           }
         ]
       },

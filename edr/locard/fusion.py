@@ -41,10 +41,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from sentinel_edr import report
-from sentinel_edr.config import config_path
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.events import ProcKey
+from locard import report
+from locard.config import config_path
+from locard.detectors.base import Finding
+from locard.events import ProcKey
 
 NS_PER_SECOND = 1_000_000_000
 

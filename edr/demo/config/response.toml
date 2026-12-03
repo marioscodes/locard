@@ -3,7 +3,7 @@
 #
 # Configuration for the freeze responder (task T39a, E106, E113).
 #
-# Read by sentinel_edr/response.py (load_response_config).
+# Read by locard/response.py (load_response_config).
 # Every setting uses one [<param>] table with `value` and `source` (E91, E113).
 
 [freeze]

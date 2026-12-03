@@ -10,9 +10,9 @@ from rich.text import Text
 from textual.widget import Widget
 from textual.widgets import Static
 
-from sentinel_edr.events import ProcKey
-from sentinel_edr.snapshot import RootSnapshot
-from sentinel_edr.sources import NS_PER_S
+from locard.events import ProcKey
+from locard.snapshot import RootSnapshot
+from locard.sources import NS_PER_S
 
 # T1c design caps the selected tree preview and the horizontal meter.
 CHILD_LIMIT = 6

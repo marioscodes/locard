@@ -42,12 +42,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sentinel_edr.config import DEFAULT_DIR
-from sentinel_edr.events import AnyEvent, Connect, Dns, Exec, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.pipeline import Pipeline, default_detectors
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import ProcessTree
+from locard.config import DEFAULT_DIR
+from locard.events import AnyEvent, Connect, Dns, Exec, ProcKey
+from locard.netmap import NetMap
+from locard.pipeline import Pipeline, default_detectors
+from locard.reader import replay
+from locard.tree import ProcessTree
 from tools.evaluate import stratified_splits
 from tools.fit_lineage import wilson_interval, wilson_weight
 
@@ -65,7 +65,7 @@ ALARM_TYPES: frozenset[str] = frozenset({"agent_detected", "taint_flow", "canary
 # ai-no-agent runs (python calling a model, ollama) are benign for this question. Source: E121.
 BENIGN_CLASSES: frozenset[str] = frozenset({"benign", "ai-no-agent"})
 
-# Same tick step as the replay CLI (sentinel_edr/__main__.py TICK_INTERVAL_NS is a private
+# Same tick step as the replay CLI (locard/__main__.py TICK_INTERVAL_NS is a private
 # constant there, so it is repeated here; 1 s is a guess that only affects window timing).
 TICK_NS = 1 * NS
 

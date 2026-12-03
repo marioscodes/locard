@@ -19,13 +19,13 @@ from textual.timer import Timer
 from textual.widgets import RichLog, Static
 from rich.text import Text
 
-from sentinel_edr import replaying
-from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import replay
-from sentinel_edr.snapshot import Snapshot
-from sentinel_edr.sources import NS_PER_S
-from sentinel_edr.tui.views import Palette, agents_text, evidence_text, sent_text
+from locard import replaying
+from locard.events import AnyEvent, ProcKey
+from locard.pipeline import Pipeline
+from locard.reader import replay
+from locard.snapshot import Snapshot
+from locard.sources import NS_PER_S
+from locard.tui.views import Palette, agents_text, evidence_text, sent_text
 
 # T1 asks for about 10 snapshots per wall-clock second. Check for due events
 # more often, and give the terminal time to handle input during dense bursts.
@@ -41,10 +41,10 @@ class Sent(RichLog):
     COMPONENT_CLASSES = Palette.COMPONENT_CLASSES
 
 
-class SentinelApp(App[None]):
+class LocardApp(App[None]):
     """Watch evidence accumulate during an offline recording."""
 
-    TITLE = "Sentinel replay"
+    TITLE = "Locard replay"
     CSS_PATH = "tui.tcss"
     BINDINGS = [
         Binding("space", "pause_replay", "Pause", show=False, priority=True),

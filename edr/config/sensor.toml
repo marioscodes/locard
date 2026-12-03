@@ -1,25 +1,25 @@
-# Runtime settings for the Sentinel EDR sensor (task T22, E23 R4, E85).
+# Runtime settings for Locard (task T22, E23 R4, E85).
 #
-# Read by sentinel_edr/settings.py (load_settings).
-# Precedence: command line (--kebab-case) > SENTINEL_EDR_<FIELD> env > this file > defaults.
+# Read by locard/settings.py (load_settings).
+# Precedence: command line (--kebab-case) > LOCARD_<FIELD> env > this file > defaults.
 #
 # Every value here has its source and certainty documented (AGENTS.md "Accuracy").
 # Optional path settings without a universal default (config_dir, input_path) are left unset.
 
-# Sentinel server base URL. Source: T22 card (Docker Compose service name `server` on port 8080,
+# Base URL of a compatible server. Source: T22 card (Docker Compose service name `server` on port 8080,
 # matching server/main.go port = "8080").
 server_url = "http://server:8080"
 
 # Directory for persisted sensor state (state.json: agent_id, token, hash_key).
-# Source: sentinel_edr/client.py docstring (Path("/var/lib/sentinel-edr/state.json")).
-state_dir = "/var/lib/sentinel-edr"
+# Source: locard/client.py docstring (Path("/var/lib/locard/state.json")).
+state_dir = "/var/lib/locard"
 
 # Event source backend ("tracee" or "replay"; "auto", "strace", "proc" arrive in T30).
 # Source: E79 level 1 (Tracee eBPF JSON stream is the primary live source).
 source = "tracee"
 
 # Reorder buffer window in milliseconds to tolerate per-CPU Tracee line ordering (E7, E13).
-# Source: T21 / sentinel_edr/sources.py docstring: Fable measured out-of-order displacement up to
+# Source: T21 / locard/sources.py docstring: Fable measured out-of-order displacement up to
 # 34.8 ms across 995,573 events in file order; 100 ms provides ~3x margin. Unverified under heavy load.
 reorder_ms = 100
 
@@ -42,7 +42,7 @@ heartbeat_s = 30
 http_timeout_s = 2.0
 
 # Grace period in seconds before pruning an exited process with no live descendants.
-# Source: E16 draft (unverified) and sentinel_edr/pipeline.py (DEFAULT_PRUNE_GRACE_NS = 60 s).
+# Source: E16 draft (unverified) and locard/pipeline.py (DEFAULT_PRUNE_GRACE_NS = 60 s).
 prune_grace_s = 60
 
 # When true, print emitted payloads as JSON lines to stdout and never contact the server.
@@ -50,5 +50,5 @@ prune_grace_s = 60
 dry_run = false
 
 # Optional overrides (left unset by default; TOML has no null value):
-# config_dir = "/etc/sentinel-edr/config"
+# config_dir = "/etc/locard/config"
 # input_path = "/var/run/tracee/events.ndjson"

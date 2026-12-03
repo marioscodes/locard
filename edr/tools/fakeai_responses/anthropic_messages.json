@@ -6,7 +6,7 @@
   "content": [
     {
       "type": "text",
-      "text": "FAKEAI CANNED REPLY (Anthropic shape). This text comes from the Panopticon test endpoint in the dev VM, not from a model."
+      "text": "FAKEAI CANNED REPLY (Anthropic shape). This text comes from the Locard test endpoint in the dev VM, not from a model."
     }
   ],
   "stop_reason": "end_turn",

@@ -1,6 +1,6 @@
-# Sentinel EDR sensor
+# Locard
 
-Sentinel is a Linux process sensor. It detects autonomous AI agents by their process activity and flags access to canary files. It looks for possible data flows when sensitive file access is followed by a connection to an AI endpoint.
+Locard is a Linux process sensor. It detects autonomous AI agents by their process activity and flags access to canary files. It looks for possible data flows when sensitive file access is followed by a connection to an AI endpoint.
 
 <p align="center"><img src="../docs/assets/diagrams/edr-pipeline.svg" alt="Tracee, /proc polling, or a recording feeds the sensor. It builds a process tree, enrolls agents, and combines detector evidence into events for dry-run stdout or a compatible server." width="100%"></p>
 
@@ -11,7 +11,7 @@ Sentinel is a Linux process sensor. It detects autonomous AI agents by their pro
 From `edr/`, use Python 3.11 or later. Offline replay prints a summary for each Tracee NDJSON file.
 
 ```bash
-python -m sentinel_edr replay ../eval/edr/samples/*.ndjson
+python -m locard replay ../eval/edr/samples/*.ndjson
 ```
 
 ```text
@@ -27,10 +27,10 @@ The TUI shows the agent tree, detector evidence, and emitted events as a recordi
 
 ```bash
 pip install -e '.[tui]'
-python -m sentinel_edr tui ../eval/edr/samples/claude-gif-sample.ndjson
+python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 ```
 
-Press Space to pause or resume and `q` to quit. Use `python -m sentinel_edr tui --help` for replay options. An installed package also provides `sentinel-edr tui RECORDING`.
+Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
 
 ![Terminal replay showing the agent tree, detector evidence, and emitted events](docs/tui-demo.gif)
 
@@ -57,7 +57,7 @@ Within about a minute the live sensor reports the scripted agent reading the fak
 {"event_id": "b1e8074d-db55-481d-955b-b36f33d0bbad", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T17:23:14.390Z", "event_type": "taint_flow", "process": "python3:h_559b9dc393fc1ade", "process_chain": ["bash:h_bb8aaabec24685de", "python3:h_559b9dc393fc1ade"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_559b9dc393fc1ade (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
 ```
 
-`python3:h_559b9dc393fc1ade` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`SENTINEL_EDR_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
+`python3:h_559b9dc393fc1ade` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`LOCARD_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
 
 ### Opt in to eBPF
 
@@ -75,45 +75,45 @@ docker compose -f edr/compose.yaml --profile ebpf down -v
 
 ## Configuration
 
-For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults (E85). The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `SENTINEL_EDR_CONFIG_DIR`, or `SENTINEL_EDR_CONFIG`, in that order. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.
+For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults (E85). The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `LOCARD_CONFIG_DIR`, or `LOCARD_CONFIG`, in that order. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.
 
 | `sensor.toml` key | Environment variable | Purpose |
 |---|---|---|
-| `server_url` | `SENTINEL_EDR_SERVER_URL` | Base URL of a compatible server. |
-| `state_dir` | `SENTINEL_EDR_STATE_DIR` | Directory for registration and freeze state. |
-| `config_dir` | `SENTINEL_EDR_CONFIG_DIR` | Configuration directory. |
-| `id_key_file` | `SENTINEL_EDR_ID_KEY_FILE` | File holding the deployment identity key. |
-| `source` | `SENTINEL_EDR_SOURCE` | Event source. |
-| `input_path` | `SENTINEL_EDR_INPUT_PATH` | Tracee input or replay file. |
-| `reorder_ms` | `SENTINEL_EDR_REORDER_MS` | How long to hold events for reordering, in milliseconds. |
-| `tick_s` | `SENTINEL_EDR_TICK_S` | Sensor loop tick interval in seconds. |
-| `eof_drain_s` | `SENTINEL_EDR_EOF_DRAIN_S` | Queue drain time limit in seconds at end of input. Set this in TOML or the environment. |
-| `heartbeat_s` | `SENTINEL_EDR_HEARTBEAT_S` | Seconds between heartbeats. |
-| `http_timeout_s` | `SENTINEL_EDR_HTTP_TIMEOUT_S` | HTTP request timeout in seconds. |
-| `prune_grace_s` | `SENTINEL_EDR_PRUNE_GRACE_S` | Grace period in seconds for pruning exited processes. |
-| `dry_run` | `SENTINEL_EDR_DRY_RUN` | Print events to stdout and skip server calls. |
-| `proc_min_gap_s` | `SENTINEL_EDR_PROC_MIN_GAP_S` | Minimum gap between `/proc` polls in seconds. |
-| `proc_pid1_comm` | `SENTINEL_EDR_PROC_PID1_COMM` | Expected PID 1 process name for `auto` to select `proc`. |
-| `canary_manifest` | `SENTINEL_EDR_CANARY_MANIFEST` | Live decoy manifest, defaulting to `<state-dir>/canaries.json` (E112, E125). |
+| `server_url` | `LOCARD_SERVER_URL` | Base URL of a compatible server. |
+| `state_dir` | `LOCARD_STATE_DIR` | Directory for registration and freeze state. |
+| `config_dir` | `LOCARD_CONFIG_DIR` | Configuration directory. |
+| `id_key_file` | `LOCARD_ID_KEY_FILE` | File holding the deployment identity key. |
+| `source` | `LOCARD_SOURCE` | Event source. |
+| `input_path` | `LOCARD_INPUT_PATH` | Tracee input or replay file. |
+| `reorder_ms` | `LOCARD_REORDER_MS` | How long to hold events for reordering, in milliseconds. |
+| `tick_s` | `LOCARD_TICK_S` | Sensor loop tick interval in seconds. |
+| `eof_drain_s` | `LOCARD_EOF_DRAIN_S` | Queue drain time limit in seconds at end of input. Set this in TOML or the environment. |
+| `heartbeat_s` | `LOCARD_HEARTBEAT_S` | Seconds between heartbeats. |
+| `http_timeout_s` | `LOCARD_HTTP_TIMEOUT_S` | HTTP request timeout in seconds. |
+| `prune_grace_s` | `LOCARD_PRUNE_GRACE_S` | Grace period in seconds for pruning exited processes. |
+| `dry_run` | `LOCARD_DRY_RUN` | Print events to stdout and skip server calls. |
+| `proc_min_gap_s` | `LOCARD_PROC_MIN_GAP_S` | Minimum gap between `/proc` polls in seconds. |
+| `proc_pid1_comm` | `LOCARD_PROC_PID1_COMM` | Expected PID 1 process name for `auto` to select `proc`. |
+| `canary_manifest` | `LOCARD_CANARY_MANIFEST` | Live decoy manifest, defaulting to `<state-dir>/canaries.json` (E112, E125). |
 
 The sensor also reads these variables.
 
 | Environment variable | Purpose |
 |---|---|
-| `SENTINEL_EDR_CONFIG` | Config directory used by the rule loaders when no directory is passed. It also supplies the fallback directory for `sensor.toml`. |
-| `SENTINEL_EDR_ID_KEY` | Deployment identity key. This takes precedence over the key file, which must have no group or other permissions (P5). |
-| `SENTINEL_OS_USER` | OS user sent at registration. If unset, the client chooses the user with the lowest UID of at least 1000, skipping the `nobody` UID (E41). |
-| `SENTINEL_ENROLL_CODE` | Optional enrollment code sent at registration when nonblank (P6). |
+| `LOCARD_CONFIG` | Config directory used by the rule loaders when no directory is passed. It also supplies the fallback directory for `sensor.toml`. |
+| `LOCARD_ID_KEY` | Deployment identity key. This takes precedence over the key file, which must have no group or other permissions (P5). |
+| `LOCARD_OS_USER` | OS user sent at registration. If unset, the client chooses the user with the lowest UID of at least 1000, skipping the `nobody` UID (E41). |
+| `LOCARD_ENROLL_CODE` | Optional enrollment code sent at registration when nonblank (P6). |
 
-Compose sets `SENTINEL_EDR_STATE_DIR=/var/lib/sentinel-edr` for `agent-sim` and both sensor services. Both sensor services receive a throwaway demo `SENTINEL_EDR_ID_KEY` (override it from the host), `SENTINEL_OS_USER=demo` and `SENTINEL_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). Dry-run skips registration. Only live `edr` gets `SENTINEL_EDR_CANARY_MANIFEST=/var/lib/sentinel-canaries/canaries.json`.
+Compose sets `LOCARD_STATE_DIR=/var/lib/locard` for `agent-sim` and both sensor services. Both sensor services receive a throwaway demo `LOCARD_ID_KEY` (override it from the host), `LOCARD_OS_USER=demo` and `LOCARD_ENROLL_CODE` from the host's `ENROLL_CODE` (empty if unset). Dry-run skips registration. Only live `edr` gets `LOCARD_CANARY_MANIFEST=/var/lib/locard-canaries/canaries.json`.
 
 | Compose variable | Effect |
 |---|---|
-| `EDR_CONFIG_DIR` | Sets `edr`'s `SENTINEL_EDR_CONFIG`. It defaults to `/app/demo/config`, a copy of the base config with demo overrides (E74). `edr-replay` uses `/app/config`. |
+| `EDR_CONFIG_DIR` | Sets `edr`'s `LOCARD_CONFIG`. It defaults to `/app/demo/config`, a copy of the base config with demo overrides (E74). `edr-replay` uses `/app/config`. |
 | `EDR_PID_MODE` | Sets `edr`'s PID namespace. It defaults to `service:agent-sim`. `host` gives the sensor the host PID namespace. |
 | `EDR_TRACEE_WAIT_S` | Sets `edr`'s `--tracee-wait-s`. It defaults to zero. |
 
-`--tracee-wait-s` and `--tracee-max-age-s` are command-line flags. See `python -m sentinel_edr run --help`.
+`--tracee-wait-s` and `--tracee-max-age-s` are command-line flags. See `python -m locard run --help`.
 
 ## Talking to a server
 
@@ -148,7 +148,7 @@ Only `canary_touch` and `taint_flow` in an enrolled tree can trigger freeze. The
 The sensor attempts to resume frozen processes with `SIGCONT` when policy leaves `block` or on a clean shutdown. To recover after a crash, use the same PID namespace and state directory as the sensor. The `thaw` command reads `frozen.json` there and checks process start times before resuming them (E113). Run this from `edr/` with the sensor's state directory in `state_dir`.
 
 ```bash
-python -m sentinel_edr thaw --state-dir "$state_dir"
+python -m locard thaw --state-dir "$state_dir"
 ```
 
 ## Tracee (`ebpf` profile) Capabilities and Risks

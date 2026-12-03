@@ -9,19 +9,19 @@
 | B4 | Seed the live tree with ancestry for processes already running. Unknown ancestry currently leaves orphans (E14) and can make indexer names too short for the canary allowlist (E57). |
 | B6 | Extend interpreter or flag rules in [identity.toml](../config/identity.toml) when a recording shows a miss (E18). |
 | B8 | Improve interpreter identity when an option takes a separate path value before an inline-code flag. Keep the rules maintainable (E23, A3-1). |
-| B11 | Measure how often connects miss the DNS map at the 15-minute hold and 4096-entry cap in [netmap.py](../sentinel_edr/netmap.py). Consider quotas by tree and measure the remaining shared-IP effects. E37 settled eviction when protected entries fill the table. |
+| B11 | Measure how often connects miss the DNS map at the 15-minute hold and 4096-entry cap in [netmap.py](../locard/netmap.py). Consider quotas by tree and measure the remaining shared-IP effects. E37 settled eviction when protected entries fill the table. |
 | B13 | Improve canary allowlist identity beyond a binary name, for example by checking executable path or parent. A process with a name matching an allowed program can be missed before enrollment (E40, A6-1). |
 | B17 | Done: attribute Tracee DNS answers to the process that received them, see E89. |
 | B18 | Explore taint through a written file when a different enrolled tree later reads it (E68). |
 | B19 | Refresh a child's spawn-time parent identity when the parent first appeared as an orphan and an older fork supplies its ancestry (E12, E35). |
 | B20 | Measure benign canary touches in enrolled trees on real desktops before revisiting the canary fusion weight or allowing one touch to trigger `agent_detected` (E105). |
-| B21 | Check the fusion threshold when sibling ledgers merge. The merged ledger can already be over the threshold and wait for another counted finding. See [fusion.py](../sentinel_edr/fusion.py). |
+| B21 | Check the fusion threshold when sibling ledgers merge. The merged ledger can already be over the threshold and wait for another counted finding. See [fusion.py](../locard/fusion.py). |
 | B23 | Done: add an offline behaviour-only enrollment experiment and compare vendor-aware, vendor-blind and behaviour-assisted replay, see E138 and [behav_enroll.py](../tools/behav_enroll.py). |
 | B24 | Done: use policy AI domains as taint destinations, see E133. |
 | B25 | Done: port optional behaviour-based enrollment with a default-off gate, see E157. |
-| B25v | WorkspaceJoint adds 1.5 configured bits to one eligible loop finding per process image after workspace corroboration in [loop_context.py](../sentinel_edr/loop_context.py). The E161 gate leaves it off. |
-| B25x | Bounded prefix replay restores recent fork and exec history at late enrollment without retaining raw exec fields. [behaviour.py](../sentinel_edr/behaviour.py) carries the buffer into B25y. E154 reserved private Ubuntu browsing as held-out negatives. |
-| B25y | Workspace behaviour observes source reads and child branches in [behaviour.py](../sentinel_edr/behaviour.py). The frozen evaluation compared vendor-blind behaviour and vendor-or-behaviour with vendor-only. Vendor-or-behaviour added alarms on 33 negative runs, as reported in the [sensor README](../README.md), so the option remains off (E157). |
+| B25v | WorkspaceJoint adds 1.5 configured bits to one eligible loop finding per process image after workspace corroboration in [loop_context.py](../locard/loop_context.py). The E161 gate leaves it off. |
+| B25x | Bounded prefix replay restores recent fork and exec history at late enrollment without retaining raw exec fields. [behaviour.py](../locard/behaviour.py) carries the buffer into B25y. E154 reserved private Ubuntu browsing as held-out negatives. |
+| B25y | Workspace behaviour observes source reads and child branches in [behaviour.py](../locard/behaviour.py). The frozen evaluation compared vendor-blind behaviour and vendor-or-behaviour with vendor-only. Vendor-or-behaviour added alarms on 33 negative runs, as reported in the [sensor README](../README.md), so the option remains off (E157). |
 | B25z | Follow-up workspace replay checked whether AI-assisted fixed-command runs qualified under B25y. The original B29 proposal recorded no enrollments on the fit and tune loop runs. This motivated the proposed gate in E158. |
 | B29 | Evaluate vendor signal AND B25y behaviour on fresh held-out data (E158). It may remove alarms on fixed-command AI scripts at a recall cost. [score_of_record.py](../tools/score_of_record.py) reserves `e158`. The current sensor has no AND mode. |
 | B32 | Taint can miss a read when the reader is pruned before the AI connection. Keep enough ancestry for the whole read look-back (E16, E67). |
@@ -54,7 +54,7 @@ Collect more real desktop host-hours, including benign IDE use and previously un
 | B40 | A replaced file can stay unwatched until the next inotify rescan. Canary and sensitive paths that share an inode can also replace each other's watch mask. |
 | B41 | The EOF drain can miss a late retry and does not check the stop signal. Thaw already happens before the drain (E169). Expose the drain limit in the CLI if needed. |
 
-- Profile a lower-overhead collector against Tracee, starting with Tetragon or a small dedicated collector. Keep the normalized [events.py](../sentinel_edr/events.py) interface and compare emitted events on the same workloads.
+- Profile a lower-overhead collector against Tracee, starting with Tetragon or a small dedicated collector. Keep the normalized [events.py](../locard/events.py) interface and compare emitted events on the same workloads.
 - Keep detection in Python for now. Revisit a compiled implementation for packaging or measured bottlenecks.
 - Evaluate send and receive timing and byte counts on existing connections. This could expose AI activity hidden by connection reuse (E47, E49).
 - Evaluate file writes, renames and deletes for agents that act without spawning tools. Consider TLS server names when DNS is unavailable, GPU device opens, Unix socket connects, local model listeners, namespace and cgroup changes, and cross-process memory access.

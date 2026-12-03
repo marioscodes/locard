@@ -18,7 +18,7 @@ Why it is built this way:
 - **Record what was planted even when planting fails (t42-rev2 A2).** The manifest is written
   in a ``finally`` after the planting loop, so decoys planted before an error stay recorded.
 - **Standard library only (E8).** No third-party dependencies so ``dev/vm/plant-canaries.sh``
-  can wrap ``python3 -m sentinel_edr canaries plant`` directly.
+  can wrap ``python3 -m locard canaries plant`` directly.
 """
 
 from __future__ import annotations
@@ -36,9 +36,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
-from sentinel_edr.canary import kernel_dev
-from sentinel_edr.config import config_path
-from sentinel_edr.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
+from locard.canary import kernel_dev
+from locard.config import config_path
+from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
 
 # Manifest filename inside state_dir (T42 card, E112); one definition, in settings.py (E125).
 MANIFEST_FILENAME = CANARY_MANIFEST_FILENAME
@@ -82,7 +82,7 @@ def _content_for(label: str) -> str:
 
 
 def resolve_state_dir(state_dir: Path | None = None) -> Path:
-    """Return ``state_dir``, else ``SENTINEL_EDR_STATE_DIR``, else ``DEFAULT_STATE_DIR``."""
+    """Return ``state_dir``, else ``LOCARD_STATE_DIR``, else ``DEFAULT_STATE_DIR``."""
     if state_dir is not None:
         return state_dir
     env_val = os.environ.get(STATE_DIR_ENV)
@@ -451,7 +451,7 @@ def add_canaries_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_canaries(args: argparse.Namespace) -> int:
-    """Dispatch a ``sentinel_edr canaries ...`` subcommand."""
+    """Dispatch a ``locard canaries ...`` subcommand."""
     if args.canaries_action == "plant":
         return plant_canaries(args.users, home_root=args.home_root, state_dir=args.state_dir)
     if args.canaries_action == "list":

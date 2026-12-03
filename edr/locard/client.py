@@ -1,6 +1,6 @@
-"""Talk to the Sentinel server: register, heartbeat, fetch the policy, send events.
+"""Talk to a compatible server: register, heartbeat, fetch the policy, send events.
 
-    client = ServerClient("http://server:3000", Path("/var/lib/sentinel-edr/state.json"))
+    client = ServerClient("http://server:3000", Path("/var/lib/locard/state.json"))
     client.ensure_registered(registration_info())
     queue = EventQueue()
     queue.put(event)            # event dicts built by the event builder
@@ -35,14 +35,14 @@ the events this module delivers. Why it is built this way:
 - **The token is a secret.** It goes only into the `Authorization: Bearer` header and the state
   file (mode 0600). It is never logged and never put into an exception message: errors carry
   only the method, the path (which holds the agent_id, not the token) and the status.
-- **The enrollment code is a secret.** `SENTINEL_ENROLL_CODE`, when set to a nonblank value,
+- **The enrollment code is a secret.** `LOCARD_ENROLL_CODE`, when set to a nonblank value,
   goes only into the register request body. It is never written to disk or logged.
 - **Standard library only** (E8): `urllib.request` and `json` are enough for a few small JSON
   calls, and nothing extra has to be installed in the sensor image.
 
 `registration_info()` builds the register request body. The EDR watches the whole host as
 root, but the server matches `os_user` to one employee, so the user comes from the
-`SENTINEL_OS_USER` setting, else the owner of the lowest uid >= 1000 (E41).
+`LOCARD_OS_USER` setting, else the owner of the lowest uid >= 1000 (E41).
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ FIRST_HUMAN_UID = 1000
 NOBODY_UID = 65534
 
 # The installed package name in pyproject.toml, used to read our own version.
-PACKAGE_NAME = "sentinel-edr"
+PACKAGE_NAME = "locard"
 
 
 class ClientError(Exception):
@@ -291,7 +291,7 @@ class ServerClient:
         if status in (401, 403):
             raise ClientError(
                 f"POST /api/agents/register: HTTP {status}; "
-                "the server refused registration (check SENTINEL_ENROLL_CODE)"
+                "the server refused registration (check LOCARD_ENROLL_CODE)"
             )
         if status not in (200, 201) or not isinstance(answer, dict):
             raise ClientError(f"POST /api/agents/register: HTTP {status}")
@@ -457,16 +457,16 @@ def registration_info(
     In a container, pass the host's files (e.g. a bind-mounted /etc/passwd); the container's
     own files describe the image, not the laptop (unverified how compose will mount them).
     """
-    enroll_code = env.get("SENTINEL_ENROLL_CODE", "").strip()
+    enroll_code = env.get("LOCARD_ENROLL_CODE", "").strip()
     if len(enroll_code) > ENROLL_CODE_MAX:
-        raise ClientError(f"SENTINEL_ENROLL_CODE is longer than {ENROLL_CODE_MAX} characters")
+        raise ClientError(f"LOCARD_ENROLL_CODE is longer than {ENROLL_CODE_MAX} characters")
     info = {
         "kind": "edr",
         "hostname": socket.gethostname()[:HOSTNAME_MAX] or "unknown-host",
         "os": "linux",
         "os_version": _os_version(os_release_path),
         "agent_version": _agent_version(),
-        "os_user": os_user or env.get("SENTINEL_OS_USER") or _lowest_human_user(passwd_path),
+        "os_user": os_user or env.get("LOCARD_OS_USER") or _lowest_human_user(passwd_path),
     }
     if enroll_code:
         info["enroll_code"] = enroll_code
@@ -480,7 +480,7 @@ def _lowest_human_user(passwd_path: Path) -> str:
     try:
         lines = passwd_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
-        raise ClientError(f"cannot read {passwd_path} ({type(exc).__name__}); set SENTINEL_OS_USER") from None
+        raise ClientError(f"cannot read {passwd_path} ({type(exc).__name__}); set LOCARD_OS_USER") from None
     for line in lines:
         # passwd format: name:password:uid:gid:gecos:home:shell (man 5 passwd)
         fields = line.split(":")
@@ -492,7 +492,7 @@ def _lowest_human_user(passwd_path: Path) -> str:
         if best_uid is None or uid < best_uid:
             best_uid, best_name = uid, fields[0]
     if not best_name:
-        raise ClientError(f"no user with uid >= {FIRST_HUMAN_UID} in {passwd_path}; set SENTINEL_OS_USER")
+        raise ClientError(f"no user with uid >= {FIRST_HUMAN_UID} in {passwd_path}; set LOCARD_OS_USER")
     return best_name
 
 

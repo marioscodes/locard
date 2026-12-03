@@ -1,6 +1,6 @@
 """Turn Tracee's JSON lines into events.py objects.
 
-    from sentinel_edr.reader import replay
+    from locard.reader import replay
     for ev in replay("edr/recordings/benign-01.ndjson"):
         ...
 

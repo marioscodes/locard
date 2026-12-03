@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from hashlib import blake2b
 from typing import TypeVar
 
-from sentinel_edr.events import FileOpen, ProcKey
+from locard.events import FileOpen, ProcKey
 
 K = TypeVar("K")
 

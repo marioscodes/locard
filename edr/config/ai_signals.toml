@@ -1,6 +1,6 @@
 # AI signals that enroll a process tree for scoring (T9, E39).
 #
-# Read by sentinel_edr/enroll.py (load_ai_signal_rules). The third signal, "connected to an AI
+# Read by locard/enroll.py (load_ai_signal_rules). The third signal, "connected to an AI
 # domain", uses the list in ai_domains.toml in this same config directory, not this file.
 #
 # Three kinds of entry. The table key is the LABEL: the only thing the sensor reports. It must not

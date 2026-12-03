@@ -1,1 +1,0 @@
-"""Sentinel Linux EDR sensor."""

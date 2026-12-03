@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/events-batch.schema.json",
+  "$id": "https://locard.example/schema/events-batch.schema.json",
   "title": "Events batch request",
   "description": "Queued detections sent together to POST /api/events.",
   "type": "array",

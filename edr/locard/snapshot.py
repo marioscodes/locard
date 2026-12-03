@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sentinel_edr.detectors.agent_loop import LoopState
-from sentinel_edr.events import ProcKey
-from sentinel_edr.report import Evidence
+from locard.detectors.agent_loop import LoopState
+from locard.events import ProcKey
+from locard.report import Evidence
 
 # T1 design caps the displayed tree at 50 nodes, including its enrolled root.
 MAX_SNAPSHOT_NODES = 50

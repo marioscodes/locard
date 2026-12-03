@@ -53,10 +53,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.events import AnyEvent, Exec, ProcKey
-from sentinel_edr.tree import Node
+from locard.config import config_path
+from locard.detectors.base import Finding
+from locard.events import AnyEvent, Exec, ProcKey
+from locard.tree import Node
 
 # E18 / config/identity.toml [interpreter.shell]: bare interactive/inline shell names
 # collapse to one identity so bash/sh/dash/zsh pool together and deduplicate.

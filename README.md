@@ -1,12 +1,14 @@
-# Sentinel EDR
+# Locard
 
-[![tests](https://github.com/MariosCodes/sentinel-edr/actions/workflows/tests.yml/badge.svg)](https://github.com/MariosCodes/sentinel-edr/actions/workflows/tests.yml)
+[![tests](https://github.com/marioscodes/locard/actions/workflows/tests.yml/badge.svg)](https://github.com/marioscodes/locard/actions/workflows/tests.yml)
 
 **A Linux sensor that spots autonomous AI agents (Claude Code, Codex, Copilot CLI, aider) by what their processes do, not by what they type.**
 
 It watches process starts, file opens, network connections and DNS answers, from the kernel through eBPF ([Tracee](https://github.com/aquasecurity/tracee)) or without any privileges by polling `/proc`. It tells you when an AI agent is working on its own, when sensitive data flows towards an AI service, and when something touches a decoy secret.
 
-🏆 **1st place in the cybersecurity challenge and 3rd overall** (80+ teams) at the Netcompany Hackathon Athens 2026, as the endpoint sensor of *Sentinel*, a five-person team's shadow-AI detection and data-loss-prevention platform. I designed and built the Linux sensor in this repository. The rest of the platform (server, dashboard, browser extension, desktop agent) lives in the team's repository.
+Locard started as the endpoint sensor of Sentinel, the hackathon team's platform for shadow-AI detection and data-loss prevention. The rest of the platform lives in the [team's repository](https://github.com/Dit-Commit/panopticon).
+
+🏆 Our five-person team placed **1st in the cybersecurity challenge and 3rd overall** out of 80+ teams at the Netcompany Hackathon Athens 2026.
 
 ![Terminal replay showing the agent process tree, detector evidence, and emitted events](edr/docs/tui-demo.gif)
 
@@ -41,10 +43,10 @@ The sensor runs on Linux with Python 3.11 or newer and uses only the standard li
 **Replay a recorded Claude Code session** (no privileges, no Docker). Run the setup and replay from the repository root after cloning.
 
 ```bash
-git clone https://github.com/MariosCodes/sentinel-edr && cd sentinel-edr
+git clone https://github.com/marioscodes/locard && cd locard
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e 'edr[test]'
-python -m sentinel_edr replay eval/edr/samples/claude-taint-sample.ndjson
+python -m locard replay eval/edr/samples/claude-taint-sample.ndjson
 ```
 
 ```text
@@ -101,7 +103,7 @@ An AI-assisted audit in December 2026 covered 13 parts, with every high-severity
 ## Repository layout
 
 ```
-edr/                 the sensor (Python package sentinel_edr/, config/, tests/, tools/, Docker demo)
+edr/                 the sensor (Python package locard/, config/, tests/, tools/, Docker demo)
   docs/              decisions, rationale, code map, measured eBPF capability spike, backlog
   schema/            the sensor's own wire schemas and example payloads
 eval/edr/            labelled scenarios, small sample recordings, frozen evaluation configs
@@ -111,7 +113,7 @@ dev/record/          a kit for recording a real desktop session
 
 ## Status and future work
 
-The hackathon is over. This is a portfolio project that I may keep developing. The terminal UI shows the process tree, detector evidence and emitted events during replay. See [`edr/README.md`](edr/README.md#watch-a-replay-in-the-terminal) for how to run `python -m sentinel_edr tui` with a recording.
+The hackathon is over. This is a portfolio project that I may keep developing. The terminal UI shows the process tree, detector evidence and emitted events during replay. See [`edr/README.md`](edr/README.md#watch-a-replay-in-the-terminal) for how to run `python -m locard tui` with a recording.
 
 Next up are the audit fixes, then round 3 of behavioural (vendor-blind) enrollment research. Known limits and ideas are in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
 

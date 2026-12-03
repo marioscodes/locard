@@ -59,10 +59,10 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.canary import CanaryRules, load_canary_rules
-from sentinel_edr.detectors.taint import SensitiveRules, load_sensitive_rules
-from sentinel_edr.enroll import AiSignalRules, load_ai_signal_rules
-from sentinel_edr.events import (
+from locard.canary import CanaryRules, load_canary_rules
+from locard.detectors.taint import SensitiveRules, load_sensitive_rules
+from locard.enroll import AiSignalRules, load_ai_signal_rules
+from locard.events import (
     AnyEvent,
     Connect,
     EnvKey,
@@ -72,8 +72,8 @@ from sentinel_edr.events import (
     Fork,
     ProcKey,
 )
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.sources import NS_PER_S, Source, SourceStats
+from locard.netmap import NetMap
+from locard.sources import NS_PER_S, Source, SourceStats
 
 log = logging.getLogger(__name__)
 

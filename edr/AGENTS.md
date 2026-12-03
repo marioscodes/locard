@@ -4,7 +4,7 @@ Read this whole file before you change anything in `edr/`. It applies to every a
 
 ## What this is
 
-The Sentinel EDR sensor detects AI agent activity on Linux using process starts, file access and connections.
+Locard detects AI agent activity on Linux using process starts, file access and connections.
 
 ```
 Tracee, /proc with inotify, or a recording → process tree → enrollment and detectors → fusion → event builder
@@ -42,7 +42,7 @@ The test writer and implementer must be different agents, so the tests check the
 - Use the task branch named on the card. Use separate worktrees for parallel tasks unless the card assigns a shared worktree.
 - You may commit to your task branch. **Never commit to `main`, never push, never merge.**
 - Only edit the files your card lists. The test writer edits only the test files on the card.
-- [sentinel_edr/events.py](sentinel_edr/events.py) defines the internal records passed from event sources to the pipeline. Changing it needs a decision from Marios.
+- [locard/events.py](locard/events.py) defines the internal records passed from event sources to the pipeline. Changing it needs a decision from Marios.
 
 ## Hard rules
 
@@ -60,7 +60,7 @@ The test writer and implementer must be different agents, so the tests check the
 
 **Accuracy**
 - Every constant, formula and claim about kernel or Tracee behaviour gets a comment saying where it comes from and how sure you are. If you are guessing, write "unverified".
-- Prefer recorded Tracee output when checking behaviour. See the docstring in [sentinel_edr/events.py](sentinel_edr/events.py) and the recording notes in [dev/vm/TRACEE.md](../dev/vm/TRACEE.md).
+- Prefer recorded Tracee output when checking behaviour. See the docstring in [locard/events.py](locard/events.py) and the recording notes in [dev/vm/TRACEE.md](../dev/vm/TRACEE.md).
 - Use Python when inspecting integer nanosecond timestamps to preserve their precision.
 
 ## Code conventions

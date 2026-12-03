@@ -11,8 +11,8 @@ import json
 from collections.abc import Iterable
 from pathlib import Path
 
-from sentinel_edr.events import Fork, ProcKey
-from sentinel_edr.reader import parse_event
+from locard.events import Fork, ProcKey
+from locard.reader import parse_event
 from tools.scenarios import find_scenario_root, load_schema
 
 

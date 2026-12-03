@@ -55,8 +55,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from sentinel_edr.config import config_path
-from sentinel_edr.events import AnyEvent, Event, Exec, Exit, Fork, ProcKey
+from locard.config import config_path
+from locard.events import AnyEvent, Event, Exec, Exit, Fork, ProcKey
 
 # E23 R1: what an identity may look like. File-name characters only, 1-64 long.
 _SAFE_IDENTITY = re.compile(r"[A-Za-z0-9._+:-]{1,64}")

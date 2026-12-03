@@ -27,7 +27,7 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: edr/pyproject.toml
-      - name: Install the sensor with test dependencies
+      - name: Install Locard with test dependencies
         run: pip install -e ".[test,tui]" "setuptools>=68" wheel
       # Tests that need raw Tracee recordings (kept out of git) or a VM skip themselves; -rs lists why.
       - name: Run the test suite

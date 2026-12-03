@@ -1,4 +1,4 @@
-# Sentinel EDR Docker Compose services (T25, E88, E97, E123, E124).
+# Locard Docker Compose services (T25, E88, E97, E123, E124).
 #
 # Default stack (`docker compose up --build`) runs unprivileged with zero extra capabilities:
 # - `edr-mock-ai`, `edr-mock-code`, `edr-mock-chat`: three identical fictional AI services (E173), plain HTTP
@@ -14,10 +14,10 @@
 #   (docs/EBPF-CAPABILITIES.md), writing a regular file on the shared `tracee-out` volume.
 
 services:
-  # T71: Parallel builds of sentinel-edr raced in containerd's unpack.
+  # T71: Parallel builds of locard raced in containerd's unpack.
   # Compose builds all images before creating containers, so only edr builds this tag.
   edr-mock-ai: &edr-mock  # E123: renamed from mock-ai
-    image: sentinel-edr
+    image: locard
     pull_policy: never
     # Namespaced to edr-mock-ai's container network namespace only (no host kernel change);
     # allows non-root uid 1000 to bind port 443 (E99) without root or cap_add.
@@ -45,10 +45,10 @@ services:
     environment:
       MOCK_AI_URL: http://edr-mock-ai:443       # E123: renamed mock service
       MOCK_AI_URLS: "http://edr-mock-ai:443 http://edr-mock-code:443 http://edr-mock-chat:443"  # E173: loop.sh rotates by seed
-      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E124: planter writes canaries.json here (canary-state volume)
+      LOCARD_STATE_DIR: /var/lib/locard  # E124: planter writes canaries.json here (canary-state volume)
     volumes:
       - agent-home:/home/agent                  # E124: shared decoy home
-      - canary-state:/var/lib/sentinel-edr      # E124: shared canary state dir
+      - canary-state:/var/lib/locard      # E124: shared canary state dir
     healthcheck:  # E124: passes once loop.sh finishes planting canaries at container start
       test: ["CMD", "test", "-f", "/tmp/canaries-planted"]
       interval: 1s
@@ -61,7 +61,7 @@ services:
       - edr-mock-chat
 
   edr:
-    image: sentinel-edr
+    image: locard
     build:
       context: ..
       dockerfile: edr/Dockerfile
@@ -76,26 +76,26 @@ services:
     # The --dry-run command keeps the sensor in monitor mode.
     hostname: demo-linux-01
     environment:
-      SENTINEL_EDR_CONFIG: ${EDR_CONFIG_DIR:-/app/demo/config}
-      SENTINEL_OS_USER: demo
+      LOCARD_CONFIG: ${EDR_CONFIG_DIR:-/app/demo/config}
+      LOCARD_OS_USER: demo
       # P7: Demo-only key so unknown process names appear as keyed hashes.
       # Real deployments provision their own key via the environment or a 0600 key file (P5).
-      SENTINEL_EDR_ID_KEY: ${SENTINEL_EDR_ID_KEY:-demo-only-not-a-secret-sentinel-edr-compose}
-      SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
-      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr  # E127: edr's private state dir (state.json)
-      SENTINEL_EDR_CANARY_MANIFEST: /var/lib/sentinel-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
+      LOCARD_ID_KEY: ${LOCARD_ID_KEY:-demo-only-not-a-secret-locard-compose}
+      LOCARD_ENROLL_CODE: ${ENROLL_CODE:-}  # T43 follow-up: enrollment code from the host's ENROLL_CODE (empty if unset)
+      LOCARD_STATE_DIR: /var/lib/locard  # E127: edr's private state dir (state.json)
+      LOCARD_CANARY_MANIFEST: /var/lib/locard-canaries/canaries.json  # E125/T44: agent-sim's manifest via read-only canary-state
     volumes:
       - tracee-out:/out:ro                      # used when --profile ebpf is active (EBPF-CAPABILITIES experiment C)
       - agent-home:/home/agent:ro               # E124: read-only view of agent-sim's planted decoys
-      - edr-state:/var/lib/sentinel-edr         # E127: private writable state dir (state.json); mounted in no other service
-      - canary-state:/var/lib/sentinel-canaries:ro  # E124/E125/E127: agent-sim's state dir, read-only; SENTINEL_EDR_CANARY_MANIFEST points inside it
+      - edr-state:/var/lib/locard         # E127: private writable state dir (state.json); mounted in no other service
+      - canary-state:/var/lib/locard-canaries:ro  # E124/E125/E127: agent-sim's state dir, read-only; LOCARD_CANARY_MANIFEST points inside it
     depends_on:
       agent-sim:
         condition: service_healthy  # E124: wait until start-time canary planting finishes
     command:
       - python3
       - -m
-      - sentinel_edr
+      - locard
       - run
       - --source
       - auto                  # E88, E124, T62: prefer fresh Tracee output, then /proc
@@ -110,25 +110,25 @@ services:
       - --dry-run             # standalone: print each event as a JSON line (docker compose logs -f edr) instead of sending it to a server
 
   edr-replay:
-    image: sentinel-edr
+    image: locard
     pull_policy: never
     restart: "no"
     hostname: edr-replay-demo
     user: "1000:1000"
     environment:
-      SENTINEL_EDR_CONFIG: /app/config  # E88: the base response config keeps replay log-only
+      LOCARD_CONFIG: /app/config  # E88: the base response config keeps replay log-only
       # E170/E171: replay uses the synthetic OS user demo for recorded data.
-      SENTINEL_OS_USER: demo
+      LOCARD_OS_USER: demo
       # P7: Same demo-only default as edr, so replay also shows keyed hashes.
-      SENTINEL_EDR_ID_KEY: ${SENTINEL_EDR_ID_KEY:-demo-only-not-a-secret-sentinel-edr-compose}
-      SENTINEL_ENROLL_CODE: ${ENROLL_CODE:-}
-      SENTINEL_EDR_STATE_DIR: /var/lib/sentinel-edr
+      LOCARD_ID_KEY: ${LOCARD_ID_KEY:-demo-only-not-a-secret-locard-compose}
+      LOCARD_ENROLL_CODE: ${ENROLL_CODE:-}
+      LOCARD_STATE_DIR: /var/lib/locard
     volumes:
-      - edr-replay-state:/var/lib/sentinel-edr
+      - edr-replay-state:/var/lib/locard
     command:
       - python3
       - -m
-      - sentinel_edr
+      - locard
       - run
       - --source
       - replay
@@ -160,6 +160,6 @@ services:
 volumes:
   tracee-out:
   agent-home:    # E124: shared agent-sim home (read-only in edr)
-  canary-state:  # E124: agent-sim's SENTINEL_EDR_STATE_DIR (read-only in edr at /var/lib/sentinel-canaries; edr reads the manifest there, E125)
+  canary-state:  # E124: agent-sim's LOCARD_STATE_DIR (read-only in edr at /var/lib/locard-canaries; edr reads the manifest there, E125)
   edr-state:     # E127: edr's own writable state dir (fresh volume copies image dir chowned 1000)
   edr-replay-state:

@@ -16,12 +16,12 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.report import MAX_CHAIN_ENTRY_CHARS
+from locard.config import config_path
+from locard.report import MAX_CHAIN_ENTRY_CHARS
 
 log = logging.getLogger(__name__)
 
-KEY_ENV = "SENTINEL_EDR_ID_KEY"
+KEY_ENV = "LOCARD_ID_KEY"
 TOKEN_HEX_DIGITS = 16  # P5 Q4: 64 bits for fleet-wide correlation.
 _MIN_KEY_BYTES = 32  # P5 Q2: minimum for a provisioned deployment key.
 _CONFIG_FILE = "wire_identities.toml"

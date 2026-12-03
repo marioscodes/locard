@@ -37,7 +37,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sentinel_edr.client import (
+from locard.client import (
     BACKOFF_MAX_S,
     BACKOFF_START_S,
     ClientError,
@@ -46,9 +46,9 @@ from sentinel_edr.client import (
     ServerClient,
     registration_info,
 )
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.settings import Settings
-from sentinel_edr.sources import NS_PER_S, Source, SourceStats
+from locard.pipeline import Pipeline
+from locard.settings import Settings
+from locard.sources import NS_PER_S, Source, SourceStats
 
 log = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ def _thaw_quietly(thaw: Callable[[], object], why: str) -> None:
     try:
         thaw()
     except OSError as exc:
-        log.error("thaw failed (%s); run `python -m sentinel_edr thaw` by hand", exc)
+        log.error("thaw failed (%s); run `python -m locard thaw` by hand", exc)
 
 
 def run(

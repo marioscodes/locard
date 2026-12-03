@@ -47,12 +47,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from sentinel_edr.detectors.agent_loop import load_agent_loop_config
-from sentinel_edr.events import Fork, ProcKey
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import iso_to_ns, replay
-from sentinel_edr.report import MAX_CHAIN_LENGTH
-from sentinel_edr.stats import median, wilson_interval
+from locard.detectors.agent_loop import load_agent_loop_config
+from locard.events import Fork, ProcKey
+from locard.pipeline import Pipeline
+from locard.reader import iso_to_ns, replay
+from locard.report import MAX_CHAIN_LENGTH
+from locard.stats import median, wilson_interval
 from tools.scenarios import RECORDINGS_DIR, find_scenario_root, load_schema
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ NS_PER_S = 1_000_000_000
 # 3600 seconds per hour; false alarms are reported per host-hour (T26 rule 4).
 NS_PER_HOUR = 3600 * NS_PER_S
 
-# T20 card: advance detector and prune windows every 1 s of event time; verified in sentinel_edr/__main__.py.
+# T20 card: advance detector and prune windows every 1 s of event time; verified in locard/__main__.py.
 TICK_INTERVAL_NS = 1_000_000_000
 # T20 card: fixed placeholder agent UUID and policy version for offline replay.
 REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"

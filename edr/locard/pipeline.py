@@ -44,23 +44,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from sentinel_edr import report
-from sentinel_edr.behaviour import Behaviour, load_behaviour
-from sentinel_edr.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
-from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
-from sentinel_edr.detectors.base import Detector, Finding
-from sentinel_edr.detectors.lineage import (
+from locard import report
+from locard.behaviour import Behaviour, load_behaviour
+from locard.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
+from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
+from locard.detectors.base import Detector, Finding
+from locard.detectors.lineage import (
     LineageDetector,
     load_lineage_config,
     load_lineage_model,
 )
-from sentinel_edr.detectors.taint import (
+from locard.detectors.taint import (
     Flow,
     SensitiveRules,
     TaintWatch,
     load_sensitive_rules,
 )
-from sentinel_edr.enroll import (
+from locard.enroll import (
     AI_DOMAIN,
     LOCAL_AI,
     MODEL_FILE,
@@ -70,12 +70,12 @@ from sentinel_edr.enroll import (
     Signal,
     load_ai_signal_rules,
 )
-from sentinel_edr.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
-from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
-from sentinel_edr.loop_context import LoopContext
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
-from sentinel_edr.tree import Node, ProcessTree, load_identity_rules
+from locard.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
+from locard.fusion import FusionConfig, Ledger, load_fusion_config
+from locard.loop_context import LoopContext
+from locard.netmap import NetMap
+from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
+from locard.tree import Node, ProcessTree, load_identity_rules
 
 # E106 (b): only these near-certain detections may freeze an agent.
 FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})

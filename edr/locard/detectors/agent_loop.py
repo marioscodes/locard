@@ -24,11 +24,11 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.events import AnyEvent, Fork, ProcKey
-from sentinel_edr.stats import cusum_step, robust_z
-from sentinel_edr.tree import Node
+from locard.config import config_path
+from locard.detectors.base import Finding
+from locard.events import AnyEvent, Fork, ProcKey
+from locard.stats import cusum_step, robust_z
+from locard.tree import Node
 
 NS_PER_SECOND = 1_000_000_000
 

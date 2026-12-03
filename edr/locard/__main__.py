@@ -1,4 +1,4 @@
-"""Command-line entry point for Sentinel EDR (``python -m sentinel_edr``).
+"""Command-line entry point for Locard (``python -m locard``).
 
 What: implements the ``replay`` subcommand (T20) for offline summary output,
 the ``run`` subcommand (T22) for running the live/replay sensor loop, and the
@@ -36,26 +36,26 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
-from sentinel_edr import runner
-from sentinel_edr.canaries_admin import add_canaries_arguments, cmd_canaries
-from sentinel_edr.client import EventQueue, ServerClient
-from sentinel_edr.config import ENV_VAR as CONFIG_ENV_VAR
-from sentinel_edr.config import config_path
-from sentinel_edr.enroll import read_file_head
-from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.procsource import build_canary_watch, proc_source, seed_ai_domains
-from sentinel_edr.reader import ReadStats, replay
-from sentinel_edr.replaying import (
+from locard import runner
+from locard.canaries_admin import add_canaries_arguments, cmd_canaries
+from locard.client import EventQueue, ServerClient
+from locard.config import ENV_VAR as CONFIG_ENV_VAR
+from locard.config import config_path
+from locard.enroll import read_file_head
+from locard.events import AnyEvent, ProcKey
+from locard.pipeline import Pipeline
+from locard.procsource import build_canary_watch, proc_source, seed_ai_domains
+from locard.reader import ReadStats, replay
+from locard.replaying import (
     REPLAY_AGENT_ID as REPLAY_AGENT_ID,
     REPLAY_POLICY_VERSION as REPLAY_POLICY_VERSION,
     TICK_INTERVAL_NS as TICK_INTERVAL_NS,
     iter_replay,
     replay_pipeline,
 )
-from sentinel_edr.response import Freezer, ResponseConfig, SendSignal, load_response_config
-from sentinel_edr.settings import DEFAULT_STATE_DIR, add_settings_arguments, resolve_settings
-from sentinel_edr.sources import (
+from locard.response import Freezer, ResponseConfig, SendSignal, load_response_config
+from locard.settings import DEFAULT_STATE_DIR, add_settings_arguments, resolve_settings
+from locard.sources import (
     NS_PER_S,
     Source,
     SourceStats,
@@ -65,7 +65,7 @@ from sentinel_edr.sources import (
     replay_source,
     tracee_source,
 )
-from sentinel_edr.wire_names import KEY_ENV, load_key, load_known, pseudonymise
+from locard.wire_names import KEY_ENV, load_key, load_known, pseudonymise
 
 log = logging.getLogger(__name__)
 
@@ -172,16 +172,16 @@ def _cmd_replay(files: Sequence[Path], as_json: bool) -> int:
 
 def _cmd_tui(recording: Path, speed: float) -> int:
     try:
-        from sentinel_edr.tui.app import SentinelApp
+        from locard.tui.app import LocardApp
     except ModuleNotFoundError as exc:
         if exc.name != "textual":
             raise
-        print("pip install 'sentinel-edr[tui]'", file=sys.stderr)
+        print("pip install 'locard[tui]'", file=sys.stderr)
         return 2
     if not math.isfinite(speed) or speed <= 0:
         print("error: --speed must be finite and positive", file=sys.stderr)
         return 2
-    app = SentinelApp(recording, speed=speed)
+    app = LocardApp(recording, speed=speed)
     app.run()
     return app.return_code or 0
 
@@ -205,7 +205,7 @@ def _find_sensor_toml(args: argparse.Namespace) -> Path | None:
     if getattr(args, "config_dir", None) is not None:
         candidate = args.config_dir / "sensor.toml"
         return candidate if candidate.is_file() else None
-    env_dir = os.environ.get("SENTINEL_EDR_CONFIG_DIR")
+    env_dir = os.environ.get("LOCARD_CONFIG_DIR")
     if env_dir:
         candidate = Path(env_dir) / "sensor.toml"
         return candidate if candidate.is_file() else None
@@ -427,7 +427,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse CLI arguments and dispatch the requested subcommand."""
-    parser = argparse.ArgumentParser(prog="sentinel_edr")
+    parser = argparse.ArgumentParser(prog="locard")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     replay_parser = subparsers.add_parser(
@@ -448,7 +448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     run_parser = subparsers.add_parser(
         "run",
-        help="run the live or replay Sentinel EDR sensor loop",
+        help="run the live or replay Locard loop",
     )
     add_settings_arguments(run_parser)
     run_parser.add_argument(
@@ -483,14 +483,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     thaw_parser.add_argument(
         "--state-dir",
         type=Path,
-        default=Path(os.environ.get("SENTINEL_EDR_STATE_DIR", str(DEFAULT_STATE_DIR))),
-        help=f"sensor state directory (default: $SENTINEL_EDR_STATE_DIR or {DEFAULT_STATE_DIR})",
+        default=Path(os.environ.get("LOCARD_STATE_DIR", str(DEFAULT_STATE_DIR))),
+        help=f"sensor state directory (default: $LOCARD_STATE_DIR or {DEFAULT_STATE_DIR})",
     )
     thaw_parser.add_argument(
         "--config-dir",
         type=Path,
         default=None,
-        help="config directory holding response.toml (default: SENTINEL_EDR_CONFIG or package config)",
+        help="config directory holding response.toml (default: LOCARD_CONFIG or package config)",
     )
 
     args = parser.parse_args(argv)

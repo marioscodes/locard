@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/event.schema.json",
+  "$id": "https://locard.example/schema/event.schema.json",
   "title": "Sensor event",
   "description": "One detection emitted by the Linux sensor.",
   "type": "object",

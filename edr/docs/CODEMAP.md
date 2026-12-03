@@ -1,6 +1,6 @@
 # EDR sensor code map
 
-The sensor turns Linux process, file and network activity into detection events. The code lives in `edr/sentinel_edr/`. See [DECISIONS.md](DECISIONS.md) and [RATIONALE.md](RATIONALE.md) for the design decisions.
+The sensor turns Linux process, file and network activity into detection events. The code lives in `edr/locard/`. See [DECISIONS.md](DECISIONS.md) and [RATIONALE.md](RATIONALE.md) for the design decisions.
 
 ## From input to output
 
@@ -15,7 +15,7 @@ The offline replay command prints a summary. The TUI plays the same offline repl
 
 ## Modules
 
-Paths in this table are relative to `edr/sentinel_edr/`.
+Paths in this table are relative to `edr/locard/`.
 
 | File | Job | Main names |
 |---|---|---|
@@ -48,7 +48,7 @@ Paths in this table are relative to `edr/sentinel_edr/`.
 | `response.py` | Freeze eligible processes when the live policy and local config allow it. Track them for thaw. | `Freezer.freeze()`, `Freezer.thaw_all()` |
 | `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
 | `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
-| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback, render snapshots and event payloads, and style the terminal UI. | `SentinelApp`, `agents_text()`, `evidence_text()`, `sent_text()` |
+| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback, render snapshots and event payloads, and style the terminal UI. | `LocardApp`, `agents_text()`, `evidence_text()`, `sent_text()` |
 
 ## Configuration and tools
 

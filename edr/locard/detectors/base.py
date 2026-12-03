@@ -18,8 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.tree import Node
+from locard.events import AnyEvent, ProcKey
+from locard.tree import Node
 
 
 @dataclass(frozen=True)

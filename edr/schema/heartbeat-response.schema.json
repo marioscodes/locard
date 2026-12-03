@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/heartbeat-response.schema.json",
+  "$id": "https://locard.example/schema/heartbeat-response.schema.json",
   "title": "Heartbeat response",
   "description": "Policy version reported by the server after a heartbeat.",
   "type": "object",

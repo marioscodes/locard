@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://sentinel-edr.example/schema/register-request.schema.json",
+  "$id": "https://locard.example/schema/register-request.schema.json",
   "title": "Registration request",
   "description": "Sensor and host metadata sent to POST /api/agents/register.",
   "type": "object",

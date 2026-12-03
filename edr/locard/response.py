@@ -32,7 +32,7 @@ PID-reuse check with tolerance (E3, E113):
 State file and crash recovery (E106 (e)):
     Every stopped ``(pid, start_time)`` pair is persisted atomically to
     ``<state_dir>/frozen.json``. If the sensor is killed or crashes, ``thaw_all()`` (invoked
-    by ``sentinel_edr thaw``) reads ``frozen.json``, re-verifies each PID's start time before
+    by ``locard thaw``) reads ``frozen.json``, re-verifies each PID's start time before
     sending ``SIGCONT``, and clears the state file.
 
 Honest limit (E106):
@@ -56,10 +56,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.enroll import Enrollment
-from sentinel_edr.events import ProcKey
-from sentinel_edr.tree import ProcessTree
+from locard.config import config_path
+from locard.enroll import Enrollment
+from locard.events import ProcKey
+from locard.tree import ProcessTree
 
 log = logging.getLogger(__name__)
 

@@ -36,9 +36,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.events import FileOpen, ProcKey
-from sentinel_edr.tree import Node, ProcessTree
+from locard.config import config_path
+from locard.events import FileOpen, ProcKey
+from locard.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
@@ -226,7 +226,7 @@ def load_canary_rules(
 ) -> CanaryRules:
     """Read canaries.toml (default: ``config_path("canaries.toml")``).
 
-    Uses ``config.config_path`` so one ``SENTINEL_EDR_CONFIG`` environment variable controls
+    Uses ``config.config_path`` so one ``LOCARD_CONFIG`` environment variable controls
     every rule file (for example in the Docker image). When ``manifest_path`` is given (live
     sensor mode, E112), only decoys recorded in the manifest whose ``(dev, inode)`` still
     match ``stat`` are watched; if the manifest is missing or corrupt, a warning is logged

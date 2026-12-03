@@ -52,10 +52,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.events import AnyEvent, Connect, EnvKey, FileOpen, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.tree import Node, ProcessTree
+from locard.config import config_path
+from locard.events import AnyEvent, Connect, EnvKey, FileOpen, ProcKey
+from locard.netmap import NetMap
+from locard.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
@@ -293,7 +293,7 @@ def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str],
 def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = None) -> AiSignalRules:
     """Read the signal rules (ai_signals.toml) and the AI domain list (ai_domains.toml).
 
-    Defaults use ``config.config_path`` so one ``SENTINEL_EDR_CONFIG`` environment variable
+    Defaults use ``config.config_path`` so one ``LOCARD_CONFIG`` environment variable
     controls every rule file (for example in the Docker image). Raises ValueError on an entry
     without a source, a label with "/", or an unknown section.
     """

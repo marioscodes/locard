@@ -5,9 +5,9 @@ What: defines the frozen ``Settings`` dataclass, CLI argument definitions shared
 
 Why it is built this way:
 - **Single source of field definitions.** Field names, defaults, env var names
-  (``SENTINEL_EDR_<FIELD>``) and CLI flags (``--<field-with-dashes>``) are derived
+  (``LOCARD_<FIELD>``) and CLI flags (``--<field-with-dashes>``) are derived
   uniformly from one schema (E85), avoiding drift between ``sensor.toml``, env
-  overrides, and ``python -m sentinel_edr run``.
+  overrides, and ``python -m locard run``.
 - **Pure and testable.** ``load_settings(argv, env, file)`` takes explicit inputs instead
   of reading ``sys.argv`` or ``os.environ`` directly so tests remain deterministic.
 - **Standard library only (E8).** Uses ``tomllib`` and ``argparse``.
@@ -27,7 +27,7 @@ ALLOWED_SOURCES: tuple[str, ...] = ("tracee", "proc", "replay", "auto")
 
 # Defaults match config/sensor.toml and the frozen T22 interface in docs/TASKS.md.
 DEFAULT_SERVER_URL = "http://server:8080"  # T22 card / Docker Compose service name
-DEFAULT_STATE_DIR = Path("/var/lib/sentinel-edr")  # sentinel_edr/client.py docstring
+DEFAULT_STATE_DIR = Path("/var/lib/locard")  # locard/client.py docstring
 DEFAULT_SOURCE = "tracee"  # E79 level 1
 DEFAULT_REORDER_MS = 100  # T21 / sources.py (~3x Fable's 34.8 ms measured max, unverified)
 DEFAULT_TICK_S = 1.0  # T22 card
@@ -42,7 +42,7 @@ DEFAULT_PROC_PID1_COMM: str | None = None  # E111 (2), E114 (2): unset refuses h
 # E112 / T42 card: the planter writes the canary manifest as <state_dir>/canaries.json.
 CANARY_MANIFEST_FILENAME = "canaries.json"
 
-ENV_PREFIX = "SENTINEL_EDR_"
+ENV_PREFIX = "LOCARD_"
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
@@ -71,7 +71,7 @@ _VALID_TOML_KEYS = frozenset(
 
 @dataclass(frozen=True)
 class Settings:
-    """Resolved runtime configuration for ``sentinel_edr.runner.run``."""
+    """Resolved runtime configuration for ``locard.runner.run``."""
 
     server_url: str = DEFAULT_SERVER_URL
     state_dir: Path = DEFAULT_STATE_DIR
@@ -105,7 +105,7 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--server-url",
         default=None,
-        help=f"Sentinel server base URL (default: {DEFAULT_SERVER_URL})",
+        help=f"Base URL of a compatible server (default: {DEFAULT_SERVER_URL})",
     )
     parser.add_argument(
         "--state-dir",
@@ -117,7 +117,7 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
         "--config-dir",
         type=Path,
         default=None,
-        help="Override config directory (default: SENTINEL_EDR_CONFIG or package config)",
+        help="Override config directory (default: LOCARD_CONFIG or package config)",
     )
     parser.add_argument(
         "--id-key-file",
@@ -259,7 +259,7 @@ def _pick(
     default: Any,
     parser_fn: Callable[[Any, str], Any],
 ) -> Any:
-    """Resolve one setting with precedence: CLI > SENTINEL_EDR_<FIELD> > TOML > default."""
+    """Resolve one setting with precedence: CLI > LOCARD_<FIELD> > TOML > default."""
     cli_val = getattr(args, field, None)
     if cli_val is not None:
         return parser_fn(cli_val, field)
@@ -335,7 +335,7 @@ def resolve_settings(
                 DEFAULT_PROC_PID1_COMM,
                 lambda v, n: None if v is None else _parse_str(v, n),
             ),
-            # E125: SENTINEL_EDR_CANARY_MANIFEST overrides; default follows the resolved state dir.
+            # E125: LOCARD_CANARY_MANIFEST overrides; default follows the resolved state dir.
             canary_manifest=_pick(
                 "canary_manifest",
                 args,
@@ -378,7 +378,7 @@ def load_settings(
     file: Path | None,
 ) -> Settings:
     """Parse CLI ``argv`` and merge with ``env`` and TOML ``file`` into ``Settings``."""
-    parser = argparse.ArgumentParser(prog="sentinel_edr run")
+    parser = argparse.ArgumentParser(prog="locard run")
     add_settings_arguments(parser)
     args = parser.parse_args(list(argv))
     return resolve_settings(args, env, file, error=parser.error)

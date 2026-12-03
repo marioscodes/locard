@@ -30,7 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sentinel_edr.detectors.lineage import (
+from locard.detectors.lineage import (
     OTHER_BUCKET,
     LineageConfig,
     LineageDetector,
@@ -39,11 +39,11 @@ from sentinel_edr.detectors.lineage import (
     normalize_identity,
     save_lineage_model,
 )
-from sentinel_edr.enroll import AiSignalRules, Enrollment, load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, Dns, Exec, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import ProcessTree
+from locard.enroll import AiSignalRules, Enrollment, load_ai_signal_rules
+from locard.events import AnyEvent, Dns, Exec, ProcKey
+from locard.netmap import NetMap
+from locard.reader import replay
+from locard.tree import ProcessTree
 
 logger = logging.getLogger(__name__)
 

@@ -46,10 +46,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sentinel_edr.config import config_path
-from sentinel_edr.events import AnyEvent, Connect, Exit, FileOpen, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.tree import Node, ProcessTree
+from locard.config import config_path
+from locard.events import AnyEvent, Connect, Exit, FileOpen, ProcKey
+from locard.netmap import NetMap
+from locard.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
