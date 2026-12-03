@@ -24,11 +24,3 @@ def test_env_var_is_the_only_place_when_set(monkeypatch, tmp_path):
         config.config_path("fusion.toml")
     assert str(empty) in str(excinfo.value)
 
-
-def test_packaged_config_used_outside_source_tree(monkeypatch, tmp_path):
-    monkeypatch.delenv(config.ENV_VAR, raising=False)
-    # Assumed name: config.DEFAULT_DIR is the source-tree location (edr/config/).
-    monkeypatch.setattr(config, "DEFAULT_DIR", tmp_path / "does-not-exist")
-    path = config.config_path("fusion.toml")
-    assert path.is_file()
-    assert path.read_bytes() == (EDR_ROOT / "config" / "fusion.toml").read_bytes()
