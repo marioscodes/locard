@@ -1,86 +1,124 @@
-# EDR backlog: improvements for later
+# Known limits and future work
 
-Things we chose **not** to do now, with why and when to look again. Not work for agents: nothing here starts without a card in `TASKS.md`.
-Add an entry whenever a decision leaves a known gap or a "maybe later". Remove it when it becomes a task or is dropped (say which).
+## Detection gaps
 
-| # | Idea | Why not now | Revisit | Source |
-|---|---|---|---|---|
-| B1 | Contract flag for a truncated `process_chain` (e.g. `process_chain_truncated: true`), or keep both ends with a marker | Needs a contract change (Marios + team); chains over 16 are rare | After the eval run (Wed 18), if real chains hit 16 | E19 |
-| B2 | Review the prune rule: the 60 s grace period and "no live descendants" | Marios accepted E16 as a rough draft | **Before Wed 18**, with real recordings | E16 |
-| B3 | Check `entity_id` against our `pid → ProcKey` lookup on recordings, and close the PID-reuse gap inside the ~4 ms reorder window | Very rare; sorting covers most of it | When T6 (replay CLI) exists | E15 |
-| B4 | Seed the tree from `/proc` at live-sensor startup (parents of pre-existing processes) | Replay works without it | Before the live sensor (Sun/Mon) | E14 |
-| ~~B5~~ | **Became T11a–c (Sun 15).** Automated recordings (scenario runner, fact-based session labels, split by scenario family) | Touches `dev/vm/tracee.sh`; only Marios can test it | Tue 17 at the earliest | HANDOFF §3 (proposed T11) |
-| B6 | Extend the interpreter list (E18) or the flags-that-take-an-argument list (T1) | Current list covers the agents we expect | When a recording shows a miss | E18, T1 |
-| B7 | Security tests (pentest) for the recording tools: shell injection through scenario header values, batch fields and run names into the `vm.sh ssh` command line and `META_EXTRA`; the fake endpoint's handling of malformed requests | Marios accepted the T11a/T11c test lists "until we get some pentesting going" | With the red team's pen test (Wed/Thu) | T11a, T11c |
-| B8 | `identity()`: an explicit path given as a flag's value before an inline-code flag (`bash --rcfile /tmp/rc -c ls` → `bash:rc`) | Rare; fixing it needs a per-interpreter list of flags that take values, which E23/R4 avoid | When a recording shows it | T1 v2 |
-| B9 | Fake endpoint streaming for Gemini (`streamGenerateContent`) | T12 adds OpenAI/Anthropic SSE first | If a scenario needs it | T12 |
-| B10 | `tests/factories.py`: `open_`, `exec_` and `connect` should take optional `tid`, `thread_start` and `ppid` keyword arguments (`_hdr` already does), so tests don't need `dataclasses.replace` | Raised by the T2 test writer, Sun 15 |
-| B11 | Refine netmap significance (E33): check the 15 min hold and 4096 cap on night-1 replays (count `Connect`s whose IP has no entry). Consider a cap per process tree, so one tree can't fill the table, and AI domains that share CDN IPs with ordinary sites. Decide what happens when protected entries alone fill the table. The T5 review showed the risk: a rogue DNS server can answer `api.openai.com` with 4096 fake IPs, filling the table so the real answer is dropped. Decided as E37 (drop the oldest protected entry) | Marios asked for it, Sun 15 | Before Wed 18 evaluation |
-| B12 | Encrypt sensitive evidence instead of leaving it out: the sensor could send the real path or detail encrypted to a key only the security officer holds (public-key / envelope encryption), so analysts see the label and a break-glass review can decrypt it. Or use a keyed hash like the contract's `content_hash` (`hmac:<hex>` with `hash_key` from register), which can link repeated events without revealing the path. Needs a contract field and a key-handling decision | Marios, Sun 15 (with E34) | After the freeze; an idea for the pitch / Archimedes |
-| B13 | Canary allowlist masquerading, beyond Q-22's "only outside enrolled trees": match allowlisted programs by full executable path (needs `Node` to keep the exec `pathname`: a T2 interface change); check the expected parent (`systemd --user`); code injected into a real indexer (`LD_PRELOAD`, `ptrace`). Out of scope: an attacker with root (who can unload the sensor) | Marios, Sun 15 | After T10; before the pitch, as a threat-model slide |
-| B14 | Per-user attribution on shared machines (servers, jump boxes, CI). Two ways: (c) one registration per human user seen (N tokens, N heartbeats, events routed by the uid of the tree's root), or an optional `os_user` on each event in the contract, filled from the uid of the process tree's root, so one EDR registration can attribute events to several employees. Needs a rule for `sudo`, the VM's `agent` user and system services | Marios asked about Q-19 (c), Sun 15 | Raise with the team Mon 16, with Q-10; build after the freeze |
-| B15 | `sentinel_edr/config.py`: reject `SENTINEL_EDR_CONFIG=""` instead of silently falling back, refuse config paths outside `edr/config/` (today `config_path("../pyproject.toml")` and `/etc/hosts` load), and make `_default_rules()`'s cache keyed by path | Outside the T1 v2 card's files; no attacker-reachable path today (the config is set by whoever starts the sensor) | Before the compose service ships (Thu 19), with the other T13/fresh-clone fixes | Argon re-review of T1 v2 (f293ec7), Sun 15 |
-| B16 | Canary `~` from `/etc/passwd`: the live sensor reads every user's home at startup and passes them to `load_canary_rules` (covers `/var/lib/agent`, `/home/corp/alice`) | Demo VM uses `/home/<user>` (E58) | After the live sensor works | T10 fix round, Q-34 |
-| B17 | **Moved to T33 (E89, Mon 16).** Per-process DNS attribution: netmap records which process tree received each answer, and `ai_domain` counts only for that tree, so shared anycast IPs stop leaking AI labels to unrelated processes (E61) | Changes T5's interface; E61's exclusion covers the demo | After Fable's review of enrollment; before any false-alarm claim on real traffic | T9 re-review, Q-37 |
-| B18 | Taint through files: a file written by a tainted tree becomes sensitive (label `derived from <label>`) for a while, so a later read by another enrolled tree is a flow | E68: tree-wide taint covers the demo | After freeze | T18 card, Q-45 |
-| B19 | `parent_identity_at_spawn` can be stale when two forks arrive out of order (P forks C before GP forks P, and P never execs): C keeps P's orphan name (`python3`) instead of its real one (`python3:train`). Fix: when an orphan gets its parent, refresh its children's `parent_identity_at_spawn` if they were set while it was an orphan | Not seen in 118 recordings (Tracee orders forks per CPU; the reorder window is ~4 ms) | After freeze | Argon review of T3 (b059dc8) |
-| B20 | **Review E105 after the hackathon:** should one canary touch in an AI-enrolled tree be enough for `agent_detected` (option A: canary fusion weight ≥ threshold) instead of needing a second kind of evidence (B, chosen)? Measure first: how often benign AI-enrolled trees (IDE with an AI plugin and its indexer, shells with an AI key in the environment, backup or search tools) open decoys on real laptops; then set the canary weight as log2(TPR/FPR) | No data: 0 of 256 recordings open a canary (planted only since T35), and scripted benign scenarios can't give a real-world rate | After the hackathon (Archimedes), with real-laptop data | E105, T24 review (Claude Opus, de89bad) |
-| B21 | `Ledger.merge` doesn't check the threshold: two sibling enrolled trees (taint 8, canary 4) merging under a newly enrolled ancestor hold 12 bits but fire only on the next counted finding. Fix: `merge` returns `Finding \| None` like `add` | Needs two sibling trees enrolled before their common ancestor; rare (T24 re-review, Claude, 58740f9) | After the freeze | T24 re-review |
-| B22 | Recording `meta.json` gets the planted canaries from the VM's E112 manifest (`plan(..., manifest_path=)` has no caller: the manifest is in the VM, the runner on the host; fetch it with `vm.sh sync`) | Evaluation labels canary runs by scenario meanwhile | After the freeze | E124, T42 review finding 2 |
+| ID | Limit or work |
+|---|---|
+| B2 | Review the 60-second prune grace and live-descendant rule on recordings (E16). |
+| B3 | Compare Tracee's `entity_id` with the PID map on recordings. Check attribution when an event arrives late across PID reuse (E15). |
+| B4 | Seed the live tree with ancestry for processes already running. Unknown ancestry currently leaves orphans (E14) and can make indexer names too short for the canary allowlist (E57). |
+| B6 | Extend interpreter or flag rules in [identity.toml](../config/identity.toml) when a recording shows a miss (E18). |
+| B8 | Improve interpreter identity when an option takes a separate path value before an inline-code flag. Keep the rules maintainable (E23, A3-1). |
+| B11 | Measure how often connects miss the DNS map at the 15-minute hold and 4096-entry cap in [netmap.py](../sentinel_edr/netmap.py). Consider quotas by tree and measure the remaining shared-IP effects. E37 settled eviction when protected entries fill the table. |
+| B13 | Improve canary allowlist identity beyond a binary name, for example by checking executable path or parent. A process with a name matching an allowed program can be missed before enrollment (E40, A6-1). |
+| B17 | Done: attribute Tracee DNS answers to the process that received them, see E89. |
+| B18 | Explore taint through a written file when a different enrolled tree later reads it (E68). |
+| B19 | Refresh a child's spawn-time parent identity when the parent first appeared as an orphan and an older fork supplies its ancestry (E12, E35). |
+| B20 | Measure benign canary touches in enrolled trees on real desktops before revisiting the canary fusion weight or allowing one touch to trigger `agent_detected` (E105). |
+| B21 | Check the fusion threshold when sibling ledgers merge. The merged ledger can already be over the threshold and wait for another counted finding. See [fusion.py](../sentinel_edr/fusion.py). |
+| B23 | Done: add an offline behaviour-only enrollment experiment and compare vendor-aware, vendor-blind and behaviour-assisted replay, see E138 and [behav_enroll.py](../tools/behav_enroll.py). |
+| B24 | Done: use policy AI domains as taint destinations, see E133. |
+| B25 | Done: port optional behaviour-based enrollment with a default-off gate, see E157. |
+| B25v | WorkspaceJoint adds 1.5 configured bits to one eligible loop finding per process image after workspace corroboration in [loop_context.py](../sentinel_edr/loop_context.py). The E161 gate leaves it off. |
+| B25x | Bounded prefix replay restores recent fork and exec history at late enrollment without retaining raw exec fields. [behaviour.py](../sentinel_edr/behaviour.py) carries the buffer into B25y. E154 reserved private Ubuntu browsing as held-out negatives. |
+| B25y | Workspace behaviour observes source reads and child branches in [behaviour.py](../sentinel_edr/behaviour.py). The frozen evaluation compared vendor-blind behaviour and vendor-or-behaviour with vendor-only. Vendor-or-behaviour added alarms on 33 negative runs, as reported in the [sensor README](../README.md), so the option remains off (E157). |
+| B25z | Follow-up workspace replay checked whether AI-assisted fixed-command runs qualified under B25y. The original B29 proposal recorded no enrollments on the fit and tune loop runs. This motivated the proposed gate in E158. |
+| B29 | Evaluate vendor signal AND B25y behaviour on fresh held-out data (E158). It may remove alarms on fixed-command AI scripts at a recall cost. [score_of_record.py](../tools/score_of_record.py) reserves `e158`. The current sensor has no AND mode. |
+| B32 | Taint can miss a read when the reader is pruned before the AI connection. Keep enough ancestry for the whole read look-back (E16, E67). |
+| B35 | The sensor's own model-file header reads could escape self-exclusion when Tracee reports host PIDs and the sensor uses a container PID namespace. This remains unconfirmed. The acceptance run mentioned in the [sensor README](../README.md) may not have opened a model file. |
 
-- **B-T14r3 (from Argon's T14 re-review, deferred by the advisor, E76):** agy tool children that ignore SIGTERM survive when agy exits (timeout's `--kill-after` is cancelled); a TERM during the foreground preflight is deferred up to 35 s; `_on_signal` exits before writing a partial `.turns.json`; stale `agy-stream.*` not swept when run-task.sh dies on bad arguments; the stream reducer keeps a stale `tool_names[id]` when a tool id is reused and drops `tool_name` given directly on a `tool_result`. None affects tonight's runs if T19 stops a batch after 2 failed runs.
-- **B-T14flaky:** one test in `tests/test_agy_scenarios.py` failed once in three full runs after T14 round 3 (c9febe9), then passed twice; most likely one of the new kill-signal tests (timing). Find it with `pytest --count` or a loop before relying on it in CI.
-- **B-T32 (advisor, Mon 16 00:20):** (1) `vm.sh` reads `FORWARDS="${FORWARDS:-3000 3100}"`, so `FORWARDS=""` still forwards 3000/3100 and parallel clones collide; use `${FORWARDS-3000 3100}` (workaround tonight: `FORWARDS=" "`). (2) `vm.sh clone --rebase-base` deletes the frozen base even if clones still depend on it; refuse while any `$VM_HOME/*/disk.qcow2` has it as backing file.
-| B23 | **Priority 1 of the unknown-agent layers.** Offline experiment: a replay-only candidate rule "long-lived external HTTPS + shell/tool children" enrolls a tree with no vendor knowledge; replay the 30 Copilot runs (E128), the benign fit recordings and T36's hard negatives. Report: Copilot runs caught by the existing detectors with zero vendor knowledge, and false alarms per host-hour. Core (changes what enrollment means): Marios approves the test list. Either result is a slide | Freeze (T39b) and the default-stack demo (T47) come first (Marios, Tue 17) | After T39b lands; before the pitch (Thu 26) if time | Copilot probes Tue 17: 0 enrolled without a vendor entry (caveat 2) |
-| B24 | **Priority 2.** The EDR merges the policy's `ai_tool_domains` into its `NetMap` domain list (today it reads only `edr/config/ai_domains.toml`), so one dashboard edit reaches every sensor within a policy refresh. Glue | Same | After B23, or with T39b's policy fetch if it is a few lines | Copilot probes Tue 17 |
-| B25 | **Priority 3.** Behavioural enrollment in the live sensor (B23's rule, with its own higher threshold; event says "agent-like process, not in the catalog", feeds `in_catalog: false`). Changes E5's cost model | Only if B23's false-alarm number is good | After the hackathon (Archimedes) | Copilot probes Tue 17 |
-| B26 | **(PULLED INTO TONIGHT as T54, Marios Tue 17 ~22:50: demo safety.)** **Retry the policy fetch while the mode is unknown.** Today (T39b, E134) the runner fetches the policy once after register; if that fetch fails, the mode stays `monitor` until the server's next policy version bump, so a `block` policy freezes nothing until then. Fix: retry on each heartbeat while no policy has been read (~30 min + one test). | Fails toward log-only, which is the safe direction (Marios, Tue 17) | After the freeze; with T50 if it reworks the policy fetch | T39b implementer's Q3 |
-| B27 | **Mark missing event types in recording metas.** A teammate's desktop session (`desktop-teammate-2026-11-17-1801`, CachyOS 7.3.1, Tracee 0.24.1) has 0 `security_file_open` of 74,407 events although the policy asks for it (cause unverified: likely the probe didn't attach on that kernel). Add e.g. `missing_events: [...]` to the meta (by the kit at pack time, or by a check script) so evaluation excludes such runs from the canary/taint/model-load false-alarm rates instead of relying on memory. Labelling scheme: Marios decides the field | Marios, Tue 17 21:45: not important right now; until then exclude that run from file-based detectors' FPR by hand | After the freeze | Advisor, Tue 17 (T53 field data) |
-| B29 | **Priority 2 (accelerator).** **E158: enroll only on vendor signal AND B25y behaviour** (proposed Wed 18 session 18, deferred at the freeze, E166). Why: the main false-alarm class is AI scripts that are not agents (`ai-no-agent`, e.g. T58 shell probing: 4/4 fire under the E153 primary) because a fixed command loop around an AI call has the agent's ask->act->ask rhythm; B25z found B25y enrolled none of 103 fit/tune `ai_loop` scripts. Cost: recall (post-hoc on test data, Copilot ~79/90 vs ~88/90; low confidence). Needs a new enrollment mode (today T64 only ORs behaviour with vendor signals), its own card and test list (core: Marios), and **fresh** held-out data: the Wed 18 prospective set has been scored and cannot judge it. Scorer name `e158` is already reserved in `tools/score_of_record.py`. |
-| B30 | **Realism check for any future simulator** (was T15, branch `edr/T15-compare`, 26 commits on Mon 16's main: features per run, Wasserstein/KS/JSD, whole-run bootstrap and permutation tests, C2ST). | Its reason went away: since E147 tuning and every number of record use real agents only; agent-sim is the demo's stand-in. Merging a stale 5k-line branch before the freeze is risk for no gain | When a new simulator or synthetic agent is built (accelerator) | T15 card, Marios Wed 18 ~23:40 |
+## Evaluation
 
-- (Tue 17, t47b-impl) **Flaky:** `test_timeout_kill_137_maps_to_124` failed in two full runs, passes alone (agy scenario scripts; likely load/timing). **Test isolation:** `test_sensitive_paths_from_globs` still walks the real `/home`; add `homes=[home]` (E140 (2)) in a later test round.
-- (Tue 17, Flash calibration) **T53 kit:** Ctrl-C on `start` leaves the Tracee container running (add a `trap` that runs `tracee.sh stop`); `stop NAME --dry-run` stops for real (only `$1` is checked for `--dry-run`).
-- (Tue 17, t47b-rev) Rename-replace leaves a watched file unwatched up to 30 s; `$HOME` outside /home or /root not mapped to `~/` (E58/B16).
-- (Tue 17 22:40, advisor) **Second flaky agy test:** `test_inner_timeout_keeps_partial` (tests/test_agy_scenarios.py) failed in the T39c landing suite and 1 of 3 runs **alone** (not load); same family as `test_timeout_kill_137_maps_to_124` (also 1/3 alone). Both check a `.turns.json` written on a timeout/kill path: likely a race between the kill and the file write. Tooling only (agy recordings), not the sensor; mark `flaky` or fix after the freeze.
+| ID | Limit or work |
+|---|---|
+| B22 | Record planted canary labels in recording metadata from the manifest. Evaluation currently labels these runs by scenario (E112, E124). |
+| B27 | Mark missing event types in recording metadata, so file-based rates can exclude captures without file events. A desktop capture lacked `security_file_open` even though the policy requested it. The cause was unverified, and E157 excluded it from the desktop check. |
+| B30 | Compare future simulators against real agents using per-run features, distribution distances, whole-run resampling and a classifier two-sample test. Keep tuning positives real (E147). |
+| B31 | Research only. The vendor-blind study combines source reads, short child branches and a connection with the shipped CUSUM. The locked B31 and revised candidates were each scored once on the fresh second round (E167, E169). The [sensor README](../README.md) gives the results, small-cohort limits and aider prompt exposure. These candidates are outside the shipped config. |
 
-- (Tue 17 ~22:50, T50 review, not fixed in the T50 fix round) **Taint v1 limits:** (1) a read deduped against destination A is not remembered, so a later first connect to B more than `read_first_window_s` after the read gives no flow; (2) one live connector per tree: a read only flows to the connector `_live_connector_for` picks, not to every live AI connection. Both miss an event; neither acts wrongly.
+Collect more real desktop host-hours, including benign IDE use and previously unseen agents. Scripted runs cannot establish a desktop false-alarm rate.
 
-## General TODO (after the hackathon / accelerator)
+## Sensor and sources
 
-Direction items from the Wed 18 evening discussion (advisor's proposals, Marios to decide; none is a task yet). Numbers from Tue 17 `perf-main` and Wed 18 Tracee busy-load samples.
+| ID | Limit or work |
+|---|---|
+| B16 | Resolve home-relative rules for homes listed in passwd outside the usual layouts (E58). |
+| B26 | Done: retry policy reads on heartbeats until one succeeds, see E134. |
+| B28 | Report degraded collection, missing event streams, lost events and sensor tampering through sensor health. |
+| B33 | A synchronous flush can drain many batches and delay collection and policy checks after a network outage. Consider sending at most one batch per tick (E53). |
+| B34 | Reconcile saved freeze entries on the first successful policy read after restart. Automatic thaw currently needs an in-memory transition out of block (E131). |
+| B36 | Report current policy version earlier, expose proc permission errors and degraded coverage, and reject a malformed canary manifest without a canary list. |
+| B37 | Check the rescan's protected-process lookup when its proc start time differs from the Tracee key. Use the same PID and start-time comparison as the stop check (E113). |
+| B38 | The freezer skips a protected descendant and can still traverse its children. The protection scope is an open question below. |
+| B39 | Inotify drains until the descriptor would block and does not report queue overflow. Bound work per poll and surface loss. |
+| B40 | A replaced file can stay unwatched until the next inotify rescan. Canary and sensitive paths that share an inode can also replace each other's watch mask. |
+| B41 | The EOF drain can miss a late retry and does not check the stop signal. Thaw already happens before the drain (E169). Expose the drain limit in the CLI if needed. |
 
-**Collector and language**
-- [ ] **Replace Tracee.** It is ~90% of the sensor's memory (211 MiB vs our 22-24 MiB), CPU 6.4% with spikes to 102% of one core under load, lost every `security_file_open` on a teammate's kernel 7.3.1, and needed T62's race/stale-file fixes. We use 6 of its events.
-- [ ] **First evaluate Tetragon** (Cilium; in-kernel filtering, JSON output; ~1 week). Overhead claims unverified on our workload.
-- [ ] **Otherwise a minimal custom collector** (libbpf in C or aya in Rust, CO-RE/BTF), only our events, with an in-kernel map of enrolled PIDs so uninteresting processes cost nothing. Cost: we own kernel compatibility.
-- [ ] Swap behind `events.py` (the reader boundary); existing recordings + replay tests check the new collector produces the same events.
-- [ ] **Keep detection in Python for now.** It is not the bottleneck and still changes weekly. Revisit Rust (single static binary, tamper resistance, no Python runtime on endpoints) once the detectors are stable; port the hot path (reader, tree, enrollment) first.
+- Profile a lower-overhead collector against Tracee, starting with Tetragon or a small dedicated collector. Keep the normalized [events.py](../sentinel_edr/events.py) interface and compare emitted events on the same workloads.
+- Keep detection in Python for now. Revisit a compiled implementation for packaging or measured bottlenecks.
+- Evaluate send and receive timing and byte counts on existing connections. This could expose AI activity hidden by connection reuse (E47, E49).
+- Evaluate file writes, renames and deletes for agents that act without spawning tools. Consider TLS server names when DNS is unavailable, GPU device opens, Unix socket connects, local model listeners, namespace and cgroup changes, and cross-process memory access.
 
-**New events, by value**
-- [ ] **Traffic on open connections** (bytes and timing per send/recv; kprobes on `tcp_sendmsg`/`tcp_recvmsg` or a socket filter). Fixes connection reuse hiding the "ask" turns (B25x: Copilot), gives taint a volume ("read 40 KB, sent 41 KB"). Sizes and times only, never content.
-- [ ] **Sensor self-health** (lost events, detached probes, signals to the sensor): report degraded coverage (e.g. 0 file opens on a busy desktop) and tampering, next to the server's `sensor_silent`. Was the unwritten B28.
-- [ ] **File writes, renames, deletes** (`security_file_open` write flags, `security_inode_rename`/`unlink`): the "act" of agents that edit in-process without children (VS Code-hosted), and destructive actions as a risk event.
-- [ ] **TLS SNI from the ClientHello**: destination names when DNS is invisible (DNS over HTTPS, answers cached before the sensor started).
-- [ ] GPU device opens (`/dev/nvidia*`, `/dev/dri/renderD*`, `/dev/kfd`) as a local-model signal: a rule in `ai_signals.toml`, file opens already exist.
-- [ ] Unix socket connects, especially `/var/run/docker.sock` (an agent driving Docker is effectively root).
-- [ ] `bind`/`listen` to see local model servers start (Ollama 11434).
-- [ ] Namespace/cgroup changes so agents in dev containers keep their tree.
-- [ ] `ptrace` / `process_vm_readv` (reading another process's memory): rare, strong.
+## Privacy
 
-**Method**
-- [ ] B29 (vendor AND B25y) on fresh held-out data.
-- [ ] Real-desktop data at scale (false alarms per host-hour on real machines, more unseen agents): B25v's dataset answer says the corpus cannot support a general detector yet.
+| ID | Limit or work |
+|---|---|
+| B1 | Consider a wire marker for process chains truncated to the 16-entry limit in [the event schema](../schema/event.schema.json) (E19). |
+| B12 | Explore encrypted details for authorized review or keyed identifiers for correlation, with a wire schema and key-handling decision. Sensitive file evidence currently uses labels (E34). |
+| B14 | Define per-user attribution on shared hosts. Options are one registration per user or an optional event user field in the sensor's wire schema. Set rules for privilege changes and service users (E41). |
+| B42 | Consider configurable host attribution in the eBPF demo and a demo-data flag for a compatible server. The default stack monitors scripted workloads and uses synthetic attribution (E171). |
 
-**From the Astra bug hunt (Thu 19; `../panopticon-astra/edr/scratch/astra/review.md`), not fixed before the freeze (Marios, Thu 19 ~01:00):**
-- [ ] B32 (Astra #4) Taint resolves the reader's root from the current tree: a helper that read a sensitive file and was pruned (60 s grace) before the AI connection (within the 120 s look-back) is silently skipped. Fix: keep exited readers' ancestry for the longest read look-back. README: known limitation.
-- [ ] B33 (Astra #2) One flush drains the whole queue synchronously (10,000 events = 200 requests): after a long server outage, polling and policy checks stop for minutes. Fix: one batch per tick.
-- [ ] B34 (Astra #8) A policy change to monitor while the sensor restarts leaves durable freeze entries stopped (thaw needs an in-memory block -> monitor transition). Fix: reconcile the ledger on the first successful policy fetch.
-- [ ] B35 (Astra #3, check first) eBPF profile: the self-exclusion uses the container PID while Tracee reports host PIDs, so the sensor's own magic-byte reads of model files may come back as events. Check in the VM during Thursday's ebpf acceptance (look for the sensor's PID in `security_file_open` of a .gguf); unconfirmed live.
-- [ ] B36 (Astra minor) `edr/compose.yaml` alone names an undefined `server`; startup policy version lags until the first heartbeat; `/proc`-only polling reports `status=ok` and omits its permission-error count; a canary manifest without `canaries` is read as empty.
-- [ ] B37 (Gemini T73/T74 review, Thu 19; advisor checked) Freezer rescan protection uses an exact `tree.get(ProcKey(pid, /proc start))`: in eBPF mode tree keys carry Tracee's ns start, so the lookup never matches. Narrow: first-pass protected PIDs are already skipped by PID; affects only protected processes in the tree that the BFS did not reach. Fix: look up by PID with the same start tolerance as `_try_stop`.
-- [ ] B38 (Gemini T74 review; first-pass behaviour, not a T74 regression) The freezer skips a protected descendant (e.g. `tmux`, `sshd`) but still walks into it and stops its children. Design question: should protection cover the subtree?
-- [ ] B39 (Gemini T74 review, unverified) `/proc` mode inotify: the drain loop reads until EAGAIN, so a sustained `IN_ACCESS` flood (streaming a big sensitive file) can keep the loop busy; `IN_Q_OVERFLOW` is not handled, so canary events can be lost silently. Cap reads per poll and log overflow.
-- [ ] B40 (Gemini T74 review; extends Tue 17's rename-replace note) An atomically replaced watched file (`mv`, `os.replace`, `sed -i`) leaves the watch on the old inode until the next 30 s rescan; a canary and a sensitive file sharing an inode (hard link) overwrite each other's mask.
-- [ ] B41 (Gemini T73 review) The EOF drain does not check `stop()` (T75 moved the thaw before it, so nothing stays frozen); the `clock() < deadline` loop with a 1 s sleep can skip a retry that becomes ready in the last second; `--eof-drain-s` has no CLI flag (TOML/env only).
-- [ ] B42 (Marios Thu 19 ~12:30: after the freeze) Real user identity in the eBPF stack: allow `SENTINEL_OS_USER=$USER` override and read the host hostname via a read-only `/etc/hostname` mount; needs the server to create an employee for an unmatched `os_user` (server owner, `register.go`), else the dashboard still shows no name. Default stack keeps the seeded identity (E170): it watches `agent-sim`, not a person. Also: contract-level demo flag on events.
+## Tooling
+
+| ID | Limit or work |
+|---|---|
+| B7 | Add defensive checks for recording-tool argument handling and malformed requests to the fake endpoint. |
+| B9 | Add Gemini streaming replies to the fake endpoint if a scenario needs them. |
+| B10 | Let the event factories accept thread and parent fields directly where tests currently replace them. |
+| B15 | Review empty config paths and decide which path restrictions make sense for deployment overlays. Review the identity defaults cache when switching configurations in one process. |
+| B-T14r3 | Review timeout cleanup, partial turns files and tool-name attribution in the agy recording tools. |
+| B-T14flaky | Stabilize the intermittent timeout and partial-output checks in the agy recording tooling. |
+| B-T32 | An empty `FORWARDS` selects the default ports in [vm.sh](../../dev/vm/vm.sh). A single space keeps only SSH forwarding. Guard rebase of the clone base while disks still depend on it. |
+
+Check interrupted desktop recording starts for cleanup and confirm the dry-run guarantee across the recording wrapper. Avoid using the host's real home directories in sensitive-watch tests.
+
+## Open questions
+
+- B38. Should a protected process also protect its descendants from a freeze?
+- B27. How should recording metadata represent missing event types?
+
+## Audit, December 2026 (fixes in progress)
+
+The statuses reflect the merged audit.
+
+| ID | Finding | Status |
+|---|---|---|
+| A8-1 | The freezer stops processes before writing its ledger. A failed write or a crash can leave stopped processes missing from thaw state and the event marked logged. | decision pending |
+| A3-1 | Identity can mistake the separate value of a long option for a script. | open |
+| A13-1 | The README Compose commands assumed a root Compose file. | fixed (docs pass, Dec 2026) |
+| A13-2 | The README described server reporting for the dry-run Compose demo. | fixed (docs pass, Dec 2026) |
+| A13-13 | The rationale described an evaluation final gate that was absent. | fixed (docs pass, Dec 2026) |
+| A4-1 | An AI domain seeded to a private or loopback IP can enroll any process that connects to that IP, regardless of port. | decision pending |
+| A4-2 | Any client connecting to the configured LM Studio loopback port can enroll. Port 1234 was unverified in [ai_signals.toml](../config/ai_signals.toml). | decision pending |
+| A6-2 | The export-name CSV glob in [sensitive.toml](../config/sensitive.toml) can produce false taint flows and can trigger an opt-in freeze. | decision pending |
+| A6-1 | The canary allowlist uses binary names and can suppress a touch before enrollment (B13). | decision pending |
+| A6-3 | Canary planting and permission changes can follow symlinks in path components. | open |
+| A3-2 | Orphans use raw process names under E35, so an orphaned agent can appear as bare Node. | decision pending |
+| A1-1 | An unreadable executable can make the full argv path the identity input (E20). | open |
+| A1-2 | A deleted executable can yield an unknown identity, including after replacement while it is running. | open |
+| A1-4 | A failed inotify watch logs at debug level, leaving a canary unwatched. | open |
+| A3-3 | Non-UTF-8 input can crash the reader and replay. | open |
+| A2-3 | One large timestamp gap can stall replay because it steps through the gap a second at a time. | open |
+| A7-2 | Loop timers and send backoff use the wall clock. | open |
+| A7-4 | A NaN HTTP timeout crashes the first request. An infinite tick interval is accepted. | open |
+| A7-5 | Missing human-user information can crash startup before the registration retry loop. | open |
+| A7-8 | A wrong configuration directory can silently fall back to defaults. | decision pending |
+| A8-3 | An unreadable or corrupt freeze ledger can be treated as empty and overwritten. The audit pairs this with A8-1. | decision pending |
+| A8-7 | Failed thaw on leaving block is not retried. | open |
+| A8-4 | The configured 1000 ms start-time tolerance in [response.toml](../config/response.toml) needs comparison with boot-time error in a VM. | open |
+| A12-1 | Run names omit network mode, so open-network runs can be skipped as duplicates. | open |
+| A10-1 | The offline B23 grid report includes tune runs. | open |
+| A11-2 | Clone ignores an explicit snapshot when a base already exists. | open |
+| A9-1 | Agent-loop threshold tuning maximized Wilson weight on about 15 positives (E146, E147) without a benign false-alarm target. | decision pending |
+| A9-4 | Haiku sibling seeds went to tune and report (E132). | decision pending |
+| A9-2 | Fit tools trust caller-supplied splits. The split directory builder is absent from a clone. | decision pending |

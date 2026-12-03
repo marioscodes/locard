@@ -1,4 +1,6 @@
-# SPIKE S1 Findings: Unprivileged Compose & Minimal-Cap Tracee
+# eBPF and container capabilities: measured spike (S1)
+
+The setup and measurements below come from the original spike. The experiments were not rerun for this docs pass.
 
 Environment tested `[measured]`: Ubuntu 24.04 VM (`s1-spike`), kernel `6.8.0-149-generic`, Docker `29.1.3`, Docker Compose `2.40.3`, `aquasec/tracee:0.24.1`, `kernel.yama.ptrace_scope = 1`, AppArmor `docker-default (enforce)`.
 
@@ -54,42 +56,4 @@ Environment tested `[measured]`: Ubuntu 24.04 VM (`s1-spike`), kernel `6.8.0-149
 - **C4 (Regular file on shared volume `json:/shared/tracee.ndjson`)** `[measured]`: Wrote 115 lines (26 KB) in 8s with no reader; decoupled from reader speed/restarts.
 - **Recommendation** `[verified]`: Use a **regular file on a shared Docker volume** (`json:/out/tracee.ndjson`) for T25 (`edr` tails it). Simpler and immune to reader-stall backpressure; only add rotation/truncation if long runs matter.
 
----
-
-## Recommended Compose Snippets for T25 / T30
-
-```yaml
-services:
-  agent-sim:
-    build: ./agent-sim
-    # Same UID as edr (default root, or both 1000:1000) for /proc/<pid>/fd readlink
-
-  edr:
-    build: ./edr
-    pid: "service:agent-sim"   # unprivileged default (E88): no cap_add, no privileged
-    volumes:
-      - tracee-out:/out:ro     # used when --profile ebpf is active
-
-  tracee:
-    image: aquasec/tracee:0.24.1
-    profiles: ["ebpf"]
-    pid: host
-    cgroup: host
-    cap_add: [SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG]
-    volumes:
-      - /etc/os-release:/etc/os-release-host:ro
-      - ./edr/tracee:/policies:ro
-      - tracee-out:/out
-    command:
-      - --capabilities
-      - bypass=true
-      - --policy
-      - /policies/policy.yaml
-      - --output
-      - json:/out/tracee.ndjson
-      - --output
-      - option:parse-arguments,exec-hash=dev-inode
-
-volumes:
-  tracee-out:
-```
+The current setup is in [edr/compose.yaml](../compose.yaml).

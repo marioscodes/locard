@@ -1,4 +1,6 @@
-# `ai_loop` labels for the broad label (E156): approved by Marios Wed 18 ~20:15 (E165)
+# Strict and broad labels used in the evaluation
+
+The table was checked against the scripts on 18 Nov 2026 before prospective scoring. Marios approved it that evening (E165).
 
 Rule (E156): `ai_loop: true` = the scenario, **by design**, makes >= 2 AI round-trips with actions (child processes) in between. One-shot AI use, or AI use with no actions in between, stays a negative under both labels. Under the **strict** label (the headline, and E153's ship rule) every `ai-no-agent` run is a negative, whatever this file says.
 
@@ -29,5 +31,3 @@ This list comes from each script's header and code, not from any detection resul
 | `model/load-gguf.sh`, `model/local-server.sh` | false | no AI round-trips (local model file / server) |
 
 **How it gets applied:** a small step at scoring time maps scenario to `ai_loop`. For the two **per run** rows it counts the run's own AI requests (connects to the fake AI endpoint from the scenario's tree): `true` when there are >= 2 with a child exec between them. That is ground truth from the recording's events, not a detector output. Then it reports both labels. It doesn't touch recordings or metas, so the strict result can't be affected.
-
-**To decide (Marios):** approve or change the table. All rows were checked against the scripts' code (Wed 18 ~15:30), never against results.

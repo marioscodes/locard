@@ -1,83 +1,57 @@
-# Code map: the EDR sensor (`edr/sentinel_edr/`)
+# EDR sensor code map
 
-How the code fits together, for Marios's study week before the pitch (Thu 26 Nov). Written Mon 16 Nov by the advisor; update it when a task lands. Why each decision was made: `DECISIONS.md` (E-n) and `RATIONALE.md`. Judge answers: `JUDGE-QA.md` (private).
+The sensor turns Linux process, file and network activity into detection events. The code lives in `edr/sentinel_edr/`. See [DECISIONS.md](DECISIONS.md) and [RATIONALE.md](RATIONALE.md) for the design decisions.
 
-## The picture in one paragraph
+## From input to output
 
-Tracee (eBPF, in the kernel) writes one JSON line per event: a process started, a file opened, a connection made, a DNS answer. The sensor reads those lines, turns them into small Python records (`events.py`), and keeps a **process tree** (who started whom). Most trees are ignored. A tree is **enrolled** (scored) only when it shows an AI signal: it talked to an AI domain, opened a model file, or opened an AI tool's credentials. Enrolled trees go past **detectors**: canary files (certain), taint (sensitive file → AI domain), the agent loop (bursts of new processes). Each finding becomes a contract-shaped event that is queued and sent to the Go server, which decides severity. Everything in the middle (`Pipeline`) is pure: no files, no network, no clock. That's why it can be tested by replaying recordings.
+1. `__main__.py` resolves settings through `settings.py`. For sensor settings, flags take precedence over environment variables, then `sensor.toml`, then defaults.
+2. The run command selects Tracee, `/proc` with inotify, or a paced replay. Tracee and replay turn NDJSON into the records in `events.py`. The source wrapper reorders events and filters the sensor's own PID.
+3. `runner.run()` feeds events to the pipeline and advances it on ticks. `Pipeline.feed()` updates the process tree, records DNS answers and checks for enrollment. It then checks canary opens, taint flows and the configured detectors. Canaries can fire outside enrolled trees. A canary file open skips the taint check.
+4. `Ledger.add()` combines configured findings for an enrolled tree. Their evidence decays over time. Reaching the threshold can produce an `agent_detected` event. Canary touches, taint flows and model loads can also produce their own events.
+5. The pipeline formats findings using the wire format in [edr/schema/](../schema/). For the run command, P5 keeps the names listed in [wire_identities.toml](../config/wire_identities.toml) readable. Other names use a keyed hash when a deployment key is configured and a placeholder otherwise. A known prefix can stay readable. This applies to process chains and to process names written into evidence. Detection still uses local identities.
+6. `Pipeline.tick()` closes detector windows and periodically prunes exited processes and their associated state. In dry-run mode the runner prints one JSON line per detection and the policy stays in `monitor`. Otherwise the runner registers, fetches policy as applicable and flushes queued events to a compatible server. After a long outage, collection and policy checks can pause while the queue drains (B33).
 
-## One event's journey (live mode, today's `main`)
-
-```
-python -m sentinel_edr run                                __main__.py  main()
-  settings          CLI > env > sensor.toml > default      settings.py  load_settings()
-  source            Tracee file or FIFO → lines → events   sources.py   tracee_source() → reorder() → drop_pids()
-                      one line → one event                 reader.py    parse_event()
-  loop              until stopped                          runner.py    run()
-    for each event:  pipeline.feed(ev)                     pipeline.py  Pipeline.feed()
-      1. tree.apply(ev)          update the process tree    tree.py      ProcessTree.apply()
-      2. netmap.apply(ev)        DNS answer: IP → name      netmap.py    NetMap.apply()
-      3. enroll.observe(ev)      AI signal? enroll the tree enroll.py    Enrollment.observe(), root_of()
-      4. canary.observe(ev)      a canary opened?           canary.py    CanaryWatch.observe()
-      5. taint.observe(ev)       sensitive read → AI?       detectors/taint.py  TaintWatch.observe()
-      6. detector.observe(ev)    other detectors            detectors/*  (agent loop after T24)
-      7. finding → payload       contract event             report.py    build_event()
-    every tick_s:    pipeline.tick(now)                    windows close, exited trees pruned + forgotten
-    queue + send     batches of 1–50, retry, never block   client.py    EventQueue, ServerClient
-```
-
-Replay mode is the same, with `replay_source()` instead of Tracee; that's how every detector is tested and tuned on the 254 recordings (Mon 16).
+The offline replay command prints a summary. The TUI plays the same offline replay and displays enrolled trees, detector evidence and emitted events. Both use `replaying.py` to build the pipeline and advance the recording clock. The TUI also calls `Pipeline.snapshot()`. The live run command's replay source is paced and rebases timestamps to the current time. See [edr/README.md](../README.md) for ways to run each mode.
 
 ## Modules
 
-| File | Lines | Job, in one sentence | Main names | Key decisions |
-|---|---|---|---|---|
-| `events.py` | 138 | The internal event records; the **boundary** between the reader and everything after it | `ProcKey(pid, start_ns)`, `Fork`, `Exec`, `Exit`, `FileOpen`, `Connect`, `Dns` | E6 (threads), E35; changes need Marios |
-| `reader.py` | 175 | Tracee JSON line → event; counts bad lines instead of crashing | `parse_event`, `replay` | real output beats docs |
-| `sources.py` | 300 | Where events come from (Tracee file/FIFO, replay), all as one iterator; fixes Tracee's slight out-of-order delivery | `tracee_source`, `replay_source`, `reorder`, `drop_pids` | E82, E83 |
-| `tree.py` | 636 | The process tree keyed by (PID, start time), parent recorded at spawn, identity per exec | `ProcessTree.apply/chain/descendants/prune`, `identity()` | E9, E16, E23, E80 |
-| `netmap.py` | 205 | Remember which names an IP had (from DNS answers) so a connect can be called "to api.openai.com" | `NetMap.apply/names_for` | E66; T33 makes it per process |
-| `enroll.py` | 369 | Decide which trees get scored, and which process is the tree's root | `Enrollment.observe/root_of/forget`, `AiSignalRules.ai_destination_for` | E39, E61, E84 |
-| `canary.py` | 267 | Planted fake secrets; any open is reported (certain), by label | `CanaryWatch.observe/is_canary` | E40, E84 |
-| `detectors/taint.py` | 450 | Sensitive file read in an enrolled tree + AI connection in the same tree → `taint_flow` | `TaintWatch.observe/forget`, `load_sensitive_rules` | E50, E63, E66, E67, E92, E96 |
-| `stats.py` | 67 | Median, MAD, robust z, one CUSUM step: the math, nothing else | `robust_z`, `cusum_step` | E73, E78 |
-| `detectors/agent_loop.py` | 218 | CUSUM on new processes per 5 s window in an enrolled tree; alarms in bits | `AgentLoopDetector` | E75, E91 |
-| `detectors/base.py` | 55 | The detector interface (`observe`, `tick`, `forget`) and the `Finding` record | `Detector`, `Finding` | T20 |
-| `pipeline.py` | 284 | Wires steps 1–7 above; pure, no I/O | `Pipeline.feed/tick` | E84, T20 |
-| `report.py` | 225 | Finding → `agent-event` payload that validates against `contract/` | `build_event`, `Evidence` | E34 (labels, not paths) |
-| `client.py` | 513 | Register, heartbeat, policy, send batches; the server being down never stops the sensor | `ServerClient`, `EventQueue` | E53, E85 |
-| `runner.py` | 210 | The main loop: read, feed, tick, flush, heartbeat, log health | `run` | E85 |
-| `settings.py` | 307 | Settings with CLI > env > TOML > default | `load_settings` | E85 |
-| `config.py` | 40 | Find `config/*.toml` (or the demo overlay) | `config_path` | E74 |
-| `__main__.py` | 262 | `run` and `replay` commands | `main` | |
+Paths in this table are relative to `edr/sentinel_edr/`.
 
-Config (`edr/config/*.toml`) holds every tuned list and constant, each with its source: AI domains, AI signals, canaries, sensitive files, identity rules, agent-loop numbers, sensor settings.
+| File | Job | Main names |
+|---|---|---|
+| `__main__.py` | Dispatch run, replay, tui, canaries and thaw. Wire the source and pipeline for the run command. | `main()` |
+| `settings.py` | Resolve sensor settings from flags, environment, TOML and defaults. | `resolve_settings()`, `load_settings()` |
+| `config.py` | Locate rule files in the configured directory or bundled config. | `config_path()` |
+| `events.py` | Define the records shared by event sources and the pipeline. | `ProcKey`, `Fork`, `Exec`, `Exit`, `FileOpen`, `Connect`, `Dns`, `EnvKey` |
+| `reader.py` | Parse Tracee lines, count malformed input and sort offline recordings. | `parse_event()`, `parse_lines()`, `replay()` |
+| `sources.py` | Select a source, stream Tracee or paced replay input, reorder events and filter PIDs. | `pick_source()`, `tracee_source()`, `replay_source()`, `reorder()`, `drop_pids()` |
+| `procsource.py` | Poll `/proc`, watch files with inotify and seed addresses for AI domains. | `proc_source()`, `InotifyCanaryWatch`, `seed_ai_domains()` |
+| `tree.py` | Track processes by PID and start time, keep parent links and derive identities from execs. | `ProcessTree.apply()`, `ProcessTree.chain()`, `ProcessTree.prune()`, `identity()` |
+| `netmap.py` | Attribute observed DNS answers to the process that received them. Include sensor-seeded addresses in lookups. | `NetMap.apply()`, `NetMap.names_for()`, `NetMap.seed()` |
+| `enroll.py` | Match AI signals and track which processes belong to each enrolled tree. | `Enrollment.observe()`, `Enrollment.root_of()`, `AiSignalRules` |
+| `behaviour.py` | Optionally enroll from workspace activity and retain recent events for scoring. | `Behaviour`, `load_behaviour()` |
+| `workspace_signal.py` | Identify candidate workspace reads and maintain recent workspace evidence. | `file_key()`, `WorkspaceEvidence` |
+| `loop_context.py` | Optionally adjust agent-loop evidence using recent workspace activity. | `LoopContext.adjust()` |
+| `canary.py` | Match watched decoy opens and report a label. Apply the allowlist outside enrolled trees. | `load_canary_rules()`, `CanaryWatch.observe()` |
+| `canaries_admin.py` | Plant, list and remove decoys tracked in a manifest. | `plant_canaries()`, `list_canaries()`, `remove_canaries()` |
+| `detectors/base.py` | Define the detector interface and its finding record. | `Detector`, `Finding` |
+| `detectors/taint.py` | Link sensitive file access with an AI connection in the same enrolled tree. | `TaintWatch.observe()`, `load_sensitive_rules()` |
+| `detectors/agent_loop.py` | Run CUSUM on counts of new processes per window in enrolled trees. | `AgentLoopDetector`, `load_agent_loop_config()` |
+| `detectors/lineage.py` | Score unusual parent-child identities with an optional fitted model. | `LineageDetector`, `LineageModel` |
+| `stats.py` | Provide median, median absolute deviation, robust z-score, CUSUM and Wilson interval math. | `median()`, `mad()`, `robust_z()`, `cusum_step()`, `wilson_interval()` |
+| `fusion.py` | Keep a per-tree ledger and turn enough decayed evidence into a detection. | `Ledger.add()`, `Ledger.evidence()`, `load_fusion_config()` |
+| `pipeline.py` | Coordinate the tree, enrollment, detectors, fusion and event building. Live callers can provide callbacks for model-header reads and response. | `Pipeline.feed()`, `Pipeline.tick()`, `Pipeline.snapshot()`, `default_detectors()` |
+| `wire_names.py` | Load the reporting allowlist and deployment key. Produce report-safe names. | `load_known()`, `load_key()`, `pseudonymise()` |
+| `report.py` | Build event payloads and check their field limits. | `build_event()`, `Evidence` |
+| `runner.py` | Drive the sensor loop, update policy, send heartbeats and log health. | `run()`, `PolicyState` |
+| `client.py` | Register, read policy, send heartbeats and flush queued event batches with backoff after failures. | `registration_info()`, `ServerClient`, `EventQueue.flush()` |
+| `response.py` | Freeze eligible processes when the live policy and local config allow it. Track them for thaw. | `Freezer.freeze()`, `Freezer.thaw_all()` |
+| `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
+| `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
+| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback, render snapshots and event payloads, and style the terminal UI. | `SentinelApp`, `agents_text()`, `evidence_text()`, `sent_text()` |
 
-Tools outside the sensor: `tools/scenarios.py` (records labelled runs in the VM), `tools/fakeai.py` (the fake AI endpoint). Scenarios: `eval/edr/scenarios/` (benign, AI-without-agent, agent-sim). VM: `dev/vm/`.
+## Configuration and tools
 
-## In flight (Mon 16 evening)
+The rule files in `edr/config/` cover AI signals and domains, decoys, sensitive file rules, process identities, wire identities and detector settings.
 
-| Task | Branch | Changes | State |
-|---|---|---|---|
-| T18b taint follow-ups | `edr/T18b-taint-followups` | `taint.py`, `sensitive.toml`, one line in `pipeline.py` | code `a2a4b70`; Marios reviews JUDGE-QA answers, then lands |
-| T33 per-process DNS | (tests committed) | `netmap.py`, `enroll.py`, `taint.py` | code after T18b |
-| T24 fusion | `edr/T24-fusion` | new `fusion.py` (evidence ledger: bits, half-life, threshold → `agent_detected`, `local_model`); `pipeline.py` wiring, detector factory, `forget` on taint/canary | tests; code after T33 |
-| T26 evaluation | (tests committed) | `tools/evaluate.py`: 60/20/20 split by session, detection rate with Wilson interval, false alarms per host-hour | code after T24 |
-| T25 compose | `edr/T25-compose` | `Dockerfile`, `compose.yaml`, demo overlay, README capability table | code being written |
-| T30 `/proc` source | `edr/T30-procsource` | new `procsource.py`, `pick_source`, `NetMap.seed`, `EnvKey` event, inotify canaries | tests; code after T33 |
-| T35 canary scenario | `edr/T35-canary-scenario` | agent-sim reads a real canary; `plant-canaries.sh` | code being written |
-| T36 hard negatives | `edr/T36-hardneg` | 5 new AI-without-agent scenarios with varied children | tests |
-| Lineage | not started | `detectors/lineage.py`: P(child \| parent, AI ancestor), bits per hop | card after the data (T36 batch) |
-
-## Suggested study order (pitch week)
-
-1. `events.py`, then `tree.py` (`apply`, `chain`, `identity`): everything else stands on these. JUDGE-QA: "The process tree", "Identity".
-2. `enroll.py`: why most processes are never scored.
-3. `canary.py`, then `detectors/taint.py`: the two detections that are certain and simple to explain. JUDGE-QA: "Taint-lite", "Taint follow-ups".
-4. `stats.py` + `detectors/agent_loop.py`: the math slide. JUDGE-QA: "The agent-loop detector".
-5. `fusion.py` (T24), lineage: how evidence adds up.
-6. `pipeline.py`, `runner.py`, `client.py`: how it runs live and survives a server outage.
-7. `tools/evaluate.py` (T26): where every number on the slides comes from.
-8. `compose.yaml` + README (T25, T30): what judges run, and why it needs no privileges.
-
-For each module: read its docstring (it says why it is built this way), then its test file's test names (one behaviour each), then the code.
+[edr/tools/scenarios.py](../tools/scenarios.py) runs labelled batches in the dev VM. [edr/tools/fakeai.py](../tools/fakeai.py) serves canned AI replies for recordings. [edr/tools/evaluate.py](../tools/evaluate.py) assigns splits and scores recordings. [edr/tools/score_of_record.py](../tools/score_of_record.py) checks frozen config hashes and applies the pre-registered ship rule. The broad AI-loop labels are listed in [eval/edr/LABELS.md](../../eval/edr/LABELS.md).
