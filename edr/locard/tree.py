@@ -87,6 +87,7 @@ class InterpreterRule:
     value_flags: frozenset[str]  # E36: short flags that take a value (-W, -I)
     inline_subcommands: frozenset[str]  # review: deno eval
     module_flag: str | None  # python's -m; None if the interpreter has none
+    long_value_flags: frozenset[str] = frozenset()  # long flags that always take a value
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ def load_identity_rules(path: str | Path) -> IdentityRules:
                 value_flags=frozenset(table.get("value_flags", [])),
                 inline_subcommands=frozenset(table.get("inline_subcommands", [])),
                 module_flag=table.get("module_flag"),
+                long_value_flags=frozenset(table.get("long_value_flags", [])),
             )
         )
     versioned = data.get("versioned_install")
@@ -192,9 +194,11 @@ def _what_it_runs(args: tuple[str, ...], rule: InterpreterRule) -> str | None:
 
         if arg.startswith("--"):
             # A long flag. "--eval=CODE" counts as "--eval" (E22).
-            if arg.split("=", 1)[0] in rule.inline_flags:
+            flag, equals, _ = arg.partition("=")
+            if flag in rule.inline_flags:
                 return None  # E17, E22: inline code -> bare interpreter
-            i += 1  # any other long flag; its value, if separate, is not a script
+            # Only a listed flag without "=" consumes the next argument.
+            i += 2 if not equals and flag in rule.long_value_flags else 1
             continue
 
         if arg.startswith("-"):
