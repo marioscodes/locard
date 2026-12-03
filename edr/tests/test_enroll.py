@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.enroll (T9: which process trees get scored)."""
+"""Tests for locard.enroll (T9: which process trees get scored)."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.canary import load_canary_rules
-from sentinel_edr.detectors.taint import load_sensitive_rules
-from sentinel_edr.enroll import Enrollment, Signal, load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, Dns, Fork, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import ProcessTree
+from locard.canary import load_canary_rules
+from locard.detectors.taint import load_sensitive_rules
+from locard.enroll import Enrollment, Signal, load_ai_signal_rules
+from locard.events import AnyEvent, Dns, Fork, ProcKey
+from locard.netmap import NetMap
+from locard.pipeline import Pipeline
+from locard.reader import replay
+from locard.tree import ProcessTree
 from tests.factories import connect, dns_answer, exec_, fork, open_
 from tests.recordings import meta_paths, recording_paths
 
@@ -553,7 +553,7 @@ def test_all_loaders_honour_config_env(tmp_path: Path, monkeypatch: pytest.Monke
         'taint_bits = 5\n\n[sensitive."tmp secret"]\npaths = ["~/tmp_secret.txt"]\nsource = "test"\n',
         encoding="utf-8",
     )
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(tmp_path))
+    monkeypatch.setenv("LOCARD_CONFIG", str(tmp_path))
 
     ai_rules = load_ai_signal_rules()
     canary_rules = load_canary_rules()
@@ -857,7 +857,7 @@ def test_local_ai_ports_have_sources():
 
 
 def test_reader_reads_at_most_8_bytes(tmp_path: Path):
-    from sentinel_edr.enroll import read_file_head
+    from locard.enroll import read_file_head
 
     large = tmp_path / "large.gguf"
     large.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 4096)
@@ -875,7 +875,7 @@ def test_read_file_head_fifo_returns_none(tmp_path: Path):
     import os
     import threading
 
-    from sentinel_edr.enroll import read_file_head
+    from locard.enroll import read_file_head
 
     fifo = tmp_path / "x.gguf"
     os.mkfifo(fifo)
@@ -922,7 +922,7 @@ def test_read_file_head_tty_does_not_become_ctty(tmp_path: Path):
         link.symlink_to(os.ttyname(slave_fd))
         script = (
             "import json, pathlib, sys; "
-            "from sentinel_edr.enroll import read_file_head; "
+            "from locard.enroll import read_file_head; "
             "res = read_file_head(sys.argv[1], 0, 8); "
             "stat_text = pathlib.Path('/proc/self/stat').read_text(encoding='ascii'); "
             "tty_nr = int(stat_text.rsplit(') ', 1)[1].split()[4]); "
@@ -951,7 +951,7 @@ def test_read_file_head_tty_does_not_become_ctty(tmp_path: Path):
 def test_read_file_head_never_opens_non_regular(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import os
 
-    import sentinel_edr.enroll as enroll
+    import locard.enroll as enroll
 
     link = tmp_path / "m.gguf"
     link.symlink_to("/dev/null")

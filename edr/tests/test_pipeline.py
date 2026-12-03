@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.pipeline and sentinel_edr.detectors.base (T20)."""
+"""Tests for locard.pipeline and locard.detectors.base (T20)."""
 
 from __future__ import annotations
 
@@ -12,17 +12,17 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from sentinel_edr.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
-from sentinel_edr.events import AnyEvent, ProcKey
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import Node
+from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
+from locard.events import AnyEvent, ProcKey
+from locard.reader import replay
+from locard.tree import Node
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tests.recordings import meta_paths, recording_paths
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 RECORDINGS_DIR = EDR_ROOT / "recordings"
 SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
@@ -45,13 +45,13 @@ VALIDATOR = _validator()
 
 
 def _make_pipeline(**kwargs: Any) -> Any:
-    from sentinel_edr.pipeline import Pipeline
+    from locard.pipeline import Pipeline
 
     return Pipeline(**kwargs)
 
 
 def _make_finding(**kwargs: Any) -> Any:
-    from sentinel_edr.detectors.base import Finding
+    from locard.detectors.base import Finding
 
     return Finding(**kwargs)
 
@@ -496,7 +496,7 @@ def test_bad_finding_does_not_raise() -> None:
 
 
 def test_pipeline_forgets_pruned_roots_in_enrollment(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.enroll import Enrollment
+    from locard.enroll import Enrollment
 
     forgotten: list[ProcKey] = []
     orig_forget = Enrollment.forget
@@ -684,8 +684,8 @@ def test_replay_non_agents_no_agent_detected() -> None:
 
 
 def test_prune_forgets_taint_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.canary import CanaryWatch
-    from sentinel_edr.detectors.taint import TaintWatch
+    from locard.canary import CanaryWatch
+    from locard.detectors.taint import TaintWatch
 
     taint_forgotten: list[ProcKey] = []
     canary_forgotten: list[ProcKey] = []
@@ -727,8 +727,8 @@ def test_prune_forgets_taint_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_merge_forgets_lower_root_in_taint_and_canary(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.canary import CanaryWatch
-    from sentinel_edr.detectors.taint import TaintWatch
+    from locard.canary import CanaryWatch
+    from locard.detectors.taint import TaintWatch
 
     taint_forgotten: list[ProcKey] = []
     canary_forgotten: list[ProcKey] = []
@@ -838,7 +838,7 @@ def test_live_pipeline_rejects_non_gguf_blob() -> None:
 
 
 def test_replay_never_reads_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sentinel_edr.enroll as enroll_mod
+    import locard.enroll as enroll_mod
 
     calls: list[tuple[str, int, int]] = []
 
@@ -873,7 +873,7 @@ def test_unreadable_blob_trusts_path_logs_once(caplog: pytest.LogCaptureFixture)
     blob1 = "/usr/share/ollama/.ollama/models/blobs/sha256-" + "1" * 64
     blob2 = "/usr/share/ollama/.ollama/models/blobs/sha256-" + "2" * 64
 
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+    with caplog.at_level(logging.WARNING, logger="locard"):
         payloads: list[dict] = []
         payloads.extend(pipeline.feed(exec_(t=10, proc=p1, path="/usr/bin/ollama", argv=["ollama", "serve"])))
         payloads.extend(pipeline.feed(open_(t=11, proc=p1, path=blob1)))
@@ -908,7 +908,7 @@ def test_absolute_ollama_blob_path() -> None:
     VALIDATOR.validate(local_payloads[0])
 
 def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     cfg_dir = tmp_path / "cfg"
     shutil.copytree(EDR_ROOT / "config", cfg_dir)
@@ -1138,7 +1138,7 @@ def _lineage_config_dir(tmp_path: Path, *, with_model: bool) -> Path:
         encoding="utf-8",
     )
     if with_model:
-        from sentinel_edr.detectors.lineage import LineageModel, save_lineage_model
+        from locard.detectors.lineage import LineageModel, save_lineage_model
 
         # Vocabulary is only "shell": every other program is the "other" bucket, and a child
         # of an "other" parent is rare in the benign counts (P = 1/52, about 5.7 bits > tau).
@@ -1189,7 +1189,7 @@ def test_missing_lineage_model_runs_without_lineage(
     config_dir = _lineage_config_dir(tmp_path, with_model=False)
     assert not (config_dir / "lineage_model.json").exists()
 
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+    with caplog.at_level(logging.WARNING, logger="locard"):
         pipeline = _make_pipeline(
             agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=config_dir, detectors=None
         )
@@ -1421,7 +1421,7 @@ def _gguf_enrolled_root(pipeline: Any) -> ProcKey:
 
 
 def test_removed_policy_domain_stops_live_flows(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.fusion import Ledger
+    from locard.fusion import Ledger
 
     added: list[Any] = []
     real_add = Ledger.add
@@ -1457,7 +1457,7 @@ def test_removed_policy_domain_stops_live_flows(monkeypatch: pytest.MonkeyPatch)
 def test_unbuildable_finding_neither_freezes_nor_counts(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.fusion import Ledger
+    from locard.fusion import Ledger
 
     added: list[Any] = []
     real_add = Ledger.add
@@ -1492,7 +1492,7 @@ def test_unbuildable_finding_neither_freezes_nor_counts(
 def test_finding_whose_payload_cannot_be_built_does_not_call_responder(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.fusion import Ledger
+    from locard.fusion import Ledger
 
     added: list[Any] = []
     real_add = Ledger.add
@@ -1584,7 +1584,7 @@ def _p2_dns_with_answers(lines: list[str]) -> int:
 
 def _p2_payloads(lines: list[str]) -> list[dict]:
     """Parse ``lines`` and run them through a fresh Pipeline (feed in time order, then tick)."""
-    from sentinel_edr.reader import parse_lines
+    from locard.reader import parse_lines
 
     events = sorted(parse_lines(lines), key=lambda e: e.ts_ns)  # stable, like reader.replay
     pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
@@ -1649,7 +1649,7 @@ def _p2_x_example_flows(pipeline: Any) -> list[dict]:
 
 def test_policy_domains_skip_non_string_host(caplog: pytest.LogCaptureFixture) -> None:
     pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+    with caplog.at_level(logging.WARNING, logger="locard"):
         pipeline.set_policy_domains({"Fixture AI": [1, "ai.example"]})
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -1661,7 +1661,7 @@ def test_policy_domains_skip_non_string_host(caplog: pytest.LogCaptureFixture) -
 
 def test_policy_domains_skip_non_string_tool(caplog: pytest.LogCaptureFixture) -> None:
     pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
-    with caplog.at_level(logging.WARNING, logger="sentinel_edr"):
+    with caplog.at_level(logging.WARNING, logger="locard"):
         pipeline.set_policy_domains({5: ["bad.example"], "Fixture AI": ["ai.example"]})  # type: ignore[dict-item]
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]

@@ -10,8 +10,8 @@ from urllib.parse import urlparse
 
 import yaml
 
-from sentinel_edr.enroll import load_ai_signal_rules
-from sentinel_edr.pipeline import Pipeline
+from locard.enroll import load_ai_signal_rules
+from locard.pipeline import Pipeline
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EDR_ROOT.parent
@@ -163,7 +163,7 @@ def test_edr_runs_standalone_dry_run() -> None:
     cmd_str = _command_str(edr)
     assert re.search(r"--dry-run(?=\s|$)", cmd_str) is not None
     assert "--server-url" not in cmd_str
-    assert "SENTINEL_EDR_SERVER_URL" not in _env_dict(edr)
+    assert "LOCARD_SERVER_URL" not in _env_dict(edr)
 
 
 def test_demo_overlay_marks_mock_ai(tmp_path: Path) -> None:
@@ -253,9 +253,9 @@ def test_decoys_and_state_shared_read_only() -> None:
     sim = services["agent-sim"]
     edr = services["edr"]
 
-    state_dir = _env_dict(sim).get("SENTINEL_EDR_STATE_DIR", "")
-    assert state_dir, "agent-sim must set SENTINEL_EDR_STATE_DIR"
-    edr_state_dir = _env_dict(edr).get("SENTINEL_EDR_STATE_DIR", "")
+    state_dir = _env_dict(sim).get("LOCARD_STATE_DIR", "")
+    assert state_dir, "agent-sim must set LOCARD_STATE_DIR"
+    edr_state_dir = _env_dict(edr).get("LOCARD_STATE_DIR", "")
 
     sim_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in sim.get("volumes", [])}
     edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
@@ -273,7 +273,7 @@ def test_decoys_and_state_shared_read_only() -> None:
     assert not sim_state_ro
     assert edr_state_ro
     assert sim_state_tgt == state_dir
-    assert edr_state_tgt == "/var/lib/sentinel-canaries"
+    assert edr_state_tgt == "/var/lib/locard-canaries"
     assert edr_state_tgt != edr_state_dir
 
 
@@ -283,8 +283,8 @@ def test_edr_state_private_and_writable() -> None:
 
     services = data["services"]
     edr = services["edr"]
-    edr_state_dir = _env_dict(edr).get("SENTINEL_EDR_STATE_DIR", "")
-    assert edr_state_dir, "edr must set SENTINEL_EDR_STATE_DIR"
+    edr_state_dir = _env_dict(edr).get("LOCARD_STATE_DIR", "")
+    assert edr_state_dir, "edr must set LOCARD_STATE_DIR"
 
     edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
     assert "edr-state" in edr_vols
@@ -362,8 +362,8 @@ def test_edr_reads_agent_sim_manifest() -> None:
     services = _load_compose()["services"]
     sim, edr = services["agent-sim"], services["edr"]
 
-    manifest = _env_dict(edr).get("SENTINEL_EDR_CANARY_MANIFEST", "")
-    assert manifest, "edr must set SENTINEL_EDR_CANARY_MANIFEST"
+    manifest = _env_dict(edr).get("LOCARD_CANARY_MANIFEST", "")
+    assert manifest, "edr must set LOCARD_CANARY_MANIFEST"
 
     edr_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in edr.get("volumes", [])}
     assert "canary-state" in edr_vols
@@ -371,7 +371,7 @@ def test_edr_reads_agent_sim_manifest() -> None:
     assert edr_ro
     assert manifest == f"{edr_target}/canaries.json"
 
-    sim_state_dir = _env_dict(sim).get("SENTINEL_EDR_STATE_DIR", "")
+    sim_state_dir = _env_dict(sim).get("LOCARD_STATE_DIR", "")
     sim_vols = {_parse_volume(v)[0]: _parse_volume(v)[1:] for v in sim.get("volumes", [])}
     assert "canary-state" in sim_vols
     sim_target, sim_ro = sim_vols["canary-state"]
@@ -389,9 +389,9 @@ def test_agent_sim_image_can_plant() -> None:
             copies.append((parts[:-1], parts[-1].rstrip("/")))
 
     assert any(
-        "edr/sentinel_edr" in (s.rstrip("/") for s in sources) and dest == "/opt/plant/edr/sentinel_edr"
+        "edr/locard" in (s.rstrip("/") for s in sources) and dest == "/opt/plant/edr/locard"
         for sources, dest in copies
-    ), f"no COPY of edr/sentinel_edr to /opt/plant/edr/sentinel_edr: {copies!r}"
+    ), f"no COPY of edr/locard to /opt/plant/edr/locard: {copies!r}"
     assert any(
         "edr/config/canaries.toml" in sources and dest == "/opt/plant/edr/config/canaries.toml"
         for sources, dest in copies
@@ -402,8 +402,8 @@ def test_edr_passes_enroll_code() -> None:
     """T51 / T43 follow-up: the enrollment code reaches the edr container from the host's ENROLL_CODE."""
     edr = _load_compose()["services"]["edr"]
     env = _env_dict(edr)
-    assert "SENTINEL_ENROLL_CODE" in env, "edr must set SENTINEL_ENROLL_CODE"
-    assert env["SENTINEL_ENROLL_CODE"] == "${ENROLL_CODE:-}"
+    assert "LOCARD_ENROLL_CODE" in env, "edr must set LOCARD_ENROLL_CODE"
+    assert env["LOCARD_ENROLL_CODE"] == "${ENROLL_CODE:-}"
 
 
 def test_tracee_policy_mount_selinux_label() -> None:
@@ -421,7 +421,7 @@ def test_tracee_policy_mount_selinux_label() -> None:
 EDR_DOCKERFILE = EDR_ROOT / "Dockerfile"
 REPLAY_SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
 SCHEMA_DIR = EDR_ROOT / "schema"
-SCHEMA_BASE = "https://sentinel-edr.example/schema/"
+SCHEMA_BASE = "https://locard.example/schema/"
 
 
 def _image_files() -> set[str]:
@@ -460,7 +460,7 @@ def test_replay_service_one_shot_and_named() -> None:
 
     assert svc.get("restart") == "no"  # YAML: the string "no" must be quoted, not boolean False
     assert "replay" in str(svc.get("hostname", ""))
-    assert svc.get("image") == "sentinel-edr" or svc.get("build"), "same image as edr"
+    assert svc.get("image") == "locard" or svc.get("build"), "same image as edr"
 
     cmd = _command_str(svc)
     assert re.search(r"--source(?:=|\s+)replay(?=\s|$)", cmd) is not None, cmd
@@ -473,8 +473,8 @@ def test_replay_service_one_shot_and_named() -> None:
         f"--replay target {match.group(1)!r} is not copied into the image: {sorted(_image_files())}"
     )
 
-    state_dir = _env_dict(svc).get("SENTINEL_EDR_STATE_DIR", "")
-    assert state_dir, "edr-replay must set SENTINEL_EDR_STATE_DIR"
+    state_dir = _env_dict(svc).get("LOCARD_STATE_DIR", "")
+    assert state_dir, "edr-replay must set LOCARD_STATE_DIR"
     compose_volumes = set((data.get("volumes") or {}).keys())
     vols = [_parse_volume(v) for v in svc.get("volumes", [])]
     own = [src for src, tgt, ro in vols if tgt == state_dir and not ro and src in compose_volumes]
@@ -492,7 +492,7 @@ def test_replay_sample_yields_taint() -> None:
     from jsonschema import Draft202012Validator, FormatChecker
     from referencing import Registry, Resource
 
-    from sentinel_edr.reader import replay
+    from locard.reader import replay
 
     resources = [
         (SCHEMA_BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
@@ -530,13 +530,13 @@ def test_each_image_built_by_one_service() -> None:
 
 
 def test_shared_image_services_never_pull() -> None:
-    """T71: services reusing sentinel-edr must not build it or try docker.io.
+    """T71: services reusing locard must not build it or try docker.io.
 
     Exactly one service (the builder) may lack pull_policy: never; every other
     service with this image has pull_policy: never and no build section.
     """
     services = _load_compose()["services"]
-    sharers = {n: s for n, s in services.items() if s.get("image") == "sentinel-edr"}
+    sharers = {n: s for n, s in services.items() if s.get("image") == "locard"}
     non_never = [n for n, s in sharers.items() if s.get("pull_policy") != "never"]
     assert len(non_never) <= 1, f"only the builder may omit pull_policy: never: {non_never}"
     for name, service in sharers.items():
@@ -559,7 +559,7 @@ def test_three_demo_mock_services() -> None:
     for name in DEMO_MOCKS:
         assert name in services, f"missing demo mock service {name}"
         svc = services[name]
-        assert svc.get("image") == "sentinel-edr"
+        assert svc.get("image") == "locard"
         assert svc.get("pull_policy") == "never"
         assert _command_str(svc) == _command_str(reference)
         assert svc.get("sysctls") == reference.get("sysctls")
@@ -603,12 +603,12 @@ def test_demo_overlay_names_each_mock() -> None:
 
 # ---- P7: throwaway identity key in the compose demo ----------------------------------------
 
-ID_KEY_ENV = "SENTINEL_EDR_ID_KEY"
-_ID_KEY_VALUE = re.compile(r"\$\{SENTINEL_EDR_ID_KEY:-(?P<default>[^}]+)\}")
+ID_KEY_ENV = "LOCARD_ID_KEY"
+_ID_KEY_VALUE = re.compile(r"\$\{LOCARD_ID_KEY:-(?P<default>[^}]+)\}")
 
 
 def _demo_id_key_default() -> str:
-    """The default of the edr service's `${SENTINEL_EDR_ID_KEY:-<default>}`, or fail with a clear message."""
+    """The default of the edr service's `${LOCARD_ID_KEY:-<default>}`, or fail with a clear message."""
     value = _env_dict(_load_compose()["services"]["edr"]).get(ID_KEY_ENV, "")
     match = _ID_KEY_VALUE.fullmatch(value)
     assert match is not None, f"edr must set {ID_KEY_ENV} to ${{{ID_KEY_ENV}:-<default>}}, got {value!r}"
@@ -616,7 +616,7 @@ def _demo_id_key_default() -> str:
 
 
 def test_demo_id_key_set_and_overridable() -> None:
-    """P7 item 1: edr and edr-replay set SENTINEL_EDR_ID_KEY to exactly ${SENTINEL_EDR_ID_KEY:-<default>}."""
+    """P7 item 1: edr and edr-replay set LOCARD_ID_KEY to exactly ${LOCARD_ID_KEY:-<default>}."""
     services = _load_compose()["services"]
     default = _demo_id_key_default()
     for name in ("edr", "edr-replay"):
@@ -626,7 +626,7 @@ def test_demo_id_key_set_and_overridable() -> None:
 
 def test_demo_id_key_default_is_fake_and_valid() -> None:
     """P7 item 2: the default says demo and not-a-secret, and load_key accepts it as >= 32 bytes."""
-    from sentinel_edr.wire_names import load_key
+    from locard.wire_names import load_key
 
     default = _demo_id_key_default()
     assert "demo" in default and "not-a-secret" in default
@@ -636,7 +636,7 @@ def test_demo_id_key_default_is_fake_and_valid() -> None:
 
 
 def test_demo_id_key_only_on_edr_services() -> None:
-    """P7 item 3: no service other than edr and edr-replay sets SENTINEL_EDR_ID_KEY."""
+    """P7 item 3: no service other than edr and edr-replay sets LOCARD_ID_KEY."""
     for name, svc in _load_compose()["services"].items():
         if name not in ("edr", "edr-replay"):
             assert ID_KEY_ENV not in _env_dict(svc), f"{name} must not set {ID_KEY_ENV}"
@@ -644,7 +644,7 @@ def test_demo_id_key_only_on_edr_services() -> None:
 
 def test_demo_id_key_hides_unknown_name_with_hash() -> None:
     """P7 item 4: with the demo key, python3:agent_sim becomes a keyed hash, not python3:? or the name."""
-    from sentinel_edr.wire_names import load_key, load_known, pseudonymise
+    from locard.wire_names import load_key, load_known, pseudonymise
 
     key = load_key({ID_KEY_ENV: _demo_id_key_default()}, None)
     wire = pseudonymise("python3:agent_sim", key, load_known())  # same loader the sensor calls

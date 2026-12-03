@@ -9,7 +9,7 @@ import tomllib
 
 import pytest
 
-from sentinel_edr.events import ProcKey
+from locard.events import ProcKey
 from tests.factories import exec_
 from tools.scenarios import (
     ScenarioMeta,

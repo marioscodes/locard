@@ -1,0 +1,133 @@
+"""P8: the project is renamed to Locard (package, console script, env prefix, names in text)."""
+
+from __future__ import annotations
+
+import importlib
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = EDR_ROOT.parent
+FROZEN_M0 = REPO_ROOT / "eval" / "edr" / "freeze-wed18" / "frozen" / "fallback" / "m0"
+
+# Byte-identical by decision (hashed by manifests, or recorded evidence): never scanned.
+NEVER_CHANGE_PREFIXES = ("eval/edr/freeze-wed18/", "eval/edr/samples/", "eval/edr/reports/")
+NEVER_CHANGE_SUFFIXES = (".ndjson",)
+# These two tests must spell the old names in order to forbid them.
+EXEMPT_FILES = ("edr/tests/test_rename.py", "edr/tests/test_docs.py")
+MAX_TEXT_BYTES = 2_000_000
+
+
+def _pyproject() -> dict:
+    return tomllib.loads((EDR_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _tracked_files() -> list[str]:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        pytest.skip(f"git is unavailable or this is not a git checkout: {exc}")
+    return [p for p in out.decode("utf-8").split("\0") if p]
+
+
+def _text(rel: str) -> str | None:
+    """Text of a tracked file, or None when it is missing, binary, huge or not UTF-8."""
+    path = REPO_ROOT / rel
+    try:
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_TEXT_BYTES:
+            return None
+        data = path.read_bytes()
+        if b"\0" in data:
+            return None
+        return data.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def test_locard_package_imports_and_old_dir_is_gone() -> None:
+    """P8 item 1: `import locard` and `locard.__main__` work; edr/sentinel_edr/ does not exist."""
+    assert importlib.import_module("locard") is not None
+    main_module = importlib.import_module("locard.__main__")
+    assert callable(main_module.main)
+    assert not (EDR_ROOT / "sentinel_edr").exists()
+    assert (EDR_ROOT / "locard").is_dir()
+
+
+def test_pyproject_uses_locard_names() -> None:
+    """P8 item 2: pyproject name and console script are `locard`, packages and package data start with locard."""
+    data = _pyproject()
+    assert data["project"]["name"] == "locard"
+    assert data["project"]["scripts"] == {"locard": "locard.__main__:main"}
+    setuptools = data["tool"]["setuptools"]
+    packages = setuptools["packages"]
+    assert packages, "no packages listed"
+    assert all(p == "locard" or p.startswith("locard.") for p in packages), packages
+    assert "locard._config" in packages
+    assert "locard._config" in setuptools["package-data"]
+    assert all(k.startswith("locard") for k in setuptools["package-data"])
+    assert all(k.startswith("locard") for k in setuptools.get("package-dir", {}))
+
+
+def test_no_old_names_in_tracked_text() -> None:
+    """P8 item 3: no tracked text file uses the old names; the word Sentinel stays in README.md and edr/docs/*.md."""
+    old_names = re.compile(r"sentinel_edr|sentinel-edr", re.IGNORECASE)
+    old_exact = re.compile(r"SENTINEL_|Sentinel EDR")
+    word = re.compile(r"\bSentinel\b")
+    offenders: list[str] = []
+    for rel in _tracked_files():
+        if rel.startswith(NEVER_CHANGE_PREFIXES) or rel.endswith(NEVER_CHANGE_SUFFIXES):
+            continue
+        if rel in EXEMPT_FILES:
+            continue
+        text = _text(rel)
+        if text is None:
+            continue
+        word_allowed = rel == "README.md" or (rel.startswith("edr/docs/") and rel.endswith(".md"))
+        for n, line in enumerate(text.splitlines(), 1):
+            if old_names.search(line) or old_exact.search(line):
+                offenders.append(f"{rel}:{n}: old name in: {line.strip()[:100]}")
+            elif not word_allowed and word.search(line):
+                offenders.append(f"{rel}:{n}: the word Sentinel outside README.md and edr/docs: {line.strip()[:100]}")
+    assert not offenders, f"{len(offenders)} offender(s)\n  " + "\n  ".join(offenders[:60])
+
+
+def test_readme_links_the_team_platform() -> None:
+    """P8 item 3: README.md links https://github.com/Dit-Commit/panopticon."""
+    readme = _text("README.md")
+    assert readme is not None, "README.md is missing or unreadable"
+    assert "https://github.com/Dit-Commit/panopticon" in readme
+
+
+def test_shipped_config_matches_frozen_copies() -> None:
+    """P8 item 4: each edr/config/*.toml with a frozen m0 copy parses to the same data (sensor.toml excepted)."""
+    pairs = [
+        (p, FROZEN_M0 / p.name)
+        for p in sorted((EDR_ROOT / "config").glob("*.toml"))
+        if p.name != "sensor.toml" and (FROZEN_M0 / p.name).is_file()
+    ]
+    assert pairs, "no shipped config file has a frozen copy; the path or the glob is wrong"
+    mismatched = [
+        p.name
+        for p, frozen in pairs
+        if tomllib.loads(p.read_text(encoding="utf-8")) != tomllib.loads(frozen.read_text(encoding="utf-8"))
+    ]
+    assert not mismatched, f"config data differs from the frozen copy: {mismatched}"
+
+
+def test_env_prefix_is_locard() -> None:
+    """P8 item 5: ENV_PREFIX is LOCARD_; LOCARD_TICK_S is read by the settings loader, SENTINEL_EDR_TICK_S is ignored."""
+    from locard import settings
+
+    assert settings.ENV_PREFIX == "LOCARD_"
+    default_tick = settings.load_settings([], {}, None).tick_s
+    got = settings.load_settings([], {"LOCARD_TICK_S": "7.5"}, None)
+    assert got.tick_s == 7.5
+    assert 7.5 != default_tick
+    ignored = settings.load_settings([], {"SENTINEL_EDR_TICK_S": "7.5"}, None)
+    assert ignored.tick_s == default_tick

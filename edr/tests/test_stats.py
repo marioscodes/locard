@@ -1,10 +1,10 @@
-"""Tests for sentinel_edr.stats (T23 card in docs/TASKS.md, E78)."""
+"""Tests for locard.stats (T23 card in docs/TASKS.md, E78)."""
 
 from __future__ import annotations
 
 import pytest
 
-from sentinel_edr.stats import cusum_step, mad, median, robust_z
+from locard.stats import cusum_step, mad, median, robust_z
 
 
 def test_median_odd_and_even() -> None:

@@ -908,9 +908,9 @@ def test_prospective_never_in_fit_or_tune_tune_agent_loop() -> None:
 def test_replay_lineage_follows_root_merges(tmp_path: Path) -> None:
     import shutil
 
-    from sentinel_edr.detectors.lineage import LineageModel, save_lineage_model
-    from sentinel_edr.pipeline import Pipeline
-    from sentinel_edr.reader import replay
+    from locard.detectors.lineage import LineageModel, save_lineage_model
+    from locard.pipeline import Pipeline
+    from locard.reader import replay
     from tests.factories import connect, dns_answer, exec_, fork
     from tests.test_lineage import BASE_TS, SEC, _to_tracee_line
 
@@ -1036,7 +1036,7 @@ def _tail_config(config_dir: Path, window_s: int) -> Path:
 
 
 def _observe_pipeline_ticks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    from sentinel_edr.pipeline import Pipeline
+    from locard.pipeline import Pipeline
 
     ticks: list[int] = []
     real_tick = Pipeline.tick
@@ -1050,8 +1050,8 @@ def _observe_pipeline_ticks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def test_replay_closes_last_window(tmp_path: Path) -> None:
-    from sentinel_edr.pipeline import Pipeline
-    from sentinel_edr.reader import replay
+    from locard.pipeline import Pipeline
+    from locard.reader import replay
 
     recording, meta = _write_tail_recording(tmp_path)
     config_dir = _tail_config(tmp_path / "config", window_s=5)
@@ -1081,7 +1081,7 @@ def test_replay_closes_last_window(tmp_path: Path) -> None:
 
 
 def test_tail_is_one_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.reader import replay
+    from locard.reader import replay
 
     recording, meta = _write_tail_recording(tmp_path)
     window_s = 5
@@ -1098,7 +1098,7 @@ def test_tail_is_one_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_tail_does_not_change_duration(tmp_path: Path) -> None:
-    from sentinel_edr.reader import replay
+    from locard.reader import replay
 
     recording, meta = _write_tail_recording(tmp_path)
     config_dir = _tail_config(tmp_path / "config", window_s=5)
@@ -1110,7 +1110,7 @@ def test_tail_does_not_change_duration(tmp_path: Path) -> None:
 
 
 def test_tail_uses_scored_config_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sentinel_edr.reader import replay
+    from locard.reader import replay
 
     recording, meta = _write_tail_recording(tmp_path)
     last_ns = replay(recording)[-1].ts_ns

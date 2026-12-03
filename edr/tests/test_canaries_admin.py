@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.__main__ import main
-from sentinel_edr.canary import load_canary_rules
+from locard.__main__ import main
+from locard.canary import load_canary_rules
 from tools.scenarios import RunSpec, plan
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +60,7 @@ def _tree_files(root: Path) -> dict[str, tuple[bytes, int]]:
 def test_plant_writes_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=3)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -99,7 +99,7 @@ def test_plant_skips_existing_file_and_says_so(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -120,7 +120,7 @@ def test_plant_skips_existing_file_and_says_so(
 def test_plant_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -141,7 +141,7 @@ def test_remove_deletes_only_matching_decoys(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=3)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -172,7 +172,7 @@ def test_remove_deletes_only_matching_decoys(
 def test_remove_never_touches_unlisted_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -194,7 +194,7 @@ def test_list_shows_planted(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -282,12 +282,12 @@ def test_wrapper_keeps_arguments(tmp_path: Path) -> None:
     s2 = tmp_path / "state_cli"
 
     env_wrapper = os.environ.copy()
-    env_wrapper["SENTINEL_EDR_CONFIG"] = str(cfg_dir)
-    env_wrapper["SENTINEL_EDR_STATE_DIR"] = str(s1)
+    env_wrapper["LOCARD_CONFIG"] = str(cfg_dir)
+    env_wrapper["LOCARD_STATE_DIR"] = str(s1)
 
     env_cli = os.environ.copy()
-    env_cli["SENTINEL_EDR_CONFIG"] = str(cfg_dir)
-    env_cli["SENTINEL_EDR_STATE_DIR"] = str(s2)
+    env_cli["LOCARD_CONFIG"] = str(cfg_dir)
+    env_cli["LOCARD_STATE_DIR"] = str(s2)
 
     p_wrapper = subprocess.run(
         ["bash", str(WRAPPER), "--home-root", str(d1), "dev", "agent"],
@@ -300,7 +300,7 @@ def test_wrapper_keeps_arguments(tmp_path: Path) -> None:
     assert p_wrapper.returncode == 0, p_wrapper.stderr
 
     p_cli = subprocess.run(
-        [sys.executable, "-m", "sentinel_edr", "canaries", "plant", "--home-root", str(d2), "dev", "agent"],
+        [sys.executable, "-m", "locard", "canaries", "plant", "--home-root", str(d2), "dev", "agent"],
         cwd=EDR_ROOT,
         env=env_cli,
         capture_output=True,
@@ -322,7 +322,7 @@ def test_plant_fails_before_writing_when_state_unwritable(
 
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=3)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "readonly_state"
@@ -346,7 +346,7 @@ def test_replant_replaces_entry_for_same_path(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -389,7 +389,7 @@ def test_corrupt_manifest_is_empty_with_warning(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     toml_path = _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -425,7 +425,7 @@ def test_remove_without_manifest_says_nothing_planted(
 def test_manifest_world_readable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     home_root = tmp_path / "home"
     state_dir = tmp_path / "state"
@@ -441,7 +441,7 @@ def test_plant_refuses_symlinked_parent(
 ) -> None:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=2)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
 
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -466,7 +466,7 @@ def test_plant_refuses_symlinked_parent(
 def _corrupt_manifest_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
     cfg_dir = tmp_path / "cfg"
     _write_canaries_toml(cfg_dir, count=3)
-    monkeypatch.setenv("SENTINEL_EDR_CONFIG", str(cfg_dir))
+    monkeypatch.setenv("LOCARD_CONFIG", str(cfg_dir))
     return tmp_path / "home", tmp_path / "state", tmp_path / "state" / "canaries.json"
 
 

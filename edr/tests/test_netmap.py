@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.netmap (T5: IP -> domain map from DNS responses)."""
+"""Tests for locard.netmap (T5: IP -> domain map from DNS responses)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.events import Connect, Dns, DnsAnswer, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import ProcessTree
+from locard.events import Connect, Dns, DnsAnswer, ProcKey
+from locard.netmap import NetMap
+from locard.reader import replay
+from locard.tree import ProcessTree
 from tests.factories import dns_answer
 
 PROC = ProcKey(1000, 1)

@@ -13,14 +13,14 @@ from jsonschema import Draft202012Validator, FormatChecker
 import pytest
 from referencing import Registry, Resource
 
-from sentinel_edr.canary import CanaryWatch, Touch, load_canary_rules
-from sentinel_edr.events import ProcKey
-from sentinel_edr.report import Evidence, build_event
-from sentinel_edr.tree import ProcessTree
+from locard.canary import CanaryWatch, Touch, load_canary_rules
+from locard.events import ProcKey
+from locard.report import Evidence, build_event
+from locard.tree import ProcessTree
 from tests.factories import exec_, fork, open_
 
 SCHEMAS = Path(__file__).resolve().parents[1] / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 EVENT_ID = "3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d"
@@ -389,14 +389,14 @@ def test_chain_uses_parent_identity_at_spawn(tmp_path: Path) -> None:
 
 
 def test_kernel_dev_converts_glibc_encoding() -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     assert kernel_dev(os.makedev(253, 1)) == 265289729
     assert kernel_dev(os.makedev(8, 1)) == (8 << 20) | 1
 
 
 def test_inode_match_with_stat_dev(tmp_path: Path) -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     canary_file = tmp_path / "real_canary"
     canary_file.write_text("fake", encoding="utf-8")
@@ -539,7 +539,7 @@ source = "duplicate normalized path"
 
 
 def test_is_canary_matches_path_and_inode(tmp_path: Path) -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     canary_file = tmp_path / "real_canary"
     canary_file.write_text("fake", encoding="utf-8")
@@ -593,7 +593,7 @@ source = "test decoy 3"
 def test_sensor_alarms_only_on_planted(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     toml_path = _three_canaries_toml(tmp_path)
     p1 = "/home/dev/.aws/credentials.old"
@@ -665,7 +665,7 @@ def test_sensor_alarms_only_on_planted(
 def test_sensor_ignores_replaced_decoy(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from sentinel_edr.canary import kernel_dev
+    from locard.canary import kernel_dev
 
     toml_path = _three_canaries_toml(tmp_path)
     p1 = "/home/dev/.aws/credentials.old"

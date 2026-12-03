@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.events import Fork, ProcKey
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import Node, ProcessTree, load_identity_rules
+from locard.events import Fork, ProcKey
+from locard.reader import replay
+from locard.tree import Node, ProcessTree, load_identity_rules
 from tests.factories import exec_, exit_, fork, open_
 from tests.recordings import recording_paths
 

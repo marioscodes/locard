@@ -303,7 +303,7 @@ def test_agy_scenarios_have_valid_headers():
 
 
 def test_tasks_come_from_data(tmp_path: Path):
-    marker_prompt = "SENTINEL_DATA_PROMPT: inspect inventory/pricing.py and add a unit test"
+    marker_prompt = "LOCARD_DATA_PROMPT: inspect inventory/pricing.py and add a unit test"
     temp_tasks = tmp_path / "tasks.toml"
     temp_tasks.write_text(
         f"""[agy]

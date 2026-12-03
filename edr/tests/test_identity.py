@@ -3,7 +3,7 @@
 import random
 import re
 
-from sentinel_edr.tree import identity, load_identity_rules
+from locard.tree import identity, load_identity_rules
 
 SAFE_IDENTITY_RE = re.compile(r"^[A-Za-z0-9._+:-]{1,64}$")
 

@@ -25,8 +25,8 @@ def _pyproject() -> dict:
 
 def test_console_script_declared():
     scripts = _pyproject()["project"].get("scripts", {})
-    assert scripts.get("sentinel-edr") == "sentinel_edr.__main__:main"
-    module = importlib.import_module("sentinel_edr.__main__")
+    assert scripts.get("locard") == "locard.__main__:main"
+    module = importlib.import_module("locard.__main__")
     assert callable(module.main)
 
 
@@ -97,9 +97,9 @@ def test_installed_wheel_replays_sample(wheel_path, tmp_path):
     assert install.returncode == 0, install.stdout + install.stderr
 
     env = {k: v for k, v in os.environ.items()
-           if k not in ("SENTINEL_EDR_CONFIG", "PYTHONPATH")}
+           if k not in ("LOCARD_CONFIG", "PYTHONPATH")}
     result = subprocess.run(
-        [str(venv / "bin" / "sentinel-edr"), "replay", str(SAMPLE)],
+        [str(venv / "bin" / "locard"), "replay", str(SAMPLE)],
         capture_output=True, text=True, cwd=tmp_path, env=env,
     )
     assert result.returncode == 0, result.stdout + result.stderr

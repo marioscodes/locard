@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.events import Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
-from sentinel_edr.reader import ReadStats, iso_to_ns, parse_lines, replay
+from locard.events import Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.reader import ReadStats, iso_to_ns, parse_lines, replay
 
 HDR = {
     "processId": 2120, "threadId": 2120, "parentProcessId": 2119,
@@ -162,7 +162,7 @@ def test_non_int_header_fields_are_bad_lines():
 def test_bad_timestamp_does_not_crash_live_source():
     import io
 
-    from sentinel_edr.sources import SourceStats, reorder, tracee_source
+    from locard.sources import SourceStats, reorder, tracee_source
 
     first = line("security_file_open", 1_000, OPEN_ARGS)
     bad = line("security_file_open", "2000", OPEN_ARGS)

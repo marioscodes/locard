@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from sentinel_edr.events import ProcKey
-from sentinel_edr.tree import ProcessTree
+from locard.events import ProcKey
+from locard.tree import ProcessTree
 from tests.factories import exec_, exit_, fork, open_
 
 SEC = 1_000_000_000

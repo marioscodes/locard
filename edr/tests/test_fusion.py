@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.fusion (T24 card in docs/TASKS.md, E73, E93)."""
+"""Tests for locard.fusion (T24 card in docs/TASKS.md, E73, E93)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr import report
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.events import ProcKey
-from sentinel_edr.fusion import FusionConfig, Ledger, load_fusion_config
+from locard import report
+from locard.detectors.base import Finding
+from locard.events import ProcKey
+from locard.fusion import FusionConfig, Ledger, load_fusion_config
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = EDR_ROOT / "config" / "fusion.toml"

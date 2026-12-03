@@ -1,13 +1,13 @@
-"""Tests for the terminal UI (T1c, tests 15-22): ``sentinel_edr tui <recording>``.
+"""Tests for the terminal UI (T1c, tests 15-22): ``locard tui <recording>``.
 
 These tests are the spec. The implementer must not edit them.
 
 Interface the tests assume
 --------------------------
-Module ``sentinel_edr.tui.app`` (the only place, with the rest of ``sentinel_edr/tui/``, that may
+Module ``locard.tui.app`` (the only place, with the rest of ``locard/tui/``, that may
 import Textual) provides::
 
-    SentinelApp(recording: Path, speed: float | None = 1.0, config_dir: Path | None = None)
+    LocardApp(recording: Path, speed: float | None = 1.0, config_dir: Path | None = None)
 
 a ``textual.app.App``. ``speed`` has the meaning of ``sources.replay_source``'s ``speed``:
 ``2.0`` replays at twice real time; ``None`` means "as fast as possible, never sleep" (the tests
@@ -33,7 +33,7 @@ within ~0.3 s):
 
 - ``replay_clock_ns: int | None``  ``ts_ns`` of the last ``iter_replay`` item processed;
                                    ``None`` before the first one.
-- ``snapshot: Snapshot | None``    the latest ``Pipeline.snapshot`` (``sentinel_edr.snapshot``).
+- ``snapshot: Snapshot | None``    the latest ``Pipeline.snapshot`` (``locard.snapshot``).
 - ``snapshot_ns: int | None``      the ``now_ns`` that ``snapshot`` was taken at.
 - ``payloads: list[dict]``         every payload emitted so far, in order (same dicts the
                                    pipeline returned).
@@ -49,13 +49,13 @@ One settable attribute:
 Keys: ``space`` toggles pause (the replay clock stops, ``#status`` says "paused"); ``q`` quits
 with return code 0 (or None).
 
-CLI: ``python -m sentinel_edr tui RECORDING [--speed X]``. Importing ``sentinel_edr.__main__``
-must not import Textual. If Textual is missing, ``tui`` prints ``pip install 'sentinel-edr[tui]'``
+CLI: ``python -m locard tui RECORDING [--speed X]``. Importing ``locard.__main__``
+must not import Textual. If Textual is missing, ``tui`` prints ``pip install 'locard[tui]'``
 to stderr and exits with code 2; ``replay`` is unaffected.
 
-Packaging: ``sentinel_edr.tui`` is in ``packages``, a ``tui`` extra lists ``textual``,
-``tui.tcss`` is declared as package data of ``sentinel_edr.tui``, and the wheel contains
-``sentinel_edr/tui/app.py`` and ``sentinel_edr/tui/tui.tcss``.
+Packaging: ``locard.tui`` is in ``packages``, a ``tui`` extra lists ``textual``,
+``tui.tcss`` is declared as package data of ``locard.tui``, and the wheel contains
+``locard/tui/app.py`` and ``locard/tui/tui.tcss``.
 """
 
 from __future__ import annotations
@@ -71,15 +71,15 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.reader import replay
-from sentinel_edr.replaying import iter_replay, replay_pipeline
+from locard.reader import replay
+from locard.replaying import iter_replay, replay_pipeline
 from tests.test_packaging import wheel_path  # noqa: F401  (P1 wheel fixture, reused by test 22)
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
 SIZE = (100, 30)  # the GIF size: what is cut off here is cut off in the README
 TIMEOUT_S = 40.0
-HINT = "pip install 'sentinel-edr[tui]'"
+HINT = "pip install 'locard[tui]'"
 
 
 # ---------------------------------------------------------------- helpers
@@ -88,9 +88,9 @@ HINT = "pip install 'sentinel-edr[tui]'"
 def _app_class():
     """The app class, or skip when Textual (or the implementation's Textual import) is missing."""
     pytest.importorskip("textual")
-    from sentinel_edr.tui.app import SentinelApp
+    from locard.tui.app import LocardApp
 
-    return SentinelApp
+    return LocardApp
 
 
 def _widget_text(widget) -> str:
@@ -129,7 +129,7 @@ def _run(coro_fn):
 
 
 def _reference_at(path: Path, now_ns: int):
-    """Independent replay through ``sentinel_edr.replaying``; its snapshot at ``now_ns``.
+    """Independent replay through ``locard.replaying``; its snapshot at ``now_ns``.
 
     ``iter_replay`` processes an item before yielding it, so first count the items with
     ``ts <= now_ns`` (throw-away pipeline), then replay exactly that many on a fresh one.
@@ -315,11 +315,11 @@ def test_19_q_exits_cleanly_and_the_end_of_a_replay_keeps_the_app_open():
 
 
 def _run_main_without_textual(*argv: str) -> subprocess.CompletedProcess[str]:
-    """Run ``sentinel_edr.__main__.main(argv)`` in a fresh interpreter where Textual is missing."""
+    """Run ``locard.__main__.main(argv)`` in a fresh interpreter where Textual is missing."""
     code = (
         "import sys\n"
         "sys.modules['textual'] = None  # any 'import textual...' now raises ImportError\n"
-        "from sentinel_edr.__main__ import main\n"
+        "from locard.__main__ import main\n"
         "raise SystemExit(main(sys.argv[1:]))\n"
     )
     env = {**os.environ, "PYTHONPATH": str(EDR_ROOT)}
@@ -343,7 +343,7 @@ def test_20_without_textual_tui_exits_2_with_hint_and_replay_still_works():
     simulated = _run_main_without_textual("replay", str(GIF_SAMPLE), "--json")
     assert simulated.returncode == 0, simulated.stderr
     normal = subprocess.run(
-        [sys.executable, "-m", "sentinel_edr", "replay", str(GIF_SAMPLE), "--json"],
+        [sys.executable, "-m", "locard", "replay", str(GIF_SAMPLE), "--json"],
         cwd=EDR_ROOT,
         capture_output=True,
         text=True,
@@ -357,7 +357,7 @@ def test_20_without_textual_tui_exits_2_with_hint_and_replay_still_works():
         [
             sys.executable,
             "-c",
-            "import sys; import sentinel_edr.__main__; "
+            "import sys; import locard.__main__; "
             "raise SystemExit(1 if 'textual' in sys.modules else 0)",
         ],
         cwd=EDR_ROOT,
@@ -366,7 +366,7 @@ def test_20_without_textual_tui_exits_2_with_hint_and_replay_still_works():
         text=True,
         check=False,
     )
-    assert probe.returncode == 0, "sentinel_edr.__main__ imports textual at import time"
+    assert probe.returncode == 0, "locard.__main__ imports textual at import time"
 
 
 def test_21_no_view_shows_severity_or_a_path_at_any_point_of_the_replay():
@@ -397,24 +397,24 @@ def test_21_no_view_shows_severity_or_a_path_at_any_point_of_the_replay():
 def test_22_tui_package_is_declared_and_ships_in_the_wheel(wheel_path):  # noqa: F811
     pyproject = tomllib.loads((EDR_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     setuptools = pyproject["tool"]["setuptools"]
-    assert "sentinel_edr.tui" in setuptools["packages"]
-    assert "tui.tcss" in setuptools["package-data"]["sentinel_edr.tui"]
+    assert "locard.tui" in setuptools["packages"]
+    assert "tui.tcss" in setuptools["package-data"]["locard.tui"]
     tui_extra = pyproject["project"]["optional-dependencies"]["tui"]
     assert any(req.lower().startswith("textual") for req in tui_extra)
     assert pyproject["project"]["dependencies"] == []  # Textual stays optional
 
     with zipfile.ZipFile(wheel_path) as zf:
         members = set(zf.namelist())
-    assert "sentinel_edr/tui/app.py" in members
-    assert "sentinel_edr/tui/tui.tcss" in members
+    assert "locard/tui/app.py" in members
+    assert "locard/tui/tui.tcss" in members
 
 
 def test_22_only_the_tui_package_imports_textual():
     pattern = re.compile(r"^\s*(?:from\s+textual\b|import\s+textual\b)", re.MULTILINE)
     offenders = [
         str(path.relative_to(EDR_ROOT))
-        for path in (EDR_ROOT / "sentinel_edr").rglob("*.py")
-        if "tui" not in path.relative_to(EDR_ROOT / "sentinel_edr").parts[:1]
+        for path in (EDR_ROOT / "locard").rglob("*.py")
+        if "tui" not in path.relative_to(EDR_ROOT / "locard").parts[:1]
         and pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []

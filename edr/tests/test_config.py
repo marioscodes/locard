@@ -1,4 +1,4 @@
-"""Lookup order of sentinel_edr.config.config_path (P1)."""
+"""Lookup order of locard.config.config_path (P1)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr import config
+from locard import config
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 

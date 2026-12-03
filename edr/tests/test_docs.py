@@ -131,11 +131,13 @@ _STALE_TERMS = [
     "Panopticon_Architecture",
     "server:8080",
     ":3000",
+    "sentinel_edr",
+    "SENTINEL_",
 ]
 
 
 def test_no_stale_references_in_docs() -> None:
-    """D1 item 2: no living doc mentions contract/, TASKS.md, HANDOFF.md, JUDGE-QA, the architecture page, server:8080 or :3000."""
+    """D1 item 2: no living doc mentions contract/, TASKS.md, HANDOFF.md, JUDGE-QA, the architecture page, server:8080, :3000, sentinel_edr or SENTINEL_."""
     offenders = [
         f"{_rel(p)}:{n}: {term!r} in: {line.strip()[:110]}"
         for p, n, line in _doc_lines()
@@ -202,17 +204,17 @@ def test_no_hardcoded_test_counts() -> None:
 
 def _cli_subcommands() -> set[str]:
     # main() builds the parser inline (no builder function), so read the add_parser calls.
-    src = (EDR_ROOT / "sentinel_edr" / "__main__.py").read_text(encoding="utf-8")
+    src = (EDR_ROOT / "locard" / "__main__.py").read_text(encoding="utf-8")
     names = set(re.findall(r"add_parser\(\s*[\"']([\w-]+)[\"']", src))
     assert names, "found no add_parser(...) calls in __main__.py; update this helper"
     return names
 
 
-_CLI_CALL = re.compile(r"(?:\bpython3?\s+-m\s+sentinel_edr|(?<![\w/.-])sentinel-edr)\s+(?P<sub>[^\s`|;&)>]+)")
+_CLI_CALL = re.compile(r"(?:\bpython3?\s+-m\s+locard|(?<![\w/.-])locard)\s+(?P<sub>[^\s`|;&)>]+)")
 
 
 def test_cli_subcommands_exist() -> None:
-    """D1 item 5: every `python -m sentinel_edr <sub>` or `sentinel-edr <sub>` names a real subcommand."""
+    """D1 item 5: every `python -m locard <sub>` or `locard <sub>` names a real subcommand."""
     known = _cli_subcommands()
     offenders = []
     for p, n, line in _doc_lines():
@@ -227,21 +229,21 @@ def test_cli_subcommands_exist() -> None:
 
 # ---------------------------------------------------------------- item 6
 
-_ENV_NAME = re.compile(r"\bSENTINEL_[A-Z0-9_]+\b")
+_ENV_NAME = re.compile(r"\bLOCARD_[A-Z0-9_]+\b")
 
 
 def _settings_env_names() -> set[str]:
-    """SENTINEL_EDR_<FIELD> for every field of the Settings dataclass (derived in settings.py)."""
-    src = (EDR_ROOT / "sentinel_edr" / "settings.py").read_text(encoding="utf-8")
+    """LOCARD_<FIELD> for every field of the Settings dataclass (derived in settings.py)."""
+    src = (EDR_ROOT / "locard" / "settings.py").read_text(encoding="utf-8")
     block = src.split("class Settings", 1)[1].split("\ndef ", 1)[0]
     fields = re.findall(r"^    ([a-z_][a-z0-9_]*)\s*:", block, re.MULTILINE)
-    return {f"SENTINEL_EDR_{f.upper()}" for f in fields}
+    return {f"LOCARD_{f.upper()}" for f in fields}
 
 
 def test_env_vars_in_docs_are_read() -> None:
-    """D1 item 6: every SENTINEL_* variable named in a living doc is read in sentinel_edr/ or compose.yaml."""
+    """D1 item 6: every LOCARD_* variable named in a living doc is read in locard/ or compose.yaml."""
     corpus = ""
-    for path in sorted((EDR_ROOT / "sentinel_edr").rglob("*")) + [EDR_ROOT / "compose.yaml"]:
+    for path in sorted((EDR_ROOT / "locard").rglob("*")) + [EDR_ROOT / "compose.yaml"]:
         if path.is_file():
             text = _read_text(path)
             if text:

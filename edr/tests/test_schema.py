@@ -13,7 +13,7 @@ Interface the implementer must follow (the tests below rely on it):
   `events-batch-response.schema.json`  only what the sensor reads (lenient)
 - Each schema file IS the payload schema at its top level (no `$defs/request` or
   `$defs/body` indirection to reach it): `event.schema.json` has top-level `properties`.
-- `$id` base is `https://sentinel-edr.example/schema/`; every schema's `$id` is that base
+- `$id` base is `https://locard.example/schema/`; every schema's `$id` is that base
   plus its file name, and `$ref`s between files are relative file names.
 - Examples: `edr/schema/examples/<schema-stem>.json`, where the stem is the file name
   without `.schema.json` (`examples/event.json`, `examples/events-batch.json`, ...), one
@@ -42,12 +42,12 @@ from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import ValidationError
 from referencing import Registry, Resource
 
-from sentinel_edr.report import Evidence, build_event
+from locard.report import Evidence, build_event
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIR = EDR_ROOT / "schema"
 EXAMPLES_DIR = SCHEMA_DIR / "examples"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 
 EXPECTED_SCHEMAS = (
     "event.schema.json",
@@ -351,7 +351,7 @@ def test_no_schema_defines_a_raw_content_property() -> None:
 
 # Built from parts so this file does not contain the needle itself.
 NEEDLE = "contr" + "act" + "/"
-CHECKED_DIRS = ("sentinel_edr", "tests", "tools", "config")
+CHECKED_DIRS = ("locard", "tests", "tools", "config")
 CHECKED_FILES = ("Dockerfile", "compose.yaml")
 
 

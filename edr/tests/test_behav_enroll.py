@@ -47,8 +47,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
 import tools.behav_enroll as behav_enroll
-from sentinel_edr.enroll import load_ai_signal_rules
-from sentinel_edr.events import AnyEvent, ProcKey
+from locard.enroll import load_ai_signal_rules
+from locard.events import AnyEvent, ProcKey
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tools.behav_enroll import (
     Params,
@@ -64,7 +64,7 @@ EDR_ROOT = Path(__file__).resolve().parents[1]
 AI_SIGNALS_PATH = EDR_ROOT / "config" / "ai_signals.toml"
 AI_DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
 SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://sentinel-edr.example/schema/"
+BASE = "https://locard.example/schema/"
 
 SEC = 10**9
 
@@ -533,7 +533,7 @@ def _agent_events(*, bursts: int, gap_ns: int) -> list[AnyEvent]:
         connect(t=3 * SEC, proc=root, addr="203.0.113.5", port=443),
         *_burst_children(root, bursts=bursts, gap_ns=gap_ns),
         # Evidence that crosses the fusion threshold once the tree is enrolled
-        # (taint 8 bits + canary 4 bits >= 10, see sentinel_edr/fusion.py docstring).
+        # (taint 8 bits + canary 4 bits >= 10, see locard/fusion.py docstring).
         open_(t=60 * SEC, proc=root, path="/home/dev/customers.csv"),
         open_(t=61 * SEC, proc=root, path="/home/dev/.aws/credentials.old"),
         connect(t=62 * SEC, proc=root, addr="203.0.113.5", port=443),

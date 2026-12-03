@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.detectors.agent_loop (T23 card in docs/TASKS.md)."""
+"""Tests for locard.detectors.agent_loop (T23 card in docs/TASKS.md)."""
 
 from __future__ import annotations
 
@@ -10,17 +10,17 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.detectors.agent_loop import (
+from locard.detectors.agent_loop import (
     AgentLoopConfig,
     AgentLoopDetector,
     load_agent_loop_config,
 )
-from sentinel_edr.detectors.base import Finding
-from sentinel_edr.enroll import AiSignalRules, Enrollment, load_ai_signal_rules
-from sentinel_edr.events import Dns, ProcKey
-from sentinel_edr.netmap import NetMap
-from sentinel_edr.reader import replay
-from sentinel_edr.tree import Node, ProcessTree
+from locard.detectors.base import Finding
+from locard.enroll import AiSignalRules, Enrollment, load_ai_signal_rules
+from locard.events import Dns, ProcKey
+from locard.netmap import NetMap
+from locard.reader import replay
+from locard.tree import Node, ProcessTree
 from tests.factories import exec_, fork, open_
 from tests.recordings import meta_paths, recording_paths
 

@@ -1,4 +1,4 @@
-"""Tests for sentinel_edr.replaying (T1a): the replay driver shared by `replay` and the TUI.
+"""Tests for locard.replaying (T1a): the replay driver shared by `replay` and the TUI.
 
 Interface these tests assume:
 
@@ -20,16 +20,16 @@ from pathlib import Path
 
 import pytest
 
-from sentinel_edr.__main__ import (
+from locard.__main__ import (
     REPLAY_AGENT_ID,
     REPLAY_POLICY_VERSION,
     TICK_INTERVAL_NS,
     _replay_file,
 )
-from sentinel_edr.detectors.agent_loop import AgentLoopDetector
-from sentinel_edr.pipeline import Pipeline
-from sentinel_edr.reader import replay
-from sentinel_edr.replaying import iter_replay, replay_pipeline
+from locard.detectors.agent_loop import AgentLoopDetector
+from locard.pipeline import Pipeline
+from locard.reader import replay
+from locard.replaying import iter_replay, replay_pipeline
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = EDR_ROOT.parent / "eval" / "edr" / "samples"

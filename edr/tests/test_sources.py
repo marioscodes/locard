@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from sentinel_edr.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
-from sentinel_edr.reader import read_events
-from sentinel_edr.settings import Settings
-from sentinel_edr.sources import SourceStats, drop_pids, pick_source, reorder, replay_source, tracee_source
-from sentinel_edr.tree import ProcessTree
+from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.reader import read_events
+from locard.settings import Settings
+from locard.sources import SourceStats, drop_pids, pick_source, reorder, replay_source, tracee_source
+from locard.tree import ProcessTree
 from tests.factories import exec_, exit_, fork, open_
 from tests.recordings import recording_paths
 
@@ -156,7 +156,7 @@ def test_cli_tracee_flags_parsed(
     wait_s: float,
     max_age_s: float | None,
 ) -> None:
-    import sentinel_edr.__main__ as main_mod
+    import locard.__main__ as main_mod
 
     captured: list[Settings] = []
     source_calls: list[dict[str, Any]] = []
