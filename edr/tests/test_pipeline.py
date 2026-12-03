@@ -1606,6 +1606,10 @@ def test_pipeline_survives_malformed_stream() -> None:
         _p2_mutated(valid, "security_file_open", set_arg("inode", [1])),
         _p2_mutated(valid, "security_file_open", set_arg("inode", True)),
         _p2_mutated(valid, "security_file_open", lambda raw, args: raw.__setitem__("processName", 5)),
+        _p2_mutated(
+            valid, "security_socket_connect",
+            lambda raw, args: args["remote_addr"]["value"].__setitem__("sin_port", "https"),
+        ),
     ]
     # One malformed line before each valid line (round robin), so every kind meets live state.
     mixed: list[str] = []
