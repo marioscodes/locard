@@ -34,7 +34,7 @@ tick_s = 1.0
 eof_drain_s = 60
 
 # Heartbeat interval in seconds (POST /api/agents/{id}/heartbeat).
-# Source: T22 card and contract/schemas/policy.schema.json (heartbeat_seconds minimum: 30).
+# Source: T22 card.
 heartbeat_s = 30
 
 # Per-request HTTP timeout in seconds so a stalled server cannot freeze the single-threaded loop.

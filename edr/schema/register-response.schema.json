@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-edr.example/schema/register-response.schema.json",
+  "title": "Registration response",
+  "description": "Registration fields the sensor stores after a successful register call.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["agent_id", "token", "hash_key", "policy_version"],
+  "properties": {
+    "agent_id": { "$ref": "event.schema.json#/$defs/uuid" },
+    "token": { "type": "string" },
+    "hash_key": { "type": "string" },
+    "policy_version": { "type": "integer", "minimum": 1 }
+  }
+}

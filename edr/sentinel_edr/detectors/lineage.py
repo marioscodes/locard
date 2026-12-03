@@ -64,7 +64,7 @@ SHELL_IDENTITIES: frozenset[str] = frozenset({"bash", "sh", "dash", "zsh"})
 SHELL_BUCKET = "shell"
 OTHER_BUCKET = "other"
 
-# From contract/schemas/common.schema.json, evidence_item.detail.maxLength (E34).
+# Evidence detail limit in edr/schema/event.schema.json (E34).
 MAX_DETAIL_CHARS = 120
 
 _PARAM_NAMES = ("tau", "min_edges", "weight")

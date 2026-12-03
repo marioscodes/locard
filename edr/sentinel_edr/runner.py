@@ -59,7 +59,7 @@ HEALTH_LOG_INTERVAL_S = 60.0
 DRY_RUN_AGENT_ID = "00000000-0000-4000-8000-000000000000"
 DEFAULT_POLICY_VERSION = 1
 
-# contract/schemas/common.schema.json $defs.policy_mode. Until the server says otherwise the
+# Modes in edr/schema/policy.schema.json. Until the server says otherwise the
 # sensor assumes "monitor", so nothing is frozen by default (E106 (c)).
 POLICY_MODES = frozenset({"monitor", "warn", "redact", "block"})
 DEFAULT_POLICY_MODE = "monitor"

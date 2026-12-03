@@ -55,7 +55,7 @@ log = logging.getLogger(__name__)
 
 NS_PER_SECOND = 1_000_000_000
 
-# From contract/schemas/agent-event.schema.json, process_chain.maxItems (E19).
+# Process chain limit in edr/schema/event.schema.json (E19).
 MAX_CHAIN_LENGTH = 16
 
 # E59: longest allowed sensitive label, matching canary.py (chosen limit, unverified).

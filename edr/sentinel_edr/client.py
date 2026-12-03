@@ -6,9 +6,8 @@
     queue.put(event)            # event dicts built by the event builder
     queue.flush(client)         # sends queued events in batches of up to 50; never blocks
 
-The EDR reports like every other sensor (`contract/openapi.yaml`, tag `sensor`). The server
-is the only place that assigns severity, so this module only delivers events. Why it is
-built this way:
+The EDR's JSON payloads are described in `edr/schema/`. The server assigns severity to
+the events this module delivers. Why it is built this way:
 
 - **The sensor never waits for the server (E53).** The sensor is one loop: read Tracee, send
   the heartbeat, flush the queue, take turns. If `send()` slept and retried until the server
@@ -24,16 +23,14 @@ built this way:
   (200, or 400). A failed batch is sent again later, unchanged. If the server stored a batch
   but the answer got lost, that sends those events a second time. That is harmless: the
   server inserts with `ON CONFLICT event_id DO NOTHING` and counts them as `duplicates`
-  (openapi, POST /api/events). So "at least once" here means "exactly once" in the database.
+  (POST /api/events). So "at least once" here means "exactly once" in the database.
   The queue's size bound is the only place events are lost while the server is down.
 - **Rejected events are dropped, not retried.** A 200 lists events that failed the server's
   validation in `rejected[]`. Sending the same bytes again would fail the same way forever and
-  block every event behind them, so they are logged and dropped (the contract says the same:
-  events-batch.schema.json, response description). A 400 means the whole batch was refused,
-  for the same kind of reason, so the whole batch is dropped and logged.
-- **A 401 re-registers once per attempt.** The contract says a sensor whose token is unknown registers
-  again (openapi, `Unauthorized`). Re-registering with the same hostname and os_user gives the
-  same agent_id with a new token, so queued events stay valid. If the re-register itself
+  block every event behind them, so they are logged and dropped. A 400 means the whole batch
+  was refused, for the same kind of reason, so the whole batch is dropped and logged.
+- **A 401 re-registers once per attempt.** Re-registering with the same hostname and os_user
+  gives the same agent_id with a new token, so queued events stay valid. If the re-register itself
   fails (say a 503), the attempt fails like any other and the next flush tries again.
 - **The token is a secret.** It goes only into the `Authorization: Bearer` header and the state
   file (mode 0600). It is never logged and never put into an exception message: errors carry
@@ -75,16 +72,15 @@ log = logging.getLogger(__name__)
 BACKOFF_START_S = 1.0
 BACKOFF_MAX_S = 60.0
 
-# At most 50 events per POST /api/events. Source: contract/schemas/events-batch.schema.json
-# (request maxItems: 50).
+# At most 50 events per POST /api/events, as specified by edr/schema/events-batch.schema.json.
 MAX_BATCH = 50
 
 # Default in-memory queue size. Source: the T8 card (EventQueue max_events default). Sized by
 # judgement (unverified): ~10k events of ~1 KB is ~10 MB, a few hours of a busy laptop's alerts.
 DEFAULT_MAX_EVENTS = 10_000
 
-# Limits from the contract: register-request.schema.json (hostname maxLength 128,
-# os_version maxLength 64, agent_version pattern ^\d+\.\d+\.\d+$).
+# Limits in edr/schema/register-request.schema.json (hostname up to 128 characters,
+# os_version up to 64 characters, agent_version in x.y.z form).
 HOSTNAME_MAX = 128
 OS_VERSION_MAX = 64
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
@@ -181,9 +177,9 @@ class ServerClient:
     def heartbeat(self, queue_depth: int) -> int:
         """POST the heartbeat and return the server's policy_version.
 
-        If it is higher than the cached one, the caller should call `policy()` (contract,
-        heartbeat.schema.json). Tried once (plus one re-register on 401); a failure raises
-        ClientError and the caller simply tries again at the next heartbeat.
+        The caller checks the returned version for changes and fetches `policy()` as needed.
+        A failed request raises ClientError and the caller tries again at the next heartbeat.
+        The client re-registers and repeats the request once on 401.
         """
         reg = self._require_registration()
         body = {"status": "ok", "sent_at": _utc_now_iso(self._clock), "queue_depth": queue_depth}
@@ -255,8 +251,8 @@ class ServerClient:
     def _batch_result(self, events: list[dict[str, Any]], answer: Any) -> BatchResult | None:
         """Turn a 200 answer into a BatchResult, logging every rejected event.
 
-        Returns None if the body does not match events-batch.schema.json (response): then we
-        cannot tell what the server stored, so the caller keeps the batch.
+        Returns None if the response lacks the counts or event IDs the client needs from
+        edr/schema/events-batch-response.schema.json. The caller then keeps the batch.
         """
         if not isinstance(answer, dict):
             return None
@@ -445,7 +441,7 @@ def registration_info(
     passwd_path: Path = Path("/etc/passwd"),
     os_release_path: Path = Path("/etc/os-release"),
 ) -> dict[str, Any]:
-    """The body of POST /api/agents/register for this host (register-request.schema.json).
+    """Build the POST /api/agents/register body described in edr/schema/register-request.schema.json.
 
     `os_user` is the value from the config file, if there is one (E41).
     In a container, pass the host's files (e.g. a bind-mounted /etc/passwd); the container's

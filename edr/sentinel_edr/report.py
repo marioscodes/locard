@@ -1,7 +1,7 @@
 """Build `agent-event` payloads for the server.
 
 What: `build_event` turns one detection (who, when, the process chain and the
-evidence) into a dict that matches `contract/schemas/agent-event.schema.json`.
+evidence) into a dict that matches `edr/schema/event.schema.json`.
 `Evidence` is one reason for the detection.
 
 Why it is built this way:
@@ -42,54 +42,50 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-# From contract/schemas/common.schema.json, $defs.evidence_item.properties.detector.enum.
+# Detector names in edr/schema/event.schema.json (evidence items).
 DETECTORS: frozenset[str] = frozenset(
     {"agent_loop", "lineage", "taint", "canary", "model_load"}
 )
 
-# From contract/schemas/common.schema.json, $defs.edr_event_type.enum
-# (the event types only the EDR sensor sends).
+# Event types in edr/schema/event.schema.json.
 EDR_EVENT_TYPES: frozenset[str] = frozenset(
     {"agent_detected", "taint_flow", "canary_touch", "local_model"}
 )
 
-# The two values of contract/schemas/common.schema.json $defs.action_taken that the EDR
-# sensor can honestly report: it logs, or it froze the agent (E106 (f)).
+# Actions in edr/schema/event.schema.json. The sensor logs or freezes the agent (E106 (f)).
 EDR_ACTIONS: frozenset[str] = frozenset({"logged", "blocked"})
 
-# From contract/schemas/common.schema.json, $defs.evidence_item.properties.detail.maxLength (E34).
+# Evidence detail limit in edr/schema/event.schema.json (E34).
 MAX_DETAIL_CHARS = 120
 
-# From contract/schemas/agent-event.schema.json, $defs.body.properties.evidence.maxItems.
+# Evidence item limit in edr/schema/event.schema.json.
 MAX_EVIDENCE_ITEMS = 8
 
-# From contract/schemas/agent-event.schema.json, $defs.body.properties.process_chain.maxItems.
+# Process chain limit in edr/schema/event.schema.json.
 # The tree (T3) cuts longer chains to the 16 nearest the process first (E19).
 MAX_CHAIN_LENGTH = 16
 
-# From contract/schemas/agent-event.schema.json, $defs.body.properties.process_chain.items
-# (minLength 1, maxLength 128). E38.
+# Process name length limits in edr/schema/event.schema.json (E38).
 MIN_CHAIN_ENTRY_CHARS = 1
 MAX_CHAIN_ENTRY_CHARS = 128
 
-# From contract/schemas/common.schema.json, $defs.ai_tool_name (minLength 1, maxLength 64).
+# Tool name length limits in edr/schema/event.schema.json.
 MIN_AI_TOOL_CHARS = 1
 MAX_AI_TOOL_CHARS = 64
 
-# From contract/schemas/common.schema.json, $defs.domain (pattern ^[a-z0-9.-]+$, maxLength 253).
+# Domain characters and length limit in edr/schema/event.schema.json.
 DOMAIN_PATTERN = re.compile(r"[a-z0-9.-]{1,253}")
 
-# From contract/schemas/common.schema.json, $defs.uuid (pattern; lowercase hex only).
+# Lowercase UUID form in edr/schema/event.schema.json.
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-# From contract/schemas/agent-event.schema.json, $defs.body.properties.policy_version (minimum 1).
+# Minimum policy version in edr/schema/event.schema.json.
 MIN_POLICY_VERSION = 1
 
 NS_PER_SECOND = 1_000_000_000
 NS_PER_MILLISECOND = 1_000_000
 
-# contract/schemas/common.schema.json, $defs.timestamp has format "date-time"
-# (RFC 3339), whose year is exactly four digits, so years 1000-9999 only (review).
+# The timestamp in edr/schema/event.schema.json uses a four-digit year from 1000 to 9999.
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ONE_SECOND = timedelta(seconds=1)
 MIN_EPOCH_SECONDS = (datetime(1000, 1, 1, tzinfo=timezone.utc) - EPOCH) // ONE_SECOND
@@ -101,7 +97,7 @@ class Evidence:
     """One reason the sensor sent an event.
 
     `bits` is how much this detector moved the evidence total (log2 of a
-    likelihood ratio, per the contract's description of evidence_item).
+    likelihood ratio).
     `detail` is a short human-readable label: never a path, file contents or
     prompt text (E34; detectors are responsible for this).
     """
@@ -114,8 +110,7 @@ class Evidence:
         if self.detector not in DETECTORS:
             raise ValueError(f"unknown detector {self.detector!r}")
         # bool is a subclass of int in Python, so it is excluded by name.
-        # common.schema.json, $defs.evidence_item.properties.bits is "number";
-        # NaN and infinity are not valid JSON numbers (E38).
+        # edr/schema/event.schema.json requires a JSON number for bits (E38).
         if isinstance(self.bits, bool) or not isinstance(self.bits, (int, float)):
             raise ValueError(f"evidence bits must be a number, got {self.bits!r}")
         if not math.isfinite(self.bits):
@@ -198,8 +193,7 @@ def build_event(
         )
     if domain is not None and DOMAIN_PATTERN.fullmatch(domain) is None:
         raise ValueError(f"domain {domain!r} does not match the contract's domain pattern")
-    # The contract requires ai_tool and domain on taint_flow
-    # (agent-event.schema.json, $defs.body.allOf, the taint_flow rule). E38.
+    # edr/schema/event.schema.json requires ai_tool and domain on taint_flow (E38).
     if event_type == "taint_flow" and (ai_tool is None or domain is None):
         raise ValueError("taint_flow needs both ai_tool and domain")
 

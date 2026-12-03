@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinel-edr.example/schema/event.schema.json",
+  "title": "Sensor event",
+  "description": "One detection emitted by the Linux sensor.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "agent_id",
+    "occurred_at",
+    "event_type",
+    "process",
+    "process_chain",
+    "evidence",
+    "action_taken",
+    "policy_version"
+  ],
+  "properties": {
+    "event_id": { "$ref": "#/$defs/uuid" },
+    "agent_id": { "$ref": "#/$defs/uuid" },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "maxLength": 24
+    },
+    "event_type": {
+      "enum": ["agent_detected", "taint_flow", "canary_touch", "local_model"]
+    },
+    "process": {
+      "$ref": "#/$defs/process_name",
+      "description": "The last process in process_chain."
+    },
+    "process_chain": {
+      "description": "Process names ordered from oldest ancestor to the reported process.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/process_name" }
+    },
+    "evidence": {
+      "description": "The strongest signals first, ordered by bits.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["detector", "bits", "detail"],
+        "properties": {
+          "detector": {
+            "enum": ["agent_loop", "lineage", "taint", "canary", "model_load"]
+          },
+          "bits": {
+            "description": "Contribution to the evidence score in log base 2 units.",
+            "type": "number"
+          },
+          "detail": {
+            "description": "Short human-readable signal label.",
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "action_taken": { "enum": ["logged", "blocked"] },
+    "policy_version": { "type": "integer", "minimum": 1 },
+    "ai_tool": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "not": { "pattern": "[^a-z0-9.-]" }
+    }
+  },
+  "if": { "properties": { "event_type": { "const": "taint_flow" } } },
+  "then": { "required": ["ai_tool", "domain"] },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "maxLength": 36
+    },
+    "process_name": { "type": "string", "minLength": 1, "maxLength": 128 }
+  }
+}

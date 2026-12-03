@@ -240,7 +240,7 @@ class Pipeline:
         found: dict[str, str] = {}
         for tool, hosts in domains.items():
             # A bad entry is skipped with one warning; valid entries still work. The 64-char cap
-            # is maxLength of ai_tool_name in contract/schemas/common.schema.json (checked).
+            # is the ai_tool length limit in edr/schema/event.schema.json.
             if not isinstance(tool, str) or not tool or len(tool) > 64 or not isinstance(hosts, (list, tuple)):
                 log.warning("pipeline: skipping malformed policy domain entry %r", str(tool)[:64])
                 continue
