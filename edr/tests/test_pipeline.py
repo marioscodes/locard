@@ -387,7 +387,7 @@ def test_replay_all_payloads_validate() -> None:
 
 
 def test_canary_open_not_passed_to_taint(tmp_path: Path) -> None:
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml"):
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "identity.toml"):
         shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
     (tmp_path / "canaries.toml").write_text(
         """\
@@ -1218,7 +1218,7 @@ CANARY_LABEL = "aws_credentials_backup"
 
 def _mock_ai_config(tmp_path: Path) -> Path:
     """A config dir whose AI domains also list ``mock-ai`` (the demo overlay, E74)."""
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "canaries.toml"):
+    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "canaries.toml", "identity.toml"):
         shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
     with open(tmp_path / "ai_domains.toml", "a", encoding="utf-8") as f:
         f.write('\n[domains."mock-ai"]\nvendor = "MockAI"\nsource = "test: demo overlay (E74)"\n')
