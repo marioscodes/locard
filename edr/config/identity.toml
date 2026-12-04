@@ -16,6 +16,9 @@
 #                       the next argument when nothing is attached (-W ignore), as
 #                       CPython's getopt does. Its value is never read as a script,
 #                       a module or an inline flag
+#   long_value_flags    optional long flags that always take a value. The value
+#                       follows '=' in the same argument or takes the next argument.
+#                       The scan skips the value even if it is '--' or '-'.
 #   inline_subcommands  subcommands whose arguments are code (deno eval) -> bare
 #   module_flag         optional; the flag that runs a module by name (python -m)
 #
@@ -95,6 +98,14 @@ inline_flags = ["-e", "--eval", "-p", "--print"]
 # "-C condition, --conditions=condition". Whether node accepts the value
 # attached (-rdotenv/config): unverified.
 value_flags = ["-r", "-C"]
+# source: local node v22.22.2 --help shows only the '=' form for the value.
+# "-r, --require=... CommonJS module to preload (option can be repeated)"
+# "--import=... ES module to preload (option can be repeated)"
+# "--loader, --experimental-loader=... use the specified module as a custom loader"
+# "-C, --conditions=... additional user conditions for conditional exports and imports"
+# Node.js v22 docs "Command-line API" also show "--require module".
+# Both '=' and separate values worked locally for all five flags. Sure.
+long_value_flags = ["--require", "--import", "--experimental-loader", "--loader", "--conditions"]
 
 [interpreter.perl]
 # source: E18.
@@ -134,6 +145,10 @@ suffixes = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
 # source: Bun docs "bun run": -e/--eval and -p/--print. Unverified against
 # a recording.
 inline_flags = ["-e", "--eval", "-p", "--print"]
+# source: Bun docs "Bun Runtime" (https://bun.com/docs/runtime) shows
+# "--preload string" and "Import a module before Bun loads other modules."
+# Unverified locally.
+long_value_flags = ["--preload"]
 
 [interpreter.deno]
 # source: E18.
@@ -146,3 +161,8 @@ suffixes = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
 inline_flags = []
 # source: Deno docs "deno eval": the arguments after it are code. Sure.
 inline_subcommands = ["eval"]
+# source: Deno docs (https://docs.deno.com/runtime/fundamentals/configuration/)
+# "Use the --config flag to point at a different file."
+# source: Deno docs (https://docs.deno.com/runtime/fundamentals/modules/)
+# "--import-map import_map.json". Both flags unverified locally.
+long_value_flags = ["--config", "--import-map"]

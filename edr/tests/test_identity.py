@@ -2,7 +2,11 @@
 
 import random
 import re
+from pathlib import Path
 
+from locard.config import config_path
+from locard.events import Exec
+from locard.reader import replay
 from locard.tree import identity, load_identity_rules
 
 SAFE_IDENTITY_RE = re.compile(r"^[A-Za-z0-9._+:-]{1,64}$")
@@ -430,3 +434,93 @@ def test_rules_come_from_data(tmp_path):
 
 def test_known_limitation_rcfile():
     assert identity("/usr/bin/bash", ("bash", "--rcfile", "/tmp/rc", "-c", "ls")) == "bash:rc"
+
+
+# --- P12: long flags that take a value ---
+
+NODE = "/usr/bin/node"
+P12_FLAGS = (
+    "--require", "--import", "--experimental-loader", "--loader",
+    "--conditions", "--preload", "--config", "--import-map",
+)
+
+
+# P12 item 1
+def test_node_require_value_is_not_the_script():
+    assert identity(NODE, ("node", "--require", "/opt/hook.js", "/opt/x/claude")) == "node:claude"
+
+
+# P12 item 2
+def test_node_import_value_is_not_the_script():
+    assert identity(NODE, ("node", "--import", "./instrument.mjs", "/opt/x/claude")) == "node:claude"
+
+
+# P12 item 3
+def test_node_loader_flags_value_is_not_the_script():
+    argv = ("node", "--experimental-loader", "./loader.mjs", "/opt/x/claude")
+    assert identity(NODE, argv) == "node:claude"
+    assert identity(NODE, ("node", "--loader", "./loader.mjs", "/opt/x/claude")) == "node:claude"
+
+
+# P12 item 4
+def test_node_import_then_bare_name_is_bare_interpreter():
+    assert identity(NODE, ("node", "--import", "./h.mjs", "claude")) == "node"
+
+
+# P12 item 5
+def test_node_import_equals_form_still_one_argument():
+    assert identity(NODE, ("node", "--import=./h.mjs", "/opt/x/claude")) == "node:claude"
+
+
+# P12 item 6
+def test_node_unlisted_long_flag_is_unchanged():
+    assert identity(NODE, ("node", "--max-old-space-size=4096", "/opt/x/claude.js")) == "node:claude"
+    assert identity(NODE, ("node", "--max-old-space-size", "4096", "/opt/x/claude.js")) == "node:claude"
+
+
+# P12 item 7
+def test_node_value_flag_as_last_argument_is_bare():
+    assert identity(NODE, ("node", "--require")) == "node"
+
+
+# P12 item 8
+def test_node_value_flag_takes_double_dash_as_its_value():
+    assert identity(NODE, ("node", "--import", "--", "/opt/x/claude.js")) == "node:claude"
+
+
+# P12 item 9
+def test_node_inline_and_short_value_flags_unchanged():
+    assert identity(NODE, ("node", "--eval=console.log(1)", "/opt/x/claude.js")) == "node"
+    assert identity(NODE, ("node", "-r", "dotenv/config", "/opt/x/claude.js")) == "node:claude"
+
+
+# P12 item 10
+def test_custom_rules_long_value_flags_from_data(tmp_path):
+    base = '[interpreter.x]\nnames = ["x"]\nsuffixes = [".js"]\n'
+    with_key = tmp_path / "with.toml"
+    with_key.write_text(base + 'long_value_flags = ["--hook"]\n')
+    without_key = tmp_path / "without.toml"
+    without_key.write_text(base)
+    argv = ("x", "--hook", "./a.js", "./b.js")
+    assert identity("/usr/bin/x", argv, rules=load_identity_rules(with_key)) == "x:b"
+    assert identity("/usr/bin/x", argv, rules=load_identity_rules(without_key)) == "x:a"
+
+
+# P12 item 11
+def test_shipped_rules_list_node_long_value_flags():
+    rules = load_identity_rules(config_path("identity.toml"))
+    node = next(r for r in rules.interpreters if "node" in r.names)
+    assert node.long_value_flags
+    assert all(flag.startswith("--") for flag in node.long_value_flags)
+
+
+# P12 item 12
+def test_committed_samples_use_no_listed_long_value_flag():
+    # If this fails, a sample uses a flag the card now skips: report it, do not edit.
+    samples = Path(__file__).resolve().parents[2] / "eval" / "edr" / "samples"
+    paths = sorted(samples.glob("*.ndjson"))
+    assert paths
+    for path in paths:
+        for event in replay(path):
+            if isinstance(event, Exec):
+                assert not set(P12_FLAGS) & set(event.argv), (path.name, event.argv)
