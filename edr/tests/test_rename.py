@@ -104,19 +104,49 @@ def test_readme_links_the_team_platform() -> None:
     assert "https://github.com/Dit-Commit/panopticon" in readme
 
 
+# Keys added to shipped configs after the evaluation freeze (option 1, Marios, 4 Dec 2026).
+# Each entry: file -> dotted key paths, with the reason and the evidence that no scored
+# recording is affected. Anything else that differs from the frozen copy still fails.
+POST_FREEZE_KEYS: dict[str, tuple[str, ...]] = {
+    # P12 / audit A3-1: long flags that take a value. None of the listed flags appears as an
+    # argument in any Tracee recording (round 1 and 2 held-out, fit/tune archive): 0 hits.
+    "identity.toml": (
+        "interpreter.node.long_value_flags",
+        "interpreter.bun.long_value_flags",
+        "interpreter.deno.long_value_flags",
+    ),
+}
+
+
+def _pop_key(data: dict, dotted: str) -> bool:
+    """Remove ``a.b.c`` from nested ``data``; return whether it was there."""
+    *parents, last = dotted.split(".")
+    for part in parents:
+        data = data.get(part)
+        if not isinstance(data, dict):
+            return False
+    return data.pop(last, None) is not None
+
+
 def test_shipped_config_matches_frozen_copies() -> None:
-    """P8 item 4: each edr/config/*.toml with a frozen m0 copy parses to the same data (sensor.toml excepted)."""
+    """P8 item 4: each edr/config/*.toml with a frozen m0 copy parses to the same data
+    (sensor.toml excepted), apart from the declared POST_FREEZE_KEYS."""
     pairs = [
         (p, FROZEN_M0 / p.name)
         for p in sorted((EDR_ROOT / "config").glob("*.toml"))
         if p.name != "sensor.toml" and (FROZEN_M0 / p.name).is_file()
     ]
     assert pairs, "no shipped config file has a frozen copy; the path or the glob is wrong"
-    mismatched = [
-        p.name
-        for p, frozen in pairs
-        if tomllib.loads(p.read_text(encoding="utf-8")) != tomllib.loads(frozen.read_text(encoding="utf-8"))
-    ]
+    mismatched = []
+    for p, frozen in pairs:
+        shipped_data = tomllib.loads(p.read_text(encoding="utf-8"))
+        frozen_data = tomllib.loads(frozen.read_text(encoding="utf-8"))
+        for key in POST_FREEZE_KEYS.get(p.name, ()):
+            # A declared key must really be new: present in shipped, absent from frozen.
+            assert _pop_key(shipped_data, key), f"{p.name}: declared key {key} is not in the shipped file"
+            assert not _pop_key(frozen_data, key), f"{p.name}: declared key {key} was already frozen"
+        if shipped_data != frozen_data:
+            mismatched.append(p.name)
     assert not mismatched, f"config data differs from the frozen copy: {mismatched}"
 
 

@@ -237,6 +237,8 @@ Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export
 
 After scoring and before the freeze (Thu 19), three fixes landed that do not change the scored detectors: T73 (`6626304`) makes the reader skip records with invalid integer header fields and lets replay retry queued events at end of input within a time limit; T74 (`4e311e4`) keeps protected children out of the freezer's rescan and makes the `/proc` sensitive-file watch require a read; T75 (`08d8043`) thaws a frozen agent before that end-of-input retry, so a sensor killed during that retry does not leave an agent stopped.
 
+After the freeze, the shipped configuration differs from the scored one in one place: `long_value_flags` in [`identity.toml`](config/identity.toml) (audit A3-1), so that `node --import ./hook.mjs claude.js` is named after `claude.js`, not the hook. None of the listed flags appears as an argument in any scored recording, so no scored identity changes. The declared differences are checked by `tests/test_rename.py`.
+
 ## Research (not shipped): vendor-blind detection (B31)
 
 Everything above detects agents partly through known AI domains and key names. B31 asked whether an agent can be found **without knowing the vendor**, from behaviour alone: a process that reads several source files, starts short child branches and opens its own connection, followed by the shipped agent-loop CUSUM. It is **off by default and not part of the shipped config**. Rules were locked before the data they were tested on existed (E167), and each was scored once on a fresh held-out round of 76 runs (seeds 40001-49999; s40601 excluded as an incomplete recording, E169). Counts are runs, with Wilson 95% intervals.
