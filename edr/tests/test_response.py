@@ -944,3 +944,235 @@ def test_rescan_still_stops_unknown_new_child(tmp_path: Path) -> None:
     res = freezer.freeze(target, tree, enroll)
     assert (202, signal.SIGSTOP) in calls
     assert ProcKey(202, _T74_EPOCH_BASE + _t74_boot(202)) in res.stopped
+
+
+# --- P11: freeze writes the ledger before it stops --------------------------------------------
+
+_P11_TARGET = ProcKey(200, 20)
+_P11_CHILD = ProcKey(201, 21)  # in the tree, child of the target
+_P11_FOUND = ProcKey(202, 22)  # only visible to the /proc rescan (not in the tree)
+
+
+def _p11_scenario(
+    state_path: Path,
+    *,
+    with_rescan_find: bool = True,
+    child_start_mismatch: bool = False,
+) -> tuple[Any, Any, Any, Any, list[tuple[int, int]]]:
+    """Return (freezer, tree, enroll, stats, signal-call log). Signals are fakes; nothing real is sent."""
+    tree, netmap, enroll = _new_enrollment()
+    _step(
+        tree,
+        netmap,
+        enroll,
+        exec_(t=20, proc=_P11_TARGET, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]),
+    )
+    _enroll_via_dns(tree, netmap, enroll, _P11_TARGET, t=21)
+    _step(tree, netmap, enroll, fork(t=22, parent=_P11_TARGET, child=_P11_CHILD))
+    _step(tree, netmap, enroll, exec_(t=23, proc=_P11_CHILD, path="/usr/bin/bash", argv=["bash"]))
+
+    child_start = 21 + (5_000_000_000 if child_start_mismatch else 0)
+    # A reused PID: its parent is outside the target's subtree, so the rescan cannot pick it up
+    # under its new start time either.
+    child_ppid = 999 if child_start_mismatch else 200
+    stats: dict[int, tuple[int, int]] = {200: (1, 20), 201: (child_ppid, child_start)}
+    if with_rescan_find:
+        stats[202] = (201, 22)
+    calls: list[tuple[int, int]] = []
+    freezer = _make_freezer(
+        _default_cfg(),
+        state_path,
+        send_signal=lambda pid, sig: calls.append((pid, sig)),
+        read_stat=stats.get,
+        list_pids=lambda: list(stats),
+        own_pid=FAKE_SENSOR_PID,
+    )
+    return freezer, tree, enroll, stats, calls
+
+
+def _p11_ledger(state_path: Path) -> set[tuple[int, int]]:
+    return {(int(p), int(s)) for p, s in json.loads(state_path.read_text(encoding="utf-8"))}
+
+
+def _p11_fail_writes_from(monkeypatch: pytest.MonkeyPatch, first_failing_call: int) -> list[int]:
+    """Make Freezer._write_state raise OSError from its Nth call on (1-based).
+
+    Monkeypatching the writer is the simplest way to fail one specific write: the real one is
+    atomic (temp file + os.replace), so a read-only directory would fail the first write too.
+    """
+    from locard.response import Freezer
+
+    real = Freezer._write_state
+    count = [0]
+
+    def flaky(self: Any, entries: Any) -> None:
+        count[0] += 1
+        if count[0] >= first_failing_call:
+            raise OSError("disk full (test)")
+        real(self, entries)
+
+    monkeypatch.setattr(Freezer, "_write_state", flaky)
+    return count
+
+
+# P11 item 1
+def test_unwritable_state_path_sends_no_signal(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    blocker = tmp_path / "state"
+    blocker.write_text("i am a file, not a directory", encoding="utf-8")
+    freezer, tree, enroll, _, calls = _p11_scenario(blocker / "frozen.json")
+
+    with caplog.at_level(logging.WARNING):
+        res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert calls == []
+    assert res.blocked is False
+    assert res.stopped == ()
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+# P11 item 2
+def test_ledger_holds_each_key_before_its_sigstop(tmp_path: Path) -> None:
+    state_path = tmp_path / "frozen.json"
+    freezer, tree, enroll, stats, _ = _p11_scenario(state_path)
+    seen_at_stop: dict[int, bool] = {}
+
+    def send(pid: int, sig: int) -> None:
+        if sig == signal.SIGSTOP:
+            # Read the file from disk at the moment the signal goes out.
+            ledger_pids = {p for p, _ in _p11_ledger(state_path)} if state_path.exists() else set()
+            seen_at_stop[pid] = pid in ledger_pids
+
+    freezer._send_signal = send
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    assert set(seen_at_stop) == {200, 201, 202}  # target, tree descendant, rescan find
+    assert seen_at_stop == {200: True, 201: True, 202: True}
+
+
+# P11 item 3
+def test_rescan_write_failure_stops_there_and_returns_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "frozen.json"
+    freezer, tree, enroll, _, calls = _p11_scenario(state_path)
+    _p11_fail_writes_from(monkeypatch, 2)  # write 1 (plan) works, write 2 (rescan find) fails
+
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    assert set(res.stopped) == {_P11_TARGET, _P11_CHILD}
+    assert {pid for pid, _ in calls} == {200, 201}  # the rescan candidate 202 got no SIGSTOP
+    assert {(200, 20), (201, 21)} <= _p11_ledger(state_path)
+
+
+# P11 item 4
+def test_ledger_drops_planned_keys_that_were_not_stopped(tmp_path: Path) -> None:
+    state_path = tmp_path / "frozen.json"
+    freezer, tree, enroll, _, calls = _p11_scenario(
+        state_path, with_rescan_find=False, child_start_mismatch=True
+    )
+
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    assert res.stopped == (_P11_TARGET,)
+    assert [pid for pid, _ in calls] == [200]
+    assert _p11_ledger(state_path) == {(200, 20)}  # (201, 21) was planned but not stopped
+
+
+# P11 item 5
+def test_prune_write_failure_still_returns_stopped_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "frozen.json"
+    freezer, tree, enroll, _, _ = _p11_scenario(state_path)
+    _p11_fail_writes_from(monkeypatch, 3)  # plan and rescan-find writes work, the final prune fails
+
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    assert set(res.stopped) == {_P11_TARGET, _P11_CHILD, _P11_FOUND}
+    assert {(200, 20), (201, 21), (202, 22)} <= _p11_ledger(state_path)
+
+
+# P11 item 6
+@pytest.mark.parametrize("failure", ["unwritable", "rescan_write", "prune_write"])
+def test_thaw_continues_every_pid_that_was_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    if failure == "unwritable":
+        (tmp_path / "state").write_text("a file", encoding="utf-8")
+        state_path = tmp_path / "state" / "frozen.json"
+    else:
+        state_path = tmp_path / "frozen.json"
+    freezer, tree, enroll, _, calls = _p11_scenario(state_path)
+
+    with monkeypatch.context() as m:
+        if failure != "unwritable":
+            _p11_fail_writes_from(m, 2 if failure == "rescan_write" else 3)
+        freezer.freeze(_P11_TARGET, tree, enroll)  # writer is restored when this block ends
+
+    stopped_pids = {pid for pid, sig in calls if sig == signal.SIGSTOP}
+    calls.clear()
+    freezer.thaw_all()
+
+    assert {pid for pid, sig in calls if sig == signal.SIGCONT} == stopped_pids
+
+
+# P11 item 7
+def test_existing_ledger_entries_survive_a_new_freeze(tmp_path: Path) -> None:
+    state_path = tmp_path / "frozen.json"
+    state_path.write_text(json.dumps([[500, 50]]), encoding="utf-8")  # key A, another freeze
+    freezer, tree, enroll, _, _ = _p11_scenario(state_path)
+
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    ledger = _p11_ledger(state_path)
+    assert (500, 50) in ledger
+    assert {(200, 20), (201, 21), (202, 22)} <= ledger
+
+
+# P11 item 8
+@pytest.mark.parametrize("content", [b"garbage", b'{"200": 20}'], ids=["garbage", "json-object"])
+def test_unreadable_ledger_blocks_freeze_and_is_not_overwritten(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: bytes
+) -> None:
+    state_path = tmp_path / "frozen.json"
+    state_path.write_bytes(content)
+    freezer, tree, enroll, _, calls = _p11_scenario(state_path)
+
+    with caplog.at_level(logging.WARNING):
+        res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert calls == []
+    assert res.blocked is False
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert state_path.read_bytes() == content
+
+
+# P11 item 8
+@pytest.mark.parametrize("content", [b"garbage", b'{"200": 20}'], ids=["garbage", "json-object"])
+def test_thaw_leaves_unreadable_ledger_untouched(tmp_path: Path, content: bytes) -> None:
+    state_path = tmp_path / "frozen.json"
+    state_path.write_bytes(content)
+    freezer, _, _, _, calls = _p11_scenario(state_path)
+
+    assert freezer.thaw_all() == []
+    assert calls == []
+    assert state_path.read_bytes() == content
+
+
+# P11 item 9
+def test_missing_ledger_file_still_freezes_normally(tmp_path: Path) -> None:
+    state_path = tmp_path / "frozen.json"
+    assert not state_path.exists()
+    freezer, tree, enroll, _, calls = _p11_scenario(state_path)
+
+    res = freezer.freeze(_P11_TARGET, tree, enroll)
+
+    assert res.blocked is True
+    assert set(res.stopped) == {_P11_TARGET, _P11_CHILD, _P11_FOUND}
+    assert {pid for pid, _ in calls} == {200, 201, 202}
+    assert _p11_ledger(state_path) == {(200, 20), (201, 21), (202, 22)}
