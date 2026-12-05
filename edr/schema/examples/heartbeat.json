@@ -1,5 +1,12 @@
 {
   "status": "ok",
   "sent_at": "2026-12-03T08:31:15Z",
-  "queue_depth": 1
+  "queue_depth": 1,
+  "health": {
+    "events_dropped_queue": 0,
+    "events_dropped_batch": 0,
+    "events_rejected": 0,
+    "bad_lines": 0,
+    "proc_errors": 0
+  }
 }

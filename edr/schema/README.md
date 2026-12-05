@@ -9,7 +9,7 @@ Each JSON Schema uses draft 2020-12 and describes a complete JSON payload.
 | `events-batch-response.schema.json` | Accepted and duplicate counts, plus the list of rejected events. |
 | [register-request.schema.json](register-request.schema.json) | Host and sensor metadata sent to `POST /api/agents/register`. A nonblank `LOCARD_ENROLL_CODE` adds `enroll_code` (P6). |
 | `register-response.schema.json` | Agent ID, credentials, and policy version saved by the sensor. |
-| `heartbeat.schema.json` | Status, timestamp, and queue depth sent to the heartbeat endpoint. |
+| `heartbeat.schema.json` | Status, timestamp, queue depth, and cumulative health counters sent to the heartbeat endpoint. |
 | `heartbeat-response.schema.json` | Policy version returned by the heartbeat endpoint. |
 | `policy.schema.json` | Effective policy version, mode, and AI tool domains read by the sensor. |
 
