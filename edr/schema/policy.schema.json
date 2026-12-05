@@ -8,7 +8,7 @@
   "required": ["policy_version", "mode", "ai_tool_domains"],
   "properties": {
     "policy_version": { "type": "integer", "minimum": 1 },
-    "mode": { "enum": ["monitor", "warn", "redact", "block"] },
+    "mode": { "enum": ["monitor", "block"] },
     "ai_tool_domains": {
       "description": "Domain lists keyed by AI tool name.",
       "type": "object",

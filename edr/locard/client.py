@@ -85,6 +85,9 @@ DEFAULT_MAX_EVENTS = 10_000
 # os_version up to 64 characters, agent_version in x.y.z form).
 HOSTNAME_MAX = 128
 OS_VERSION_MAX = 64
+# W1 register schema limits for the kernel release and collector version.
+KERNEL_MAX = 64
+COLLECTOR_VERSION_MAX = 64
 # Longest enrollment code the register schema allows (P6). A longer value is a config error,
 # so registration_info() refuses it instead of cutting it.
 ENROLL_CODE_MAX = 256
@@ -450,6 +453,9 @@ def registration_info(
     env: Mapping[str, str] = os.environ,
     passwd_path: Path = Path("/etc/passwd"),
     os_release_path: Path = Path("/etc/os-release"),
+    collector_source: str = "tracee",
+    collector_version: str | None = None,
+    uname_release: Callable[[], str] = platform.release,
 ) -> dict[str, Any]:
     """Build the POST /api/agents/register body described in edr/schema/register-request.schema.json.
 
@@ -460,13 +466,26 @@ def registration_info(
     enroll_code = env.get("LOCARD_ENROLL_CODE", "").strip()
     if len(enroll_code) > ENROLL_CODE_MAX:
         raise ClientError(f"LOCARD_ENROLL_CODE is longer than {ENROLL_CODE_MAX} characters")
+    kernel = uname_release()[:KERNEL_MAX]
+    version = "unknown"
+    if collector_source == "proc":
+        version = kernel
+    elif collector_source == "tracee" and collector_version:
+        version = collector_version
     info = {
+        "schema_version": 2,
         "kind": "edr",
         "hostname": socket.gethostname()[:HOSTNAME_MAX] or "unknown-host",
         "os": "linux",
-        "os_version": _os_version(os_release_path),
+        "os_version": _os_version(os_release_path, kernel),
         "agent_version": _agent_version(),
         "os_user": os_user or env.get("LOCARD_OS_USER") or _lowest_human_user(passwd_path),
+        "collector": {
+            "source": collector_source,
+            "name": "procfs" if collector_source == "proc" else "tracee",
+            "version": version[:COLLECTOR_VERSION_MAX],
+        },
+        "kernel": kernel,
     }
     if enroll_code:
         info["enroll_code"] = enroll_code
@@ -496,7 +515,7 @@ def _lowest_human_user(passwd_path: Path) -> str:
     return best_name
 
 
-def _os_version(os_release_path: Path) -> str:
+def _os_version(os_release_path: Path, kernel: str) -> str:
     """'Ubuntu 24.04.1 LTS (6.8.0-45-generic)', cut to the contract's 64 characters.
 
     The name is PRETTY_NAME from os-release (man 5 os-release); the part in brackets is the
@@ -511,7 +530,7 @@ def _os_version(os_release_path: Path) -> str:
                 break
     except OSError:
         pass  # no os-release: keep "Linux"
-    return f"{pretty} ({platform.release()})"[:OS_VERSION_MAX]
+    return f"{pretty} ({kernel})"[:OS_VERSION_MAX]
 
 
 def _agent_version() -> str:

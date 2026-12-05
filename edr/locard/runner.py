@@ -63,7 +63,7 @@ DEFAULT_POLICY_VERSION = 1
 
 # Modes in edr/schema/policy.schema.json. Until the server says otherwise the
 # sensor assumes "monitor", so nothing is frozen by default (E106 (c)).
-POLICY_MODES = frozenset({"monitor", "warn", "redact", "block"})
+POLICY_MODES = frozenset({"monitor", "block"})
 DEFAULT_POLICY_MODE = "monitor"
 
 
@@ -81,10 +81,13 @@ class PolicyState:
 def _register_with_backoff(
     client: ServerClient,
     stop: Callable[[], bool],
+    *,
+    collector_source: str = "tracee",
 ) -> Registration | None:
     """Register with exponential backoff (1 -> 60 s) until success or ``stop()``."""
     delay = BACKOFF_START_S
-    info = registration_info()
+    # The pinned Tracee image tag is not visible to the sensor, so its version is unknown.
+    info = registration_info(collector_source=collector_source)
     while not stop():
         try:
             return client.ensure_registered(info)
@@ -236,6 +239,7 @@ def run(
     policy: PolicyState | None = None,
     on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
     tui: TuiServer | None = None,
+    collector_source: str | None = None,
 ) -> int:
     """Run the sensor event loop until ``stop()`` is True or ``source`` ends.
 
@@ -243,6 +247,7 @@ def run(
     (a fresh one is made if not given). Both are optional: without them this is the
     log-only loop. ``on_policy_domains`` receives each fetched policy's ``ai_tool_domains``
     (E133); ``None`` for replay. ``tui`` publishes local frames on its own cadence (E180).
+    ``collector_source`` supplies the selected backend when ``settings.source`` is ``auto``.
     """
     if policy is None:
         policy = PolicyState()
@@ -250,7 +255,7 @@ def run(
         agent_id = DRY_RUN_AGENT_ID
         policy_version = DEFAULT_POLICY_VERSION
     else:
-        reg = _register_with_backoff(client, stop)
+        reg = _register_with_backoff(client, stop, collector_source=collector_source or settings.source)
         if reg is None:
             return 0
         agent_id = reg.agent_id
