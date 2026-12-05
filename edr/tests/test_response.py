@@ -1176,3 +1176,65 @@ def test_missing_ledger_file_still_freezes_normally(tmp_path: Path) -> None:
     assert set(res.stopped) == {_P11_TARGET, _P11_CHILD, _P11_FOUND}
     assert {pid for pid, _ in calls} == {200, 201, 202}
     assert _p11_ledger(state_path) == {(200, 20), (201, 21), (202, 22)}
+
+
+# W3 item 2: FreezeResult.outcome, one value per freeze path (card W0/W3)
+def _w3_assert(res: Any, outcome: str) -> None:
+    assert res.outcome == outcome
+    assert res.blocked is (outcome in {"blocked", "blocked_partial"})
+
+
+def test_outcome_blocked_when_every_process_is_stopped(tmp_path: Path) -> None:
+    freezer, tree, enroll, _, _ = _p11_scenario(tmp_path / "frozen.json")
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "blocked")
+
+
+def test_outcome_blocked_when_prune_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    freezer, tree, enroll, _, _ = _p11_scenario(tmp_path / "frozen.json")
+    _p11_fail_writes_from(monkeypatch, 3)  # P11 rule 3: a failed prune still counts as fully stopped
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "blocked")
+
+
+def test_outcome_blocked_when_target_is_already_frozen(tmp_path: Path) -> None:
+    state_path = tmp_path / "frozen.json"
+    state_path.write_text(json.dumps([[200, 20]]), encoding="utf-8")
+    freezer, tree, enroll, _, _ = _p11_scenario(state_path)
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "blocked")
+
+
+def test_outcome_blocked_partial_when_rescan_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freezer, tree, enroll, _, _ = _p11_scenario(tmp_path / "frozen.json")
+    _p11_fail_writes_from(monkeypatch, 2)  # P11 rule 2
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "blocked_partial")
+
+
+def test_outcome_block_refused_for_protected_target(tmp_path: Path) -> None:
+    freezer, tree, enroll, _, calls = _p11_scenario(tmp_path / "frozen.json")
+    freezer._own_pid = _P11_TARGET.pid  # the sensor's own PID is protected
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "block_refused")
+    assert calls == []
+
+
+@pytest.mark.parametrize("content", [b"garbage", b'{"200": 20}'], ids=["garbage", "json-object"])
+def test_outcome_block_refused_for_unreadable_ledger(tmp_path: Path, content: bytes) -> None:
+    state_path = tmp_path / "frozen.json"
+    state_path.write_bytes(content)
+    freezer, tree, enroll, _, _ = _p11_scenario(state_path)
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "block_refused")
+
+
+def test_outcome_block_failed_when_write_ahead_fails(tmp_path: Path) -> None:
+    blocker = tmp_path / "state"
+    blocker.write_text("a file, not a directory", encoding="utf-8")
+    freezer, tree, enroll, _, calls = _p11_scenario(blocker / "frozen.json")
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "block_failed")
+    assert calls == []
+
+
+def test_outcome_block_failed_when_target_is_gone(tmp_path: Path) -> None:
+    freezer, tree, enroll, stats, calls = _p11_scenario(tmp_path / "frozen.json")
+    del stats[200]  # no /proc entry: the target exited or is in another PID namespace
+    _w3_assert(freezer.freeze(_P11_TARGET, tree, enroll), "block_failed")
+    assert calls == []

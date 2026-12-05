@@ -981,15 +981,18 @@ def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
 
 
 class _FakeResponder:
-    """Records the key it is called with and returns a fixed ``blocked`` answer."""
+    """Records the key it is called with and returns a fixed outcome string (W3).
 
-    def __init__(self, blocked: bool = True) -> None:
-        self.blocked = blocked
+    ``blocked=True`` -> "blocked"; ``blocked=False`` -> "block_failed"; or pass ``outcome``.
+    """
+
+    def __init__(self, blocked: bool = True, outcome: str | None = None) -> None:
+        self.outcome = outcome or ("blocked" if blocked else "block_failed")
         self.calls: list[ProcKey] = []
 
-    def __call__(self, key: ProcKey) -> bool:
+    def __call__(self, key: ProcKey) -> str:
         self.calls.append(key)
-        return self.blocked
+        return self.outcome
 
 
 def _canary_in_enrolled_tree(pipeline: Any) -> list[dict]:
@@ -1118,8 +1121,45 @@ def test_failed_freeze_reports_logged() -> None:
     canary = [p for p in payloads if p["event_type"] == "canary_touch"]
     assert len(canary) == 1
     assert len(responder.calls) == 1  # it was tried
-    assert canary[0]["action_taken"] == "logged"
+    assert canary[0]["action_taken"] == "block_failed"  # W3: a failed freeze is no longer "logged"
     VALIDATOR.validate(canary[0])
+
+
+# W3 items 3 and 4: the responder returns the outcome string; the payload carries it unchanged.
+@pytest.mark.parametrize(
+    "outcome", ["blocked", "blocked_partial", "block_refused", "block_failed"]
+)
+def test_action_taken_equals_the_responder_outcome(outcome: str) -> None:
+    responder = _FakeResponder(outcome=outcome)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    payloads = _canary_in_enrolled_tree(pipeline)
+
+    canary = [p for p in payloads if p["event_type"] == "canary_touch"]
+    assert len(canary) == 1
+    assert canary[0]["action_taken"] == outcome
+    for payload in payloads:
+        VALIDATOR.validate(payload)
+
+
+def test_action_taken_is_logged_when_no_freeze_was_attempted() -> None:
+    responder = _FakeResponder(outcome="blocked")
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: False,
+    )
+    payloads = _canary_in_enrolled_tree(pipeline)
+
+    assert responder.calls == []
+    assert payloads and {p["action_taken"] for p in payloads} == {"logged"}
+    for payload in payloads:
+        VALIDATOR.validate(payload)
 
 
 # --- T38 wiring (E110, E116): default detectors include lineage when a model file exists ------
@@ -1307,9 +1347,9 @@ def test_container_canary_no_agent_wording() -> None:
 def test_attributed_canary_reaches_responder() -> None:
     calls: list[ProcKey] = []
 
-    def responder(key: ProcKey) -> bool:
+    def responder(key: ProcKey) -> str:
         calls.append(key)
-        return True
+        return "blocked"
 
     pipeline = _make_pipeline(
         agent_id=AGENT_ID,

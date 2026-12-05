@@ -124,9 +124,9 @@ def test_p10_item_2_responder_is_called_only_for_the_taint_flow_trigger():
     """P10 item 2"""
     calls: list = []
 
-    def responder(key) -> bool:
+    def responder(key) -> str:
         calls.append(key)
-        return True
+        return "blocked"
 
     pipeline = replay_pipeline(responder=responder, freeze_enabled=lambda: True)
     payloads = _p10_payloads(pipeline)
