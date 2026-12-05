@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from itertools import pairwise
 from math import exp, fsum
-from typing import Self, TypeVar
+from typing import Self
 
 from rich.cells import cell_len, get_character_cell_size
 from rich.color import Color, blend_rgb
@@ -42,7 +42,7 @@ METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
 EVIDENCE_LABEL = "Evidence  "
-OVER_TIME_LABEL = "Over time "
+OVER_TIME_LABEL = "Over time"
 LOOP_LABEL = "Loop      "
 # Reserve suffix space for the loop value, threshold and last alarm time.
 CHART_SUFFIX_WIDTH = 38
@@ -112,7 +112,7 @@ def chart_rows(
             if (
                 mark_level is not None
                 and mark_level // len(SPARK) == row
-                and value < min(mark_level, max(base, 1))
+                and value < mark_level
             ):
                 cells.append("┄")
             elif value < base:
@@ -121,19 +121,6 @@ def chart_rows(
                 cells.append(SPARK[min(value - base, len(SPARK) - 1)])
         chart.append("".join(cells))
     return chart
-
-
-T = TypeVar("T")
-
-
-def _stretch(items: Sequence[T], width: int) -> list[T]:
-    """Stretch a short sequence across width cells by nearest-neighbour, or take the newest width."""
-    count = len(items)
-    if width <= 0 or count == 0:
-        return []
-    if count >= width:
-        return list(items[-width:])
-    return [items[(2 * i + 1) * count // (2 * width)] for i in range(width)]
 
 
 def flash_phase(elapsed_s: float) -> str:
@@ -553,16 +540,17 @@ def _aligned_detector_rows(
     column_width: int,
     quiet: Style,
     signal: Style,
-) -> Text:
-    """Align each detector label under its bar segment, followed by compact detail lines."""
+) -> tuple[Text, dict[str, int]]:
+    """Align each detector label under its bar segment, and each detail under its label."""
     text = Text()
+    label_cols: dict[str, int] = {}
     if bits:
         cursor = 0
         for detector, bit_count in bits.items():
             prefix = f"{glyphs[detector]} {names[detector]} "
             score = f"{bit_count:.1f} bits"
             length = cell_len(prefix) + len(score)
-            desired = max(0, min(segment_starts.get(detector, 0), column_width - length))
+            desired = max(0, min(segment_starts.get(detector, 0), max(0, column_width - length)))
             if cursor > 0 and desired < cursor + 2:
                 text.append("\n")
                 cursor = 0
@@ -570,34 +558,60 @@ def _aligned_detector_rows(
                 text.append(" " * (desired - cursor))
             text.append(prefix, quiet)
             text.append(score, signal)
+            label_cols[detector] = desired
             cursor = desired + length
         text.append("\n")
 
+    detail_cursor = 0
     for item in root.evidence:
         if not item.detail:
             continue
+        col = label_cols.get(item.detector, 0)
         line = Text(no_wrap=True, overflow="ellipsis")
         line.append(f"{glyphs[item.detector]} ", quiet)
         line.append(item.detail)
         if column_width > 0:
-            line.truncate(column_width, overflow="ellipsis")
+            avail = max(1, column_width - col)
+            if line.cell_len > avail:
+                line.truncate(avail, overflow="ellipsis")
+        if detail_cursor > 0 and col < detail_cursor + 2:
+            text.append("\n")
+            detail_cursor = 0
+        if col > detail_cursor:
+            text.append(" " * (col - detail_cursor))
         text.append(line)
+        detail_cursor = col + line.cell_len
+    if detail_cursor > 0:
         text.append("\n")
-    return text
+    return text, label_cols
 
 
 def _loop_summary_line(
-    loop: LoopState | None, first_ns: int, quiet: Style, signal: Style,
+    loop: LoopState | None,
+    first_ns: int,
+    quiet: Style,
+    signal: Style,
+    *,
+    indent: int = 0,
+    max_width: int = 0,
 ) -> Text:
-    text = Text("Agent loop  ", style=quiet)
+    status = Text(no_wrap=True, overflow="ellipsis")
     if loop is None:
-        text.append("no turns yet", quiet)
+        status.append("no turns yet", quiet)
     elif loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
         elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
-        text.append(f"alarm at {elapsed:.1f} s ({loop.last_alarm_s:.1f} of {loop.h:.1f})", signal)
+        status.append(f"alarm at {elapsed:.1f} s ({loop.last_alarm_s:.1f} of {loop.h:.1f})", signal)
     else:
-        text.append(f"{loop.s:.1f} of {loop.h:.1f}", quiet)
-    return text
+        status.append(f"no alarm yet ({loop.s:.1f} of {loop.h:.1f})", quiet)
+    if max_width > 0:
+        avail = max(1, max_width - indent)
+        if status.cell_len > avail:
+            status.truncate(avail, overflow="ellipsis")
+    if indent > 0:
+        line = Text(" " * indent, no_wrap=True, overflow="ellipsis")
+        line.append(status)
+        return line
+    return status
 
 
 def evidence_text(
@@ -627,6 +641,7 @@ def evidence_text(
     if root is None:
         if story:
             text.append("\n\n")
+            text.append("· agent loop\n", quiet)
             text.append(_loop_summary_line(None, first_ns, quiet, signal))
         else:
             text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
@@ -647,8 +662,10 @@ def evidence_text(
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
     column_width = widget.size.width
     if story:
-        # Reserve one cell for the threshold marker so the rendered meter caps at STORY_METER_MAX_WIDTH.
-        width = max(1, min(STORY_METER_MAX_WIDTH, column_width) - 1)
+        # Reserve room to the right of the plot for the threshold label, and one cell for "│".
+        thr_suffix_len = len(f"  ┄ {threshold:.1f}")
+        max_meter = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
+        width = max(1, max_meter - 1)
     else:
         width = max(1, min(meter_width(column_width), column_width - 1))
     marker = round(width / METER_CAP)
@@ -698,10 +715,12 @@ def evidence_text(
             seg_edge = seg_end
         text.append(_meter_scale_row(width, marker, threshold, total, segment_ends, quiet, signal))
         text.append("\n")
-        text.append(_aligned_detector_rows(
+        detector_rows, label_cols = _aligned_detector_rows(
             root, bits, glyphs, names, segment_starts, column_width, quiet, signal,
-        ))
+        )
+        text.append(detector_rows)
     else:
+        label_cols = {}
         rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
         if "other" in bits:
             rows.append(("other", f"{bits['other']:.1f} bits", ""))
@@ -716,14 +735,29 @@ def evidence_text(
             text.append(f"{detail}\n")
 
     if story:
-        text.append(_loop_summary_line(root.loop, first_ns, quiet, signal))
+        if "agent_loop" in label_cols:
+            loop_col = label_cols["agent_loop"]
+        else:
+            loop_col = 0
+            text.append("· agent loop\n", quiet)
+        text.append(_loop_summary_line(
+            root.loop, first_ns, quiet, signal, indent=loop_col, max_width=column_width,
+        ))
         text.append("\n")
         chart_h = chart_height(pane_rows)
         if terminal_rows >= STORY_CHART_MIN_TERMINAL_ROWS:
             chart_h = max(STORY_CHART_ROWS, chart_h)
-        story_chart = _story_chart_row(widget, root, totals, first_ns, crossed_ns, chart_h)
+        plot_width = width + 1
+        story_chart = _story_chart_row(
+            widget, root, totals, first_ns, crossed_ns, chart_h, plot_width,
+        )
         if story_chart:
-            text.append("\n")
+            # Drop the blank row before the chart when the extra label row would overflow the pane.
+            available_rows = pane_rows + 4 if pane_rows > 0 else 0
+            used_rows = text.plain.count("\n")
+            origin_rows = 2 if snapshot_ns is not None else 0
+            if available_rows <= 0 or used_rows + 1 + (1 + chart_h) + origin_rows <= available_rows:
+                text.append("\n")
             text.append(story_chart)
     else:
         text.append("\n")
@@ -758,6 +792,18 @@ def _sparkline(
     return text
 
 
+def _style_chart_row(row: str, *, is_bottom: bool, quiet: Style, trace: Style) -> Text:
+    # Leave blank cells unstyled so SVG screenshots preserve column offsets.
+    line = Text(row)
+    if is_bottom:
+        line.highlight_regex(f"[{SPARK[1:]}]+", trace)
+        line.highlight_regex("▁+", quiet)
+    else:
+        line.highlight_regex(f"[{SPARK}]+", trace)
+    line.highlight_regex("┄+", quiet)
+    return line
+
+
 def _append_chart(
     text: Text, label: str, suffix: Text, chart: list[str], quiet: Style, trace: Style,
     signal: Style, alarms: Iterable[bool] = (),
@@ -768,14 +814,7 @@ def _append_chart(
             text.append("\n" + " " * len(label))
         else:
             text.append(label, quiet)
-        # Leave blank cells unstyled so SVG screenshots preserve column offsets.
-        line = Text(row)
-        if index == bottom:
-            line.highlight_regex(f"[{SPARK[1:]}]+", trace)
-            line.highlight_regex("▁+", quiet)
-        else:
-            line.highlight_regex(f"[{SPARK}]+", trace)
-        line.highlight_regex("┄+", quiet)
+        line = _style_chart_row(row, is_bottom=(index == bottom), quiet=quiet, trace=trace)
         bar_glyphs = SPARK[1:] if index == bottom else SPARK
         for column, (cell, is_alarm) in enumerate(zip(row, alarms)):
             if is_alarm and cell in bar_glyphs:
@@ -861,29 +900,58 @@ def _story_chart_row(
     first_ns: int,
     crossed_ns: int | None,
     rows: int,
+    plot_width: int,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
-    suffix = Text("  ")
-    suffix.append(f"┄ {root.threshold_bits:.1f}", signal)
-    if crossed_ns is not None:
-        elapsed = (crossed_ns - first_ns) / NS_PER_S
-        suffix.append("  ")
-        suffix.append(f"crossed at +{elapsed:.1f} s", quiet)
-
-    column_width = widget.size.width
-    width = min(trace_points(column_width), max(1, column_width - len(OVER_TIME_LABEL)))
-    suffix.truncate(max(0, column_width - len(OVER_TIME_LABEL) - width), overflow="ellipsis")
-    values = list(totals)[-width:] if width > 0 else []
+    values = list(totals)[-plot_width:] if plot_width > 0 else []
     if not values:
         return Text()
-    scale = max(root.threshold_bits, max(values))
-    if rows > 1:
-        values = _stretch(values, width)
-    chart = chart_rows(values, width, rows, scale, mark=root.threshold_bits)
+
+    threshold = root.threshold_bits
+    peak = max(values)
+    if rows > 1 and threshold > 0 and peak > threshold:
+        # Keep the threshold strictly below the top row so a crossing rises past the line.
+        inside_scale = threshold * (rows * len(SPARK) - 1) / ((rows - 1) * len(SPARK) - 1)
+        scale = max(peak, inside_scale)
+    else:
+        scale = max(threshold, peak)
+
+    chart = chart_rows(values, plot_width, rows, scale, mark=threshold)
+    if rows > 1 and scale > 0:
+        mark_level = round(min(1.0, max(0.0, threshold / scale)) * (rows * len(SPARK) - 1))
+        thr_row = rows - 1 - mark_level // len(SPARK)
+    else:
+        thr_row = 0
+
+    column_width = widget.size.width
+    label = Text(OVER_TIME_LABEL, style=quiet)
+    if crossed_ns is not None:
+        elapsed = (crossed_ns - first_ns) / NS_PER_S
+        label.append("   ")
+        label.append(f"crossed at +{elapsed:.1f} s", quiet)
+    if column_width > 0 and label.cell_len > column_width:
+        label.truncate(column_width, overflow="ellipsis")
+
+    thr_suffix = Text("  ")
+    thr_suffix.append(f"┄ {threshold:.1f}", signal)
+    if column_width > 0:
+        avail = max(0, column_width - plot_width)
+        if thr_suffix.cell_len > avail:
+            thr_suffix.truncate(avail, overflow="ellipsis")
+
     text = Text()
-    _append_chart(text, OVER_TIME_LABEL, suffix, chart, quiet, trace, signal)
+    text.append(label)
+    bottom = len(chart) - 1
+    pad_char = "┄" if rows > 1 else " "
+    for index, row in enumerate(chart):
+        text.append("\n")
+        if index == thr_row and len(row) < plot_width:
+            row = row + pad_char * (plot_width - len(row))
+        text.append(_style_chart_row(row, is_bottom=(index == bottom), quiet=quiet, trace=trace))
+        if index == thr_row:
+            text.append(thr_suffix)
     return text
 
 
