@@ -1129,7 +1129,7 @@ ARGV_SENTINEL = f"zqargv{TOKEN}"
 SENSITIVE_SENTINEL = f"/home/dev/zqsens{TOKEN}/customers.csv"
 CANARY_SENTINEL = f"/srv/zqcanary{TOKEN}/vault.txt"
 MODEL_SENTINEL = f"/home/dev/zqmodel{TOKEN}/weights.gguf"
-SENTINEL_PARTS = [f"zqargv{TOKEN}", f"zqsens{TOKEN}", f"zqcanary{TOKEN}", f"zqmodel{TOKEN}"]
+MARKER_PARTS = [f"zqargv{TOKEN}", f"zqsens{TOKEN}", f"zqcanary{TOKEN}", f"zqmodel{TOKEN}"]
 
 P = ProcKey(100, 1 * SEC)
 C = ProcKey(200, 3 * SEC)
@@ -1185,7 +1185,7 @@ def test_sentinels_are_in_the_activity_and_nowhere_else(
 
     wire = json.dumps(w.payloads)
     logged = "\n".join(r.getMessage() for r in caplog.records)
-    for part in SENTINEL_PARTS:
+    for part in MARKER_PARTS:
         assert part not in wire, f"{part} leaked into a wire payload"
         assert part not in logged, f"{part} leaked into a log record"
         assert part not in caplog.text, f"{part} leaked into the log text (tracebacks included)"
@@ -1230,7 +1230,7 @@ def test_dry_run_output_has_no_sentinel(tmp_path: Path, capsys: pytest.CaptureFi
     assert rc == 0
     types = {json.loads(line)["event_type"] for line in out.out.splitlines() if line.strip()}
     assert ALL_TYPES <= types
-    for part in SENTINEL_PARTS:
+    for part in MARKER_PARTS:
         assert part not in out.out and part not in out.err
 
 
@@ -1280,7 +1280,7 @@ def test_events_sent_to_the_server_and_the_logs_of_a_real_run_have_no_sentinel(
     assert rc == 0
     assert ALL_TYPES <= {e["event_type"] for e in client.sent}
     sent = json.dumps(client.sent)
-    for part in SENTINEL_PARTS:
+    for part in MARKER_PARTS:
         assert part not in sent, f"{part} was sent to the server"
         assert part not in caplog.text, f"{part} leaked into the log text"
 
