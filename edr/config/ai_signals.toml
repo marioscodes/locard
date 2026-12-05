@@ -130,8 +130,3 @@ source = "Google GenAI SDK docs (ai.google.dev/gemini-api/docs/api-key): GEMINI_
 ports = [11434]
 vendor = "Ollama"
 source = "Ollama docs (github.com/ollama/ollama/blob/main/docs/api.md): default API server listens on 127.0.0.1:11434; verified in recordings ollama-run-b1..b3 (Mon 16 night)"
-
-[local_ai.lm-studio]
-ports = [1234]
-vendor = "LM Studio"
-source = "unverified: LM Studio docs (lmstudio.ai/docs/app/api/endpoints/openai): default local server port is 1234; not seen in a recording"

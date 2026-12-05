@@ -117,6 +117,14 @@ POST_FREEZE_KEYS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Keys removed from shipped configs after the evaluation freeze (P13, audit A4-2, decision D4,
+# Marios, 4 Dec 2026). Each must still be in the frozen copy and absent from the shipped file.
+POST_FREEZE_REMOVED: dict[str, tuple[str, ...]] = {
+    # Unverified LM Studio port 1234: any local client of any service there was enrolled.
+    # Port 1234 appears in 0 lines of every recording archive (fit/tune, held-out 1 and 2, desktop).
+    "ai_signals.toml": ("local_ai.lm-studio",),
+}
+
 
 def _pop_key(data: dict, dotted: str) -> bool:
     """Remove ``a.b.c`` from nested ``data``; return whether it was there."""
@@ -130,7 +138,7 @@ def _pop_key(data: dict, dotted: str) -> bool:
 
 def test_shipped_config_matches_frozen_copies() -> None:
     """P8 item 4: each edr/config/*.toml with a frozen m0 copy parses to the same data
-    (sensor.toml excepted), apart from the declared POST_FREEZE_KEYS."""
+    (sensor.toml excepted), apart from the declared POST_FREEZE_KEYS (added) and POST_FREEZE_REMOVED (removed)."""
     pairs = [
         (p, FROZEN_M0 / p.name)
         for p in sorted((EDR_ROOT / "config").glob("*.toml"))
@@ -145,6 +153,10 @@ def test_shipped_config_matches_frozen_copies() -> None:
             # A declared key must really be new: present in shipped, absent from frozen.
             assert _pop_key(shipped_data, key), f"{p.name}: declared key {key} is not in the shipped file"
             assert not _pop_key(frozen_data, key), f"{p.name}: declared key {key} was already frozen"
+        for key in POST_FREEZE_REMOVED.get(p.name, ()):
+            # A declared removal must really be gone: absent from shipped, present in frozen.
+            assert not _pop_key(shipped_data, key), f"{p.name}: removed key {key} is still in the shipped file"
+            assert _pop_key(frozen_data, key), f"{p.name}: removed key {key} is not in the frozen copy"
         if shipped_data != frozen_data:
             mismatched.append(p.name)
     assert not mismatched, f"config data differs from the frozen copy: {mismatched}"
