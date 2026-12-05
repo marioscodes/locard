@@ -452,7 +452,7 @@ class TaintWatch:
         ai_names = [
             dest
             # E89 (T33): only DNS answers received by the connecting process count.
-            for n in self._netmap.names_for(ev.addr, ev.ts_ns, node.key)
+            for n in self._netmap.names_for(ev.addr, ev.ts_ns, node.key, port=ev.port)
             if (dest := self._ai_destination_for(n)) is not None
         ]
         if not ai_names:
