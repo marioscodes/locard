@@ -809,11 +809,48 @@ def test_loopback_ipv6_and_127_range():
     assert enroll.root_of(n1) == n1
 
     _step(tree, netmap, enroll, exec_(t=20, proc=n2, path="/usr/bin/python3", argv=["python3", "b.py"]))
-    sig2 = _step(tree, netmap, enroll, connect(t=21, proc=n2, addr="127.0.0.2", port=1234))
+    sig2 = _step(tree, netmap, enroll, connect(t=21, proc=n2, addr="127.0.0.2", port=11434))
     assert sig2 is not None
     assert sig2.kind == "local_ai"
     assert sig2.label
     assert enroll.root_of(n2) == n2
+
+
+def test_loopback_1234_does_not_enroll():
+    """P13 item 1: the shipped config no longer lists port 1234, so a local client of any service
+    there (a dev server, curl localhost:1234) gets no signal and no root."""
+    tree, netmap, enroll = _new_enrollment()
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "parcel.js"]))
+    sig = _step(tree, netmap, enroll, connect(t=11, proc=n, addr="127.0.0.1", port=1234))
+
+    assert sig is None
+    assert enroll.root_of(n) is None
+
+
+def test_shipped_local_ai_has_no_1234_and_keeps_ollama():
+    """P13 item 3: shipped ai_signals.toml has no local_ai entry on port 1234; ollama keeps 11434."""
+    local_ai = tomllib.loads(RULES_PATH.read_text(encoding="utf-8")).get("local_ai", {})
+    assert [label for label, e in local_ai.items() if 1234 in e.get("ports", [])] == []
+    assert 11434 in local_ai["ollama"]["ports"]
+
+
+def test_custom_rules_can_still_list_port_1234(tmp_path: Path):
+    """P13 item 5: the loopback-port mechanism stays; a custom file listing 1234 still enrolls."""
+    rules_file = tmp_path / "ai_signals.toml"
+    rules_file.write_text(
+        '[local_ai.lm-studio]\nports = [1234]\nvendor = "LM Studio"\nsource = "test fixture"\n',
+        encoding="utf-8",
+    )
+    tree, netmap, enroll = _new_enrollment(rules_file)
+    n = ProcKey(100, 1)
+
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/python3", argv=["python3", "a.py"]))
+    sig = _step(tree, netmap, enroll, connect(t=11, proc=n, addr="127.0.0.1", port=1234))
+
+    assert sig == Signal(kind="local_ai", label="lm-studio", key=n, ts_ns=11)
+    assert enroll.root_of(n) == n
 
 
 def test_unlisted_or_remote_port_ignored():
