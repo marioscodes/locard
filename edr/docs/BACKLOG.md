@@ -112,7 +112,7 @@ The statuses reflect the merged audit.
 | A7-2 | Loop timers and send backoff use the wall clock. | open |
 | A7-4 | A NaN HTTP timeout crashes the first request. An infinite tick interval is accepted. | open |
 | A7-5 | Missing human-user information can crash startup before the registration retry loop. | open |
-| A7-8 | A wrong configuration directory can silently fall back to defaults. | decision pending |
+| A7-8 | A wrong configuration directory can silently fall back to defaults. | fixed (E179, Dec 2026) |
 | A8-3 | An unreadable or corrupt freeze ledger can be treated as empty and overwritten. The audit pairs this with A8-1. | decision pending |
 | A8-7 | Failed thaw on leaving block is not retried. | open |
 | A8-4 | The configured 1000 ms start-time tolerance in [response.toml](../config/response.toml) needs comparison with boot-time error in a VM. | open |

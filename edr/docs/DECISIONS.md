@@ -172,6 +172,7 @@ This is the curated record of sensor decisions. The dated originals from the hac
 | E76 | The owner decides semantics, scope, privacy, the wire schema and reported numbers. The advisor handles reversible implementation details and approves glue and tooling test lists. | The owner retains control of core interfaces, test lists and merges. Reversible details need less review. Decided 15 Nov 2026. |
 | E85 | Match TOML keys to settings fields, with environment and CLI overrides. Stamp the current policy version on payloads, and handle client and OS failures around periodic I/O. | The same settings work across launch paths and transient failures can leave the collection loop running. |
 | E98 | Use PyYAML for Compose checks in the test extra in [pyproject.toml](../pyproject.toml). | The sensor remains standard-library only (E8). Decided 16 Nov 2026. |
+| E179 | For `run`, require an existing directory containing `sensor.toml` when selected by `--config-dir` or `LOCARD_CONFIG_DIR`. Require an existing directory when the effective `config_dir` comes from `sensor.toml` or when `thaw` receives `--config-dir` (D9, audit A7-8). | A typo can silently start the sensor on defaults. Decided by Marios Fri 4 Dec 2026. Marios narrowed the `sensor.toml` requirement to `--config-dir` and `LOCARD_CONFIG_DIR` on Sat 5 Dec 2026 because `LOCARD_CONFIG` is the rules directory and can supply rules without `sensor.toml`. |
 
 ## Evaluation
 
