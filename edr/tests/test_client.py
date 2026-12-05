@@ -840,6 +840,105 @@ def test_queue_full_drops_oldest(fake_server: FakeServer, tmp_path: Path) -> Non
     assert [e["event_id"] for e in event_reqs[0].body] == [e["event_id"] for e in events[2:]]
 
 
+# ---------------------------------------------------------------------- W2: heartbeat health
+# API pinned by these tests: the client counts what it sees in send() (`events_dropped_batch`
+# for a 400, `events_rejected` for per-event rejects); the caller passes the counters it owns,
+# cumulative, as keywords: heartbeat(depth, events_dropped_queue=queue.dropped,
+# bad_lines=stats.bad_lines, proc_errors=stats.proc_errors). Omitted keywords mean 0.
+
+HB_COUNTERS = ("events_dropped_queue", "events_dropped_batch", "events_rejected", "bad_lines", "proc_errors")
+
+
+def _health_after(fake_server: FakeServer) -> dict[str, int]:
+    """The `health` of the last heartbeat the fake server saw; the body must pass the schema."""
+    body = [r for r in fake_server.requests if r.path.endswith("/heartbeat")][-1].body
+    validator_for("heartbeat.schema.json").validate(body)
+    return body["health"]
+
+
+def _registered(fake_server: FakeServer, tmp_path: Path) -> ServerClient:
+    fake_server.script((201, _reg_response()))
+    client = _make_client(fake_server, tmp_path)
+    client.ensure_registered(_reg_info())
+    return client
+
+
+def _queue_of(n: int) -> EventQueue:
+    queue = EventQueue()
+    for i in range(n):
+        queue.put(_make_event(i))
+    return queue
+
+
+def test_heartbeat_without_losses_sends_all_counters_as_zero(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    fake_server.script((200, _hb_response()))
+    client.heartbeat(0)
+    assert _health_after(fake_server) == dict.fromkeys(HB_COUNTERS, 0)
+
+
+def test_heartbeat_reports_queue_full_drops(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    queue = EventQueue(max_events=3)
+    for i in range(5):
+        queue.put(_make_event(i))
+    fake_server.script((200, _hb_response()))
+    client.heartbeat(len(queue), events_dropped_queue=queue.dropped)
+    assert _health_after(fake_server)["events_dropped_queue"] == 2
+
+
+def test_heartbeat_reports_events_of_a_refused_batch(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    fake_server.script((400, {"error": "bad request"}), (200, _hb_response()))
+    _queue_of(7).flush(client)
+    client.heartbeat(0)
+    health = _health_after(fake_server)
+    assert health["events_dropped_batch"] == 7
+    assert health["events_rejected"] == 0
+
+
+def test_heartbeat_reports_events_rejected_one_by_one(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    rejected = [{"event_id": _make_event(i)["event_id"], "error": "x"} for i in (0, 1)]
+    fake_server.script((200, _batch_ok(accepted=3, rejected=rejected)), (200, _hb_response()))
+    _queue_of(5).flush(client)
+    client.heartbeat(0)
+    health = _health_after(fake_server)
+    assert health["events_rejected"] == 2
+    assert health["events_dropped_batch"] == 0
+
+
+def test_heartbeat_passes_source_counters_through(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    fake_server.script((200, _hb_response()))
+    client.heartbeat(0, bad_lines=4, proc_errors=9)
+    health = _health_after(fake_server)
+    assert (health["bad_lines"], health["proc_errors"]) == (4, 9)
+
+
+def test_heartbeat_counters_are_cumulative_and_never_reset(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    fake_server.script((400, {}), (200, _hb_response()), (400, {}), (200, _hb_response()), (200, _hb_response()))
+    _queue_of(3).flush(client)
+    client.heartbeat(0)
+    assert _health_after(fake_server)["events_dropped_batch"] == 3
+    _queue_of(2).flush(client)
+    client.heartbeat(0)
+    assert _health_after(fake_server)["events_dropped_batch"] == 5
+    client.heartbeat(0)  # nothing new happened: the total stays, it is not reset to 0
+    assert _health_after(fake_server)["events_dropped_batch"] == 5
+
+
+def test_failed_heartbeat_does_not_lose_counts(fake_server: FakeServer, tmp_path: Path) -> None:
+    client = _registered(fake_server, tmp_path)
+    fake_server.script((400, {}), (500, {"error": "down"}), (200, _hb_response()))
+    _queue_of(3).flush(client)
+    with pytest.raises(ClientError):
+        client.heartbeat(0)
+    client.heartbeat(0)
+    assert _health_after(fake_server)["events_dropped_batch"] == 3
+
+
 # ---------------------------------------------------------------------- P6: enrollment code
 
 ENROLL_CODE = "s3cr3t-enroll-XYZ"
