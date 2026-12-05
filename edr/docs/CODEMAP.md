@@ -49,6 +49,7 @@ Paths in this table are relative to `edr/locard/`.
 | `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
 | `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
 | `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
+| `tui_socket.py` | Serve live frames to same-UID Unix socket clients with non-blocking sends and bounded backlogs. | `TuiServer`, `TuiServer.publish()`, `TuiSocketError` |
 | `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback, render snapshots and event payloads, and style the terminal UI. | `LocardApp`, `agents_text()`, `evidence_text()`, `sent_text()` |
 
 ## Configuration and tools

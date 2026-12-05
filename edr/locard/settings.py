@@ -65,6 +65,7 @@ _VALID_TOML_KEYS = frozenset(
         "proc_min_gap_s",
         "proc_pid1_comm",
         "canary_manifest",
+        "tui_socket",
     }
 )
 
@@ -94,6 +95,7 @@ class Settings:
     tracee_max_age_s: float | None = None  # T62 card: age filtering is opt-in.
     eof_drain_s: int = DEFAULT_EOF_DRAIN_S
     id_key_file: Path | None = None  # P5: store only the path, keeping the secret out of repr.
+    tui_socket: Path | None = None  # E180: local live frames are opt-in.
 
 
 def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
@@ -192,6 +194,13 @@ def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help=f"Canary manifest read in live modes (E125; default: <state-dir>/{CANARY_MANIFEST_FILENAME})",
+    )
+    parser.add_argument(
+        "--tui-socket",
+        type=Path,
+        metavar="PATH",
+        default=None,
+        help="Serve live TUI frames on a Unix socket (off by default)",
     )
 
 
@@ -346,6 +355,7 @@ def resolve_settings(
             ),
             tracee_wait_s=getattr(args, "tracee_wait_s", 0.0),  # T62 card: CLI only.
             tracee_max_age_s=getattr(args, "tracee_max_age_s", None),  # T62 card: CLI only.
+            tui_socket=_pick("tui_socket", args, env, toml_data, None, _parse_path),
         )
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         error(str(exc))

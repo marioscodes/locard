@@ -57,3 +57,40 @@ def test_canary_manifest_defaults_to_state_dir(tmp_path: Path) -> None:
     settings = _load_settings(["--state-dir", str(state_dir)], {}, None)
 
     assert settings.canary_manifest == state_dir / "canaries.json"
+
+
+# --- L2: the live TUI socket option (planning/L2-tui-socket.md, test 1) ---
+
+
+def test_tui_socket_defaults_to_none() -> None:
+    assert _load_settings([], {}, None).tui_socket is None
+
+
+def test_tui_socket_cli_flag_is_a_path() -> None:
+    settings = _load_settings(["--tui-socket", "/run/user/1000/locard.sock"], {}, None)
+
+    assert settings.tui_socket == Path("/run/user/1000/locard.sock")
+
+
+def test_tui_socket_from_environment() -> None:
+    settings = _load_settings([], {"LOCARD_TUI_SOCKET": "/tmp/from-env.sock"}, None)
+
+    assert settings.tui_socket == Path("/tmp/from-env.sock")
+
+
+def test_tui_socket_from_config_file(tmp_path: Path) -> None:
+    cfg = tmp_path / "sensor.toml"
+    cfg.write_text('tui_socket = "/tmp/from-file.sock"\n', encoding="utf-8")
+
+    assert _load_settings([], {}, cfg).tui_socket == Path("/tmp/from-file.sock")
+
+
+def test_tui_socket_precedence_cli_then_env_then_file(tmp_path: Path) -> None:
+    cfg = tmp_path / "sensor.toml"
+    cfg.write_text('tui_socket = "/tmp/from-file.sock"\n', encoding="utf-8")
+    env = {"LOCARD_TUI_SOCKET": "/tmp/from-env.sock"}
+    argv = ["--tui-socket", "/tmp/from-cli.sock"]
+
+    assert _load_settings(argv, env, cfg).tui_socket == Path("/tmp/from-cli.sock")
+    assert _load_settings([], env, cfg).tui_socket == Path("/tmp/from-env.sock")
+    assert _load_settings([], {}, cfg).tui_socket == Path("/tmp/from-file.sock")
