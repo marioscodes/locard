@@ -31,6 +31,7 @@ python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 ```
 
 Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
+Use `--no-anim` or set `LOCARD_TUI_NO_ANIM=1` to disable animations in replay or attach mode.
 
 Use `locard tui --attach PATH` to watch a running sensor's Unix socket as the same UID. Space holds the display while the TUI continues reading, and `r` reconnects after a disconnect. `+N not shown` counts roots omitted from the displayed frame. Sensor shows the payloads dropped since attach. Sent also shows that total for five seconds after the latest drop.
 

@@ -33,7 +33,8 @@ from locard.response import Freezer, load_response_config
 from locard.snapshot import Snapshot
 from locard.sources import NS_PER_S
 from locard.tui.views import (
-    Palette, agents_text, ease, evidence_text, freeze_text, sensor_text, sent_text, sent_title_text,
+    Palette, RowAnimations, agents_text, ease_segments, evidence_segments, evidence_text,
+    freeze_text, sensor_text, sent_text, sent_title_text, spark_scroll,
 )
 from locard.tui_frame import MAX_LINE_BYTES, Frame, FrameError, decode_frame
 
@@ -46,7 +47,6 @@ TRACE_POINTS = 32
 RATE_POINTS = 60  # L4 keeps one events/s point per second for the last minute.
 # P9 gives the moving bars a faster redraw without taking more snapshots.
 ANIM_FRAME_S = 1 / 30
-SPARK_GROW_S = 0.25
 # A short socket timeout lets the reader notice quit while the sensor is idle.
 LIVE_SOCKET_TIMEOUT_S = 0.25
 LIVE_READ_BYTES = 64 * 1024  # Avoid reserving the full line cap for each small read.
@@ -67,14 +67,16 @@ class _EventRates:
     def __init__(self) -> None:
         self.rate = 0.0
         self.history: deque[float] = deque(maxlen=RATE_POINTS)
+        self.appended_at: float | None = None
         self._counts: deque[tuple[int, int]] = deque()
         self._next_sample_ns = 0
 
-    def add(self, ts_ns: int, events: int) -> None:
+    def add(self, ts_ns: int, events: int, now_s: float) -> None:
         counts = self._counts
         if counts and (ts_ns < counts[-1][0] or events < counts[-1][1]):
             counts.clear()
             self.history.clear()
+            self.appended_at = None
         if not counts:
             self._next_sample_ns = ts_ns + NS_PER_S
         elif counts[-1][0] == ts_ns:
@@ -87,6 +89,8 @@ class _EventRates:
 
         # Skip any elapsed seconds that would immediately fall out of the sparkline.
         due = (ts_ns - self._next_sample_ns) // NS_PER_S + 1
+        if due > 0:
+            self.appended_at = now_s
         self._next_sample_ns += max(0, due - RATE_POINTS) * NS_PER_S
         while self._next_sample_ns <= ts_ns:
             self.history.append(self._rate_at(self._next_sample_ns))
@@ -171,6 +175,7 @@ class LocardApp(App[None]):
         *,
         freeze: bool = False,
         attach: Path | None = None,
+        animate: bool = True,
     ) -> None:
         if (recording is None) == (attach is None):
             raise ValueError("specify one of recording and attach")
@@ -182,6 +187,7 @@ class LocardApp(App[None]):
         self.snapshot_ns: int | None = None
         self.payloads: list[dict] = []
         self.finished = False
+        self.animate = animate
 
         self._recording = recording
         self._attach = attach
@@ -195,6 +201,7 @@ class LocardApp(App[None]):
         self._paused = False
         self._timer: Timer | None = None
         self._animation_timer: Timer | None = None
+        self._row_animations = RowAnimations(animate)
         self._playhead_s = 0.0
         self._wall_time = 0.0
         self._next_snapshot = 0.0
@@ -208,7 +215,8 @@ class LocardApp(App[None]):
         self._steps: Iterator[tuple[int, AnyEvent | None, list[dict]]]
         self._selected_key: ProcKey | None = None
         self._selection_locked = False
-        self._shown_bits: dict[ProcKey, float] = {}
+        self._shown_segments: dict[ProcKey, dict[str, float]] = {}
+        self._target_segments: dict[ProcKey, dict[str, float]] = {}
         self._traces: dict[ProcKey, deque[tuple[float, bool]]] = {}
         self._trace_appended_at: dict[ProcKey, float] = {}
         self._alarms: dict[ProcKey, int] = {}
@@ -222,8 +230,9 @@ class LocardApp(App[None]):
         self._latest_frame: Frame | None = None
         self._pending_payloads: list[tuple[int, dict]] = []
         self._held_traces: dict[ProcKey, deque[tuple[float, bool]]] | None = None
+        self._held_trace_appended_at: dict[ProcKey, float] | None = None
         self._held_evidence: dict[ProcKey, _EvidenceHistory] | None = None
-        self._held_event_rates: tuple[float, tuple[float, ...]] | None = None
+        self._held_event_rates: tuple[float, tuple[float, ...], float | None] | None = None
         self._frame_arrivals: deque[float] = deque()
         self._frames_s = 0
         self._payload_drops: tuple[int, float] | None = None
@@ -330,7 +339,7 @@ class LocardApp(App[None]):
         now = monotonic()
         self._frame_arrivals.append(now)
         self._trim_frame_arrivals(now)
-        self._update_history(frame.snapshot, frame.ts_ns, trace_tick=True)
+        self._update_history(frame.snapshot, frame.ts_ns, now, trace_tick=True)
         self._pending_payloads.extend((frame.ts_ns, payload) for payload in frame.payloads)
         if frame.dropped_payloads:
             total = self._payload_drops[0] if self._payload_drops is not None else 0
@@ -345,7 +354,7 @@ class LocardApp(App[None]):
         if frame is not None:
             self.snapshot = frame.snapshot
             self.snapshot_ns = frame.ts_ns
-            self._select_snapshot(frame.snapshot)
+            self._select_snapshot(frame.snapshot, monotonic())
             roots = f"+{frame.dropped_roots} not shown" if frame.dropped_roots else ""
             self.query_one("#root-drops", Static).update(
                 Text(roots, no_wrap=True, overflow="ellipsis")
@@ -364,14 +373,15 @@ class LocardApp(App[None]):
                         animate=False,
                     )
             self._pending_payloads.clear()
-        self._render_views()
+        if self._animation_timer is None:
+            self._render_views()
 
     def _refresh_live_indicators(self) -> None:
         if not self.is_running:
             return
         if self._shown_payload_drops is not None:
             self._render_sent_title()
-        if not self._paused:
+        if not self._paused and self._animation_timer is None:
             self._render_sensor(monotonic())
 
     def _render_sent_title(self) -> None:
@@ -457,7 +467,9 @@ class LocardApp(App[None]):
         self._snapshot_dirty = False
         self._selected_key = None
         self._selection_locked = False
-        self._shown_bits.clear()
+        self._shown_segments.clear()
+        self._target_segments.clear()
+        self._row_animations.reset()
         self._traces.clear()
         self._trace_appended_at.clear()
         self._alarms.clear()
@@ -535,10 +547,11 @@ class LocardApp(App[None]):
         self._snapshot_dirty = False
         self.snapshot_ns = self.replay_clock_ns
         snapshot = self.snapshot = self._pipeline.snapshot(self.snapshot_ns)
-        self._select_snapshot(snapshot)
-        self._update_history(snapshot, self.snapshot_ns, trace_tick)
+        now = monotonic()
+        self._select_snapshot(snapshot, now)
+        self._update_history(snapshot, self.snapshot_ns, now, trace_tick)
 
-    def _select_snapshot(self, snapshot: Snapshot) -> None:
+    def _select_snapshot(self, snapshot: Snapshot, now: float) -> None:
         roots = snapshot.roots
         keys = {root.key for root in roots}
         if self._selected_key not in keys:
@@ -547,10 +560,19 @@ class LocardApp(App[None]):
             strongest = max(roots, key=lambda root: root.total_bits, default=None)
             self._selected_key = strongest.key if strongest is not None else None
 
-        self._shown_bits = {key: bits for key, bits in self._shown_bits.items() if key in keys}
+        self._row_animations.observe(roots, now, self._frozen)
+        if self.animate:
+            target_segments = {root.key: evidence_segments(root) for root in roots}
+            if self._animation_timer is None and target_segments != self._target_segments:
+                # The time spent idle predates this target.
+                self._last_render = now
+            self._target_segments = target_segments
+            self._shown_segments = {
+                key: bits for key, bits in self._shown_segments.items() if key in keys
+            }
 
-    def _update_history(self, snapshot: Snapshot, ts_ns: int, trace_tick: bool) -> None:
-        self._event_rates.add(ts_ns, snapshot.events)
+    def _update_history(self, snapshot: Snapshot, ts_ns: int, now: float, trace_tick: bool) -> None:
+        self._event_rates.add(ts_ns, snapshot.events, now)
         keys = {root.key for root in snapshot.roots}
         self._traces = {key: trace for key, trace in self._traces.items() if key in keys}
         self._trace_appended_at = {
@@ -579,13 +601,13 @@ class LocardApp(App[None]):
             ):
                 self._alarms[root.key] = loop.last_alarm_ns
                 trace.append((loop.last_alarm_s, True))
-                self._trace_appended_at[root.key] = monotonic()
+                self._trace_appended_at[root.key] = now
                 if self._attach is not None:
                     # The alarm represents this live frame's one trace point.
                     continue
             if trace_tick:
                 trace.append((loop.s, False))
-                self._trace_appended_at[root.key] = monotonic()
+                self._trace_appended_at[root.key] = now
 
     def on_resize(self) -> None:
         if self.is_mounted:
@@ -599,44 +621,48 @@ class LocardApp(App[None]):
         dt_s = now - self._last_render
         self._last_render = now
         roots = self.snapshot.roots if self.snapshot is not None else ()
-        animating = False
-        for root in roots:
-            shown = root.total_bits
-            if self._attach is None:
-                previous = self._shown_bits.get(root.key)
-                shown = 0.0 if previous is None else ease(previous, root.total_bits, dt_s)
-            self._shown_bits[root.key] = shown
-            animating = animating or shown != root.total_bits
+        key = self._selected_key
+        shown_segments = None
+        for root_key, target in self._target_segments.items():
+            shown = self._shown_segments.get(root_key, {})
+            if shown != target:
+                shown = self._shown_segments[root_key] = ease_segments(shown, target, dt_s)
+            if root_key == key and shown != target:
+                shown_segments = shown
 
-        selected = next((root for root in roots if root.key == self._selected_key), None)
+        selected = next((root for root in roots if root.key == key), None)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
         column = self.query_one("#agent-column", VerticalScroll)
         height = column.size.height - int(self._attach is not None)  # Live docks its drop row.
-        agents.update(agents_text(agents, roots, self._selected_key, self._frozen, height=height))
-        key = self._selected_key
+        agents.update(agents_text(
+            agents, roots, key, self._frozen, height=height, anim=self._row_animations, now_s=now,
+        ))
         traces = self._held_traces if self._held_traces is not None else self._traces
         totals = self._held_evidence if self._held_evidence is not None else self._evidence_history
+        trace_times = self._held_trace_appended_at
+        if trace_times is None:
+            trace_times = self._trace_appended_at
         history = traces.get(key, ()) if key is not None else ()
         evidence_history = totals.get(key) if key is not None else None
-        shown_bits = self._shown_bits.get(key) if key is not None else None
-        appended_at = None
-        if key is not None and self._attach is None:
-            appended_at = self._trace_appended_at.get(key)
-        progress = 1.0 if appended_at is None else min(1.0, (now - appended_at) / SPARK_GROW_S)
+        scroll = self._scroll(now, trace_times.get(key) if key is not None else None)
+        flash = self._row_animations.flash(key, now) if key is not None else "none"
         evidence.update(
             evidence_text(
                 evidence, selected, history, self._first_ns,
-                shown_bits=shown_bits, newest_progress=progress,
+                shown_segments=shown_segments, scroll=scroll, flash=flash,
                 totals=evidence_history.totals if evidence_history is not None else (),
                 crossed_ns=evidence_history.crossed_ns if evidence_history is not None else None,
                 snapshot_ns=self.snapshot_ns,
             )
         )
-        self._render_sensor(now)
+        rate_scrolling = self._render_sensor(now)
 
         # Keep drawing while the replay timer is paused or has stopped.
-        if animating or progress < 1.0:
+        if self.animate and (
+            shown_segments is not None or scroll < 1.0 or rate_scrolling
+            or self._row_animations.active(now)
+        ):
             if self._animation_timer is None:
                 self._animation_timer = self.set_interval(ANIM_FRAME_S, self._render_views)
         elif self._animation_timer is not None:
@@ -660,11 +686,16 @@ class LocardApp(App[None]):
         while self._frame_arrivals and self._frame_arrivals[0] <= now - 1.0:
             self._frame_arrivals.popleft()
 
-    def _render_sensor(self, now: float) -> None:
+    def _scroll(self, now: float, appended_at: float | None) -> float:
+        return spark_scroll(now - appended_at) if self.animate and appended_at is not None else 1.0
+
+    def _render_sensor(self, now: float) -> bool:
         if self._held_event_rates is None:
             events_s, history = self._event_rates.rate, self._event_rates.history
+            appended_at = self._event_rates.appended_at
         else:
-            events_s, history = self._held_event_rates
+            events_s, history, appended_at = self._held_event_rates
+        scroll = self._scroll(now, appended_at)
         frames_s = None
         if self._attach is not None:
             if not self._paused:
@@ -675,8 +706,9 @@ class LocardApp(App[None]):
         sensor = self.query_one("#sensor", Palette)
         sensor.update(sensor_text(
             sensor, self.snapshot, events_s, history,
-            speed=self._speed, frames_s=frames_s, dropped=dropped,
+            speed=self._speed, frames_s=frames_s, dropped=dropped, scroll=scroll,
         ))
+        return scroll < 1.0
 
     def _live_status(self) -> str:
         if self._live_state != "live":
@@ -719,14 +751,19 @@ class LocardApp(App[None]):
             if self._paused:
                 # The reader keeps adding points while the display holds this history.
                 self._held_traces = {key: trace.copy() for key, trace in self._traces.items()}
+                self._held_trace_appended_at = self._trace_appended_at.copy()
                 self._held_evidence = {
                     key: replace(history, totals=history.totals.copy())
                     for key, history in self._evidence_history.items()
                 }
-                self._held_event_rates = (self._event_rates.rate, tuple(self._event_rates.history))
+                self._held_event_rates = (
+                    self._event_rates.rate, tuple(self._event_rates.history),
+                    self._event_rates.appended_at,
+                )
                 self._render_views()
             else:
                 self._held_traces = None
+                self._held_trace_appended_at = None
                 self._held_evidence = None
                 self._held_event_rates = None
                 self._show_live_frame()
