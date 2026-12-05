@@ -1037,3 +1037,53 @@ def test_schema_example_still_validates() -> None:
     example = json.loads((SCHEMA_DIR / "examples" / "register-request.json").read_text())
 
     validator_for("register-request.schema.json").validate(example)
+
+
+# ---------------------------------------------------------------------- W1: schema v2 fields
+#
+# Pinned API (new keyword-only arguments of registration_info):
+#   collector_source: str = "tracee"        "tracee" | "proc" | "replay"
+#   collector_version: str | None = None    the collector's own version, if the caller knows it
+#   uname_release: Callable[[], str] = platform.release    injectable `uname -r`
+
+
+def _v2_info(tmp_path: Path, **kwargs: Any) -> dict[str, Any]:
+    passwd = tmp_path / "passwd"
+    passwd.write_text("alice:x:1000:1000::/home/alice:/bin/bash\n", encoding="utf-8")
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('PRETTY_NAME="Ubuntu 24.04"\n', encoding="utf-8")
+    return registration_info(env={}, passwd_path=passwd, os_release_path=os_rel, **kwargs)
+
+
+def test_registration_info_sets_schema_version_2(tmp_path: Path) -> None:
+    assert _v2_info(tmp_path)["schema_version"] == 2
+
+
+def test_registration_info_kernel_comes_from_injected_uname(tmp_path: Path) -> None:
+    info = _v2_info(tmp_path, uname_release=lambda: "6.8.0-45-generic")
+    assert info["kernel"] == "6.8.0-45-generic"
+
+
+def test_registration_info_tracee_collector_with_known_version(tmp_path: Path) -> None:
+    info = _v2_info(tmp_path, collector_source="tracee", collector_version="0.24.1")
+    assert info["collector"] == {"source": "tracee", "name": "tracee", "version": "0.24.1"}
+
+
+def test_registration_info_tracee_collector_version_unknown_when_not_given(tmp_path: Path) -> None:
+    info = _v2_info(tmp_path, collector_source="tracee")
+    assert info["collector"] == {"source": "tracee", "name": "tracee", "version": "unknown"}
+
+
+def test_registration_info_proc_collector_is_procfs_with_kernel_version(tmp_path: Path) -> None:
+    info = _v2_info(tmp_path, collector_source="proc", uname_release=lambda: "6.8.0-45-generic")
+    assert info["collector"] == {"source": "proc", "name": "procfs", "version": "6.8.0-45-generic"}
+
+
+def test_registration_info_replay_collector_source_is_replay(tmp_path: Path) -> None:
+    assert _v2_info(tmp_path, collector_source="replay")["collector"]["source"] == "replay"
+
+
+@pytest.mark.parametrize("source", ["tracee", "proc", "replay"])
+def test_registration_info_v2_validates_against_schema(tmp_path: Path, source: str) -> None:
+    info = _v2_info(tmp_path, collector_source=source, uname_release=lambda: "6.8.0-45-generic")
+    validator_for("register-request.schema.json").validate(info)

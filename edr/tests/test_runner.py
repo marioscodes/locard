@@ -1203,3 +1203,24 @@ def test_register_backoff_survives_refusals_without_logging_code(
     assert len(warnings) == 2
     for rec in caplog.records:
         assert code not in rec.getMessage()
+
+
+# --- W1: policy modes are monitor | block; anything else keeps the current mode -----------------
+
+
+@pytest.mark.parametrize("new,current", [("block", "monitor"), ("monitor", "block")])
+def test_mode_from_switches_between_monitor_and_block(new: str, current: str) -> None:
+    from locard.runner import _mode_from
+
+    assert _mode_from({"mode": new}, current) == new
+
+
+@pytest.mark.parametrize("dropped", ["warn", "redact"])
+def test_mode_from_dropped_mode_keeps_current_and_warns(
+    dropped: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from locard.runner import _mode_from
+
+    with caplog.at_level(logging.WARNING, logger="locard.runner"):
+        assert _mode_from({"mode": dropped}, "block") == "block"
+    assert [r for r in caplog.records if r.levelno == logging.WARNING]
