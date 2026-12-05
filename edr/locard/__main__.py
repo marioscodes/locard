@@ -65,6 +65,7 @@ from locard.sources import (
     replay_source,
     tracee_source,
 )
+from locard.tui_socket import FRAME_S, TuiServer, TuiSocketError
 from locard.wire_names import KEY_ENV, load_key, load_known, pseudonymise
 
 log = logging.getLogger(__name__)
@@ -265,12 +266,24 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
     opened_stream: IO[bytes] | None = None
     canary_watch = None
+    tui = None
     # E137: late-bound pipeline for proc_source's attribute_to; _build_pipeline fills it.
     pipeline_holder: list[Pipeline] = []
 
     def _attribute_to() -> ProcKey | None:
         return pipeline_holder[-1].live_agent_root() if pipeline_holder else None
+
     try:
+        poll_s = settings.tick_s
+        if settings.tui_socket is not None:
+            try:
+                tui = TuiServer(settings.tui_socket)
+            except TuiSocketError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            # Give the runner idle checks at the frame cadence without moving pipeline ticks.
+            poll_s = min(poll_s, FRAME_S)
+
         replay_paths: list[Path] = list(getattr(args, "replay", ()))
         if settings.source == "auto":
             try:
@@ -317,7 +330,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             )
             raw_source = proc_source(
                 min_gap_s=settings.proc_min_gap_s,
-                max_gap_s=max(settings.tick_s, settings.proc_min_gap_s),
+                max_gap_s=max(poll_s, settings.proc_min_gap_s),
                 stats=source_stats,
                 canary_watch=canary_watch,
                 own_pid=own_pid,
@@ -337,7 +350,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             raw_source = tracee_source(
                 stream,
                 follow=True,
-                poll_s=settings.tick_s,
+                poll_s=poll_s,
                 stats=source_stats,
             )
 
@@ -423,11 +436,14 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 policy=policy,
                 # E133, E39: only live sources take policy domains; replay stays deterministic.
                 on_policy_domains=_push_policy_domains if chosen_source in ("tracee", "proc") else None,
+                tui=tui,
             )
         finally:
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
     finally:
+        if tui is not None:
+            tui.close()
         if canary_watch is not None:
             canary_watch.close()
         if opened_stream is not None:

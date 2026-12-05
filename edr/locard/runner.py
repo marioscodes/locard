@@ -35,6 +35,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from locard.client import (
@@ -49,6 +50,7 @@ from locard.client import (
 from locard.pipeline import Pipeline
 from locard.settings import Settings
 from locard.sources import NS_PER_S, Source, SourceStats
+from locard.tui_socket import FRAME_S, TuiServer
 
 log = logging.getLogger(__name__)
 
@@ -101,14 +103,17 @@ def _emit_payloads(
     policy_version: int,
     dry_run: bool,
     queue: EventQueue,
+    tui_payloads: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Stamp ``policy_version`` (E85) and either print JSON lines or enqueue payloads."""
+    """Stamp the policy version before emitting and collecting payloads for the TUI."""
     for payload in payloads:
         payload["policy_version"] = policy_version
         if dry_run:
             print(json.dumps(payload), flush=True)
         else:
             queue.put(payload)
+    if tui_payloads is not None:
+        tui_payloads.extend(payloads)
 
 
 def _flush_quietly(queue: EventQueue, client: ServerClient) -> int:
@@ -230,13 +235,14 @@ def run(
     thaw: Callable[[], object] | None = None,
     policy: PolicyState | None = None,
     on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
+    tui: TuiServer | None = None,
 ) -> int:
     """Run the sensor event loop until ``stop()`` is True or ``source`` ends.
 
     ``thaw`` resumes what the freeze stopped; ``policy`` is where the current mode is kept
     (a fresh one is made if not given). Both are optional: without them this is the
     log-only loop. ``on_policy_domains`` receives each fetched policy's ``ai_tool_domains``
-    (E133); ``None`` for replay.
+    (E133); ``None`` for replay. ``tui`` publishes local frames on its own cadence (E180).
     """
     if policy is None:
         policy = PolicyState()
@@ -260,6 +266,8 @@ def run(
         src_stats = SourceStats()
 
     last_tick = clock()
+    last_frame = last_tick
+    tui_payloads: list[dict[str, Any]] | None = [] if tui is not None else None
     last_heartbeat = last_tick
     last_health = last_tick
     last_health_events = 0
@@ -280,6 +288,7 @@ def run(
                 policy_version=policy_version,
                 dry_run=settings.dry_run,
                 queue=queue,
+                tui_payloads=tui_payloads,
             )
 
         now = clock()
@@ -290,9 +299,17 @@ def run(
                 policy_version=policy_version,
                 dry_run=settings.dry_run,
                 queue=queue,
+                tui_payloads=tui_payloads,
             )
             if not settings.dry_run:
                 total_sent += _flush_quietly(queue, client)
+
+        if tui_payloads is not None and tui is not None and now >= last_frame + FRAME_S:
+            now_ns = int(now * NS_PER_S)
+            tui.publish(now_ns, partial(pipeline.snapshot, now_ns), tui_payloads)
+            # Keep only this interval's payloads here. The server owns any client backlog.
+            tui_payloads = []
+            last_frame = now
 
         if not settings.dry_run and now - last_heartbeat >= settings.heartbeat_s:
             last_heartbeat = now

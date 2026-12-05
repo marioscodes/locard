@@ -95,6 +95,9 @@ For the settings in the table, command-line flags take precedence over environme
 | `proc_min_gap_s` | `LOCARD_PROC_MIN_GAP_S` | Minimum gap between `/proc` polls in seconds. |
 | `proc_pid1_comm` | `LOCARD_PROC_PID1_COMM` | Expected PID 1 process name for `auto` to select `proc`. |
 | `canary_manifest` | `LOCARD_CANARY_MANIFEST` | Live decoy manifest, defaulting to `<state-dir>/canaries.json` (E112, E125). |
+| `tui_socket` | `LOCARD_TUI_SOCKET` | Optional live TUI socket (`--tui-socket PATH`, off by default). |
+
+The socket accepts only clients with the sensor's UID and carries frames with raw local process identities that stay on the machine.
 
 The sensor also reads these variables.
 
