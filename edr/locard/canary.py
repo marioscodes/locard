@@ -297,11 +297,11 @@ class CanaryWatch:
 
     def is_canary(self, ev: FileOpen) -> bool:
         """True when ``ev`` matches a canary by inode, path or ``~/`` (ignores allowlist/dedupe)."""
-        return self._match(ev) is not None
+        return self.match_label(ev) is not None
 
     def observe(self, ev: FileOpen, node: Node) -> Touch | None:
         """Return a Touch if ``ev`` opened a canary and should alarm, else None."""
-        label = self._match(ev)
+        label = self.match_label(ev)
         if label is None:
             return None
 
@@ -338,7 +338,7 @@ class CanaryWatch:
                 if prev is None or ts_ns > prev:
                     self._last_touch_ns[moved] = ts_ns
 
-    def _match(self, ev: FileOpen) -> str | None:
+    def match_label(self, ev: FileOpen) -> str | None:
         """The canary label for this open, or None. Inode first (survives renames), then path."""
         # A zero inode means "not known" (the test factories use 0); never match on it.
         if ev.inode != 0:

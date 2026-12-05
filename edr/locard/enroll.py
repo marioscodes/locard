@@ -380,7 +380,7 @@ def _model_file_label(
     return None
 
 
-def _is_loopback(addr: str) -> bool:
+def is_loopback(addr: str) -> bool:
     """True for IPv4 127.0.0.0/8 and IPv6 ::1 (including IPv4-mapped ::ffff:127.0.0.0/8)."""
     try:
         ip = ipaddress.ip_address(addr)
@@ -480,7 +480,7 @@ class Enrollment:
             }
             domains.discard(None)  # names that are not AI domains
             matches = [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
-            if _is_loopback(ev.addr):
+            if is_loopback(ev.addr):
                 local_label = self._rules.local_ai_for(ev.port)
                 if local_label is not None:
                     matches.append((LOCAL_AI, local_label))

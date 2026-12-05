@@ -68,13 +68,23 @@ from locard.enroll import (
     Enrollment,
     FileReader,
     Signal,
+    is_loopback,
     load_ai_signal_rules,
 )
-from locard.events import AnyEvent, Dns, Exec, FileOpen, ProcKey
+from locard.events import AnyEvent, Connect, Dns, Exec, FileOpen, ProcKey
 from locard.fusion import FusionConfig, Ledger, load_fusion_config
 from locard.loop_context import LoopContext
 from locard.netmap import NetMap
-from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import (
+    MAX_ACTIVITY_CHARS,
+    MAX_ACTIVITY_ITEMS,
+    MAX_SNAPSHOT_NODES,
+    ActivityItem,
+    NodeSnapshot,
+    RootSnapshot,
+    Snapshot,
+    sanitise_activity_text,
+)
 from locard.tree import Node, ProcessTree, load_identity_rules
 
 # E106 (b): only these near-certain detections may freeze an agent.
@@ -90,6 +100,19 @@ DEFAULT_PRUNE_EVERY_NS = 10 * 10**9
 
 # E16 (draft, unverified): 60 s grace period after process exit before pruning a tree.
 DEFAULT_PRUNE_GRACE_NS = 60 * 10**9
+
+
+def _activity_argv_prefix(argv: tuple[str, ...]) -> str:
+    """Take enough of a space-joined argv to detect truncation after escaping."""
+    parts: list[str] = []
+    remaining = MAX_ACTIVITY_CHARS + 1
+    for arg in argv:
+        part = arg[:remaining]
+        parts.append(part)
+        remaining -= len(part) + 1  # Reserve a space if there is another argument.
+        if remaining < 0:
+            break
+    return " ".join(parts)
 
 
 def default_detectors(
@@ -235,6 +258,7 @@ class Pipeline:
             else tuple(detectors)
         )
         self._enrolled_roots: set[ProcKey] = set()
+        self._activity: dict[ProcKey, list[ActivityItem]] = {}
         self._local_model_sent: set[ProcKey] = set()
         self._last_prune_ns: int | None = None
         self.stats = PipelineStats()
@@ -337,8 +361,9 @@ class Pipeline:
             self._local_model_sent.add(root)
             payloads.extend(self._record_finding(self._local_model_finding(sig, root)))
 
-        is_canary = isinstance(ev, FileOpen) and self._canary.is_canary(ev)
+        canary_label = None
         if isinstance(ev, FileOpen):
+            canary_label = self._canary.match_label(ev)
             touch = self._canary.observe(ev, node)
             if touch is not None:
                 finding = self._canary_finding(touch, root)
@@ -347,7 +372,7 @@ class Pipeline:
                 )
 
         # E84: a canary FileOpen is never also passed to taint (even when deduped/allowlisted).
-        if not is_canary:
+        if canary_label is None:
             for flow in self._taint.observe(ev, node):
                 finding = self._taint_finding(flow)
                 # E106: freeze from the process holding the AI connection (it sends the data).
@@ -358,6 +383,9 @@ class Pipeline:
         for detector in self._detectors:
             for finding in detector.observe(ev, node, root):
                 payloads.extend(self._record_finding(finding))
+
+        if root is not None:
+            self._record_activity(ev, node, root, canary_label)
 
         return payloads
 
@@ -389,6 +417,7 @@ class Pipeline:
                         self._taint.forget(key)
                         self._canary.forget(key)
                         self._ledger.forget(key)
+                        self._activity.pop(key, None)
                         self._local_model_sent.discard(key)
                         self._enrolled_roots.discard(key)
                     # Forget every pruned process in enrollment so _roots and _seen stay bounded.
@@ -429,6 +458,7 @@ class Pipeline:
                     evidence=tuple(self._ledger.evidence(root, now_ns)),
                     loop=loop.state(root) if loop is not None else None,
                     nodes=tuple(NodeSnapshot(n.key, n.parent, n.identity) for n in nodes),
+                    activity=tuple(self._activity.get(root, ())),
                 )
             )
         return Snapshot(
@@ -439,6 +469,50 @@ class Pipeline:
         )
 
     # --- internals ---------------------------------------------------------------------------
+
+    def _record_activity(self, ev: AnyEvent, node: Node, root: ProcKey, canary_label: str | None) -> None:
+        label = None
+        if isinstance(ev, Exec):
+            kind = "exec"
+            text = _activity_argv_prefix(ev.argv)
+        elif isinstance(ev, Connect) and ev.family != "AF_UNIX" and ev.addr:
+            kind = "connect"
+            text, label = self._activity_destination(ev, node.key)
+        elif isinstance(ev, FileOpen):
+            kind = "open"
+            label = canary_label if canary_label is not None else self._taint.read_label(ev)
+            if label is None:
+                return
+            text = ev.pathname
+        else:
+            return
+
+        items = self._activity.setdefault(root, [])
+        items.append(ActivityItem(
+            ts_ns=ev.ts_ns,
+            kind=kind,
+            key=node.key,
+            identity=sanitise_activity_text(node.identity),
+            text=sanitise_activity_text(text),
+            label=None if label is None else sanitise_activity_text(label),
+        ))
+        if len(items) > 1 and items[-2].ts_ns > ev.ts_ns:
+            items.sort(key=lambda item: item.ts_ns)
+        del items[:-MAX_ACTIVITY_ITEMS]
+
+    def _activity_destination(self, ev: Connect, key: ProcKey) -> tuple[str, str | None]:
+        names = sorted(self._netmap.names_for(ev.addr, ev.ts_ns, key, port=ev.port))
+        ai_name = next((name for name in names if self._ai_rules.ai_destination_for(name) is not None), None)
+        is_ai = ai_name is not None or (self._ai_rules.local_ai_for(ev.port) is not None and is_loopback(ev.addr))
+        if names:
+            host = ai_name if ai_name is not None else names[0]
+        else:
+            host = ev.addr
+        # A long host already fills the display. Bound the concatenation before escaping.
+        host = host[: MAX_ACTIVITY_CHARS + 1]
+        if not names and (ev.family == "AF_INET6" or ":" in ev.addr):
+            host = f"[{host}]"
+        return f"{host}:{ev.port}", "AI" if is_ai else None
 
     def _behavioural_enrollment(self, behaviour: Behaviour, ev: AnyEvent, node: Node) -> list[dict]:
         payloads: list[dict] = []
@@ -483,8 +557,14 @@ class Pipeline:
                 self._taint.forget(lower)
                 self._canary.forget(lower)
                 merged_into = self._enroll.root_of(lower)
+                lower_items = self._activity.pop(lower, ())
                 if merged_into is not None:
                     self._ledger.merge(lower, merged_into)
+                    if lower_items:
+                        items = self._activity.setdefault(merged_into, [])
+                        items.extend(lower_items)
+                        items.sort(key=lambda item: item.ts_ns)
+                        del items[:-MAX_ACTIVITY_ITEMS]
                 else:
                     self._ledger.forget(lower)
                 if lower in self._local_model_sent:

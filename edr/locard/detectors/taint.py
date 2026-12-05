@@ -339,15 +339,18 @@ class TaintWatch:
                 self._live_conns.pop(proc, None)
             self._reads = [r for r in self._reads if self._root_of(r.key) != root]
 
-    # --- internals ---------------------------------------------------------------------------
-
-    def _match_label(self, raw_path: str) -> str | None:
-        norm_path = _normalize(raw_path)
+    def read_label(self, ev: FileOpen) -> str | None:
+        """Match a sensitive read using the file rules, without updating taint state."""
+        if not _is_read_open(ev):
+            return None
+        norm_path = _normalize(ev.pathname)
         home_path = _as_home_path(norm_path)
         for rule in self._rules.labels.values():
             if rule.matches(norm_path, home_path):
                 return rule.label
         return None
+
+    # --- internals ---------------------------------------------------------------------------
 
     def _prune_reads(self, now_ns: int) -> None:
         cutoff = now_ns - self._read_first_window_ns
@@ -405,9 +408,7 @@ class TaintWatch:
 
     def _observe_open(self, ev: FileOpen, node: Node) -> list[Flow]:
         # A read matches at most one label, so it completes at most one flow.
-        if not _is_read_open(ev):
-            return []
-        label = self._match_label(ev.pathname)
+        label = self.read_label(ev)
         if label is None:
             return []
 
