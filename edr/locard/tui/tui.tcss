@@ -55,6 +55,10 @@ VerticalScroll, #events {
     height: 1;
 }
 
+#sent.table > #sent-title {
+    height: 2;
+}
+
 #activity {
     height: 1fr;
     margin-top: 1;
@@ -70,6 +74,10 @@ VerticalScroll, #events {
     max-width: 50%;
     height: 4;
     margin-left: 1;
+}
+
+#sensor.expanded {
+    height: 100%;
 }
 
 #events {

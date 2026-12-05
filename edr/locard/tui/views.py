@@ -2,28 +2,44 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
+from dataclasses import dataclass
 from itertools import pairwise
 from math import exp, fsum
+from typing import Self, TypeVar
 
 from rich.cells import cell_len, get_character_cell_size
 from rich.color import Color, blend_rgb
 from rich.style import Style
 from rich.text import Text
 from textual.widget import Widget
-from textual.widgets import Static
+from textual.widgets import RichLog, Static
 
 from locard.events import ProcKey
 from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from locard.sources import NS_PER_S
 
-# T1c design caps the horizontal meter.
+# L6b keeps the T1c minimums and sets the large-terminal breakpoints.
 METER_WIDTH = 44
+METER_MAX_WIDTH = 120
+TRACE_POINTS = 32
+TRACE_MAX_POINTS = 120
+CHART_TWO_ROW_PANE = 16
+CHART_FOUR_ROW_PANE = 24
+TREE_WIDTH_MIN = 26
+TREE_WIDTH_MAX = 40
+SENSOR_WIDTH_MIN = 35
+SENSOR_WIDTH_MAX = 60
+WIDE_FROM_COLUMNS = 120
+WIDE_FULL_COLUMNS = 180
+SENT_TABLE_MIN_WIDTH = 100
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
 EVIDENCE_LABEL = "Evidence  "
 LOOP_LABEL = "Loop      "
+# Reserve suffix space for the loop value, threshold and last alarm time.
+CHART_SUFFIX_WIDTH = 38
 EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
 EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
 # L6 display timings, chosen by design.
@@ -38,6 +54,79 @@ EVENT_MARKS = {
     "local_model": "▪",
     "freeze": "⏸",
 }
+
+
+def meter_width(column_width: int) -> int:
+    available = column_width - len(EVIDENCE_LABEL) - CHART_SUFFIX_WIDTH
+    return min(METER_MAX_WIDTH, max(METER_WIDTH, available))
+
+
+def trace_points(column_width: int) -> int:
+    width = meter_width(column_width)
+    return TRACE_POINTS if width == METER_WIDTH else width
+
+
+def _column_width(columns: int, minimum: int, maximum: int) -> int:
+    fraction = (columns - WIDE_FROM_COLUMNS) / (WIDE_FULL_COLUMNS - WIDE_FROM_COLUMNS)
+    return minimum + round(min(1.0, max(0.0, fraction)) * (maximum - minimum))
+
+
+def tree_width(columns: int) -> int:
+    return _column_width(columns, TREE_WIDTH_MIN, TREE_WIDTH_MAX)
+
+
+def sensor_width(columns: int) -> int:
+    return _column_width(columns, SENSOR_WIDTH_MIN, SENSOR_WIDTH_MAX)
+
+
+def chart_height(pane_rows: int) -> int:
+    if pane_rows >= CHART_FOUR_ROW_PANE:
+        return 4
+    if pane_rows >= CHART_TWO_ROW_PANE:
+        return 2
+    return 1
+
+
+def chart_rows(
+    values: Iterable[float], width: int, rows: int, scale: float, mark: float | None = None,
+) -> list[str]:
+    """Draw the newest samples as columns of eighth-cell blocks, top row first."""
+    def level(value: float) -> int:
+        fraction = min(1.0, max(0.0, value / scale)) if scale else 0.0
+        return round(fraction * (rows * len(SPARK) - 1))
+
+    levels = [level(value) for value in list(values)[-width:]] if width > 0 else []
+    mark_level = level(mark) if mark is not None and rows > 1 else None
+    chart = []
+    for row in reversed(range(rows)):
+        base = row * len(SPARK)
+        cells = []
+        for value in levels:
+            if (
+                mark_level is not None
+                and mark_level // len(SPARK) == row
+                and value < min(mark_level, max(base, 1))
+            ):
+                cells.append("┄")
+            elif value < base:
+                cells.append(" ")
+            else:
+                cells.append(SPARK[min(value - base, len(SPARK) - 1)])
+        chart.append("".join(cells))
+    return chart
+
+
+T = TypeVar("T")
+
+
+def _stretch(items: Sequence[T], width: int) -> list[T]:
+    """Stretch a short sequence across width cells by nearest-neighbour, or take the newest width."""
+    count = len(items)
+    if width <= 0 or count == 0:
+        return []
+    if count >= width:
+        return list(items[-width:])
+    return [items[(2 * i + 1) * count // (2 * width)] for i in range(width)]
 
 
 def flash_phase(elapsed_s: float) -> str:
@@ -142,13 +231,16 @@ class Palette(Static):
     COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
 
 
-def sent_title_text(widget: Palette, dropped: int) -> Text:
+def sent_title_text(widget: Palette, dropped: int, table_width: int = 0) -> Text:
     text = Text("Sent", no_wrap=True, overflow="ellipsis")
     if dropped:
         indicator = Text(f"⋯ {dropped} dropped", style=widget.get_component_rich_style("quiet"))
         gap = max(2, widget.size.width - text.cell_len - indicator.cell_len)
         text.append(" " * gap)
         text.append(indicator)
+    if table_width:
+        text.append("\n")
+        text.append(sent_table_header(widget, table_width))
     return text
 
 
@@ -325,6 +417,7 @@ def evidence_text(
     flash: str = "none",
     shown_segments: Mapping[str, float] | None = None,
     scroll: float = 1.0,
+    pane_rows: int = 0,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
@@ -348,7 +441,8 @@ def evidence_text(
 
     bits = evidence_segments(root)
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
-    width = max(1, min(METER_WIDTH, widget.size.width - 1))
+    column_width = widget.size.width
+    width = max(1, min(meter_width(column_width), column_width - 1))
     marker = round(width / METER_CAP)
     bar_bits = bits
     bar_total = total
@@ -395,15 +489,13 @@ def evidence_text(
         text.append(f"{detail}\n")
 
     text.append("\n")
-    text.append(_trace_rows(widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll))
+    text.append(_trace_rows(
+        widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll,
+        chart_height(pane_rows),
+    ))
     if snapshot_ns is not None:
         text.append(_origin_lines(root, snapshot_ns, quiet))
     return text
-
-
-def _spark_cell(value: float, scale: float) -> str:
-    fraction = min(1.0, max(0.0, value / scale)) if scale else 0.0
-    return SPARK[round(fraction * (len(SPARK) - 1))]
 
 
 def _scroll_points(points: list[float], progress: float) -> list[float]:
@@ -415,13 +507,43 @@ def _scroll_points(points: list[float], progress: float) -> list[float]:
 
 def _sparkline(
     points: list[float], width: int, quiet: Style, trace: Style,
-    minimum_scale: float = 0.0, scroll: float = 1.0,
+    minimum_scale: float = 0.0, scroll: float = 1.0, *, stretch: bool = False,
 ) -> Text:
     scale = max(minimum_scale, max(points, default=0.0))
-    visible = _scroll_points(points, scroll)[-width:] if width > 0 else ()
-    text = Text("".join(_spark_cell(point, scale) for point in visible), style=trace)
+    scrolled = _scroll_points(points, scroll)
+    if stretch:
+        scrolled = _stretch(scrolled, width)
+    (row,) = chart_rows(scrolled, width, 1, scale)
+    text = Text(row, style=trace)
     text.highlight_regex("▁+", quiet)
     return text
+
+
+def _append_chart(
+    text: Text, label: str, suffix: Text, chart: list[str], quiet: Style, trace: Style,
+    signal: Style, alarms: Iterable[bool] = (),
+) -> None:
+    bottom = len(chart) - 1
+    for index, row in enumerate(chart):
+        if index:
+            text.append("\n" + " " * len(label))
+        else:
+            text.append(label, quiet)
+        # Leave blank cells unstyled so SVG screenshots preserve column offsets.
+        line = Text(row)
+        if index == bottom:
+            line.highlight_regex(f"[{SPARK[1:]}]+", trace)
+            line.highlight_regex("▁+", quiet)
+        else:
+            line.highlight_regex(f"[{SPARK}]+", trace)
+        line.highlight_regex("┄+", quiet)
+        bar_glyphs = SPARK[1:] if index == bottom else SPARK
+        for column, (cell, is_alarm) in enumerate(zip(row, alarms)):
+            if is_alarm and cell in bar_glyphs:
+                line.stylize(signal, column, column + 1)
+        text.append(line)
+        if index == 0:
+            text.append(suffix)
 
 
 def _trace_rows(
@@ -433,34 +555,49 @@ def _trace_rows(
     crossed_ns: int | None,
     newest_progress: float,
     scroll: float,
+    rows: int,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
-    evidence_suffix = Text(f"  ┄ {root.threshold_bits:.1f}", style=signal)
+    evidence_suffix = Text("  ")
+    evidence_suffix.append(f"┄ {root.threshold_bits:.1f}", signal)
     if crossed_ns is not None:
         elapsed = (crossed_ns - first_ns) / NS_PER_S
-        evidence_suffix.append(f"  crossed at +{elapsed:.1f} s", quiet)
+        evidence_suffix.append("  ")
+        evidence_suffix.append(f"crossed at +{elapsed:.1f} s", quiet)
 
     loop = root.loop
     loop_suffix = Text()
     if loop is not None:
-        loop_suffix.append(f"  S {loop.s:.1f} / h {loop.h:.1f}", quiet)
+        loop_suffix.append("  ")
+        loop_suffix.append(f"S {loop.s:.1f} / h {loop.h:.1f}", quiet)
         if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
             elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
-            loop_suffix.append(f"  alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
-    suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
-    width = max(1, widget.size.width - len(EVIDENCE_LABEL) - suffix_width)
+            loop_suffix.append("  ")
+            loop_suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
+    column_width = widget.size.width
+    width = trace_points(column_width)
+    suffix_room = column_width - len(EVIDENCE_LABEL)
+    if width == TRACE_POINTS:
+        # Keep the original one-line layout on narrow screens.
+        suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
+        width = max(1, min(width, suffix_room - suffix_width))
+    else:
+        for suffix in (evidence_suffix, loop_suffix):
+            suffix.truncate(max(0, suffix_room - width), overflow="ellipsis")
 
     text = Text()
-    values = list(totals)
+    values = list(totals)[-width:] if width > 0 else []
     if values:
-        text.append(EVIDENCE_LABEL, quiet)
-        text.append(_sparkline(values, width, quiet, trace, root.threshold_bits))
-        text.append(evidence_suffix)
+        scale = max(root.threshold_bits, max(values))
+        if rows > 1:
+            values = _stretch(values, width)
+        chart = chart_rows(values, width, rows, scale, mark=root.threshold_bits)
+        _append_chart(text, EVIDENCE_LABEL, evidence_suffix, chart, quiet, trace, signal)
         text.append("\n")
-    text.append(LOOP_LABEL, quiet)
     if loop is None:
+        text.append(LOOP_LABEL, quiet)
         text.append("no turns yet", quiet)
         return text
 
@@ -471,32 +608,35 @@ def _trace_rows(
         prev = points[-2][0] if len(points) > 1 else 0.0
         points[-1] = (prev + (value - prev) * max(0.0, newest_progress), is_alarm)
     scale = max(loop.h, loop.last_alarm_s or 0.0)
-    values = _scroll_points([value for value, _ in points], scroll)
+    values = _scroll_points([value for value, _ in points], scroll)[-width:] if width > 0 else []
     alarms = [is_alarm for _, is_alarm in points]
-    if scroll < 0.5:
+    if scroll < 0.5 and alarms:
         alarms = [False, *alarms[:-1]]
-    for value, is_alarm in zip(values[-width:], alarms[-width:]):
-        cell = _spark_cell(value, scale)
-        style = quiet if cell == SPARK[0] else signal if is_alarm else trace
-        text.append(cell, style)
-    text.append(loop_suffix)
+    alarms = alarms[-width:] if width > 0 else []
+    if rows > 1:
+        values = _stretch(values, width)
+        alarms = _stretch(alarms, width)
+    chart = chart_rows(values, width, rows, scale, mark=loop.h)
+    _append_chart(text, LOOP_LABEL, loop_suffix, chart, quiet, trace, signal, alarms)
     return text
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes} m {seconds} s"
 
 
 def _origin_lines(root: RootSnapshot, snapshot_ns: int, quiet: Style) -> Text:
     age = max(0, snapshot_ns - root.key.start_ns) / NS_PER_S
-    if age < 60:
-        started = f"{age:.1f} s"
-    else:
-        minutes, seconds = divmod(int(age), 60)
-        started = f"{minutes} m {seconds} s"
     text = Text("\n\n")
     text.append("Launched  ", quiet)
     text.append(" → ".join(root.chain))
     text.append("\nVendor  ", quiet)
     text.append(root.ai_tool or "unknown")
     text.append("  started ", quiet)
-    text.append(started)
+    text.append(_duration(age))
     text.append(" ago", quiet)
     return text
 
@@ -511,6 +651,10 @@ def sensor_text(
     frames_s: int | None = None,
     dropped: int = 0,
     scroll: float = 1.0,
+    payload_count: int | None = None,
+    finding_counts: Mapping[str, int] | None = None,
+    uptime_s: float | None = None,
+    full_width_rate: bool = False,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
@@ -520,10 +664,14 @@ def sensor_text(
     rate.stylize(quiet)
     rate.append(f"{events_s:.0f}")
     text.append(rate)
-    width = widget.size.width - rate.cell_len - 2
-    spark = _sparkline(list(event_rates), width, quiet, trace, scroll=scroll)
+    width = widget.size.width
+    if not full_width_rate:
+        width -= rate.cell_len + 2
+    spark = _sparkline(
+        list(event_rates), width, quiet, trace, scroll=scroll, stretch=full_width_rate,
+    )
     if spark:
-        text.append("  ", trace)
+        text.append("\n" if full_width_rate else "  ", trace)
         text.append(spark)
     enrolled = snapshot.enrolled_roots if snapshot is not None else 0
     live = snapshot.live_roots if snapshot is not None else 0
@@ -539,6 +687,17 @@ def sensor_text(
         text.append("\nframes  ", quiet)
         text.append(f"{frames_s}/s  {dropped}")
         text.append(" dropped", quiet)
+    if payload_count is not None:
+        text.append("\npayloads  ", quiet)
+        text.append(f"{payload_count} sent")
+    if finding_counts is not None:
+        text.append("\nfindings", quiet)
+        kind_width = max((len(kind) for kind in finding_counts), default=0)
+        for kind, count in finding_counts.items():
+            text.append(f"\n  {kind:<{kind_width}}  {count}")
+    if uptime_s is not None:
+        text.append("\nuptime  ", quiet)
+        text.append(_duration(uptime_s))
     return text
 
 
@@ -559,18 +718,164 @@ def _sent_prefix(widget: Widget, elapsed: float, kind: str, label: str) -> Text:
 def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     kind = payload["event_type"]
     text = _sent_prefix(widget, elapsed, kind, kind)
+    detail = _sent_detail(payload)
+    if kind in ("taint_flow", "canary_touch"):
+        text.append(detail)
+    else:
+        text.append(payload["process"], widget.get_component_rich_style("trace"))
+        text.append("  ")
+        text.append(detail, widget.get_component_rich_style("signal"))
+    return text
+
+
+def _sent_detail(payload: dict) -> str:
+    kind = payload["event_type"]
     if kind == "taint_flow":
         detail = payload["evidence"][0]["detail"]
         domain = payload["domain"]
-        text.append(detail if detail.endswith(domain) else f"{detail} → {domain}")
-    elif kind == "canary_touch":
-        text.append(payload["evidence"][0]["detail"])
-    else:
-        bits = fsum(item["bits"] for item in payload["evidence"])
-        text.append(payload["process"], widget.get_component_rich_style("trace"))
-        text.append("  ")
-        text.append(f"{bits:.1f} bits", widget.get_component_rich_style("signal"))
+        return detail if detail.endswith(domain) else f"{detail} → {domain}"
+    if kind == "canary_touch":
+        return payload["evidence"][0]["detail"]
+    bits = fsum(item["bits"] for item in payload["evidence"])
+    return f"{bits:.1f} bits"
+
+
+def sent_is_table(width: int) -> bool:
+    return width >= SENT_TABLE_MIN_WIDTH
+
+
+def _sent_table_line(fields: tuple[Text, ...], width: int) -> Text:
+    # Fit enums and SIGSTOP (simulated) while preserving detail room.
+    extra = min(8, max(0, width - 104) // 3)
+    columns = (7 + min(2, extra), 14, 7 + extra, 11 + extra, 19)
+    text = Text(no_wrap=True, overflow="ellipsis")
+    for field, column in zip(fields, columns):
+        field.truncate(column, overflow="ellipsis", pad=True)
+        text.append(field)
+        text.append(" ")
+    text.append(fields[-1])
+    text.truncate(width, overflow="ellipsis")
     return text
+
+
+def sent_table_header(widget: Widget, width: int) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    names = ("time", "type", "process", "tool", "action", "detail")
+    return _sent_table_line(tuple(Text(name, style=quiet) for name in names), width)
+
+
+def sent_table_row(widget: Widget, elapsed: float, payload: dict, width: int) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    fields = (
+        Text(f"{elapsed:+.1f} s", style=quiet),
+        Text(payload["event_type"], style=signal),
+        Text(payload["process"], style=trace),
+        Text(payload.get("ai_tool", "")),
+        Text(payload["action_taken"]),
+        Text(_sent_detail(payload)),
+    )
+    for field in fields:
+        field.plain = " ".join(field.plain.splitlines()).replace("\t", " ")
+    return _sent_table_line(fields, width)
+
+
+def _freeze_table_row(
+    widget: Widget, elapsed: float, identity: str, protected: bool, width: int, *, live: bool = False,
+) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    label = "freeze refused" if protected else "freeze"
+    if live:
+        action, detail = "SIGSTOP", "sent by the sensor"
+    elif protected:
+        action, detail = "refused", "protected"
+    else:
+        action, detail = "SIGSTOP (simulated)", "replay sends no signals"
+    fields = (
+        Text(f"{elapsed:+.1f} s", style=quiet),
+        Text(label, style=signal),
+        Text(identity, style=trace),
+        Text(""),
+        Text(action),
+        Text(detail),
+    )
+    for field in fields:
+        field.plain = " ".join(field.plain.splitlines()).replace("\t", " ")
+    return _sent_table_line(fields, width)
+
+
+@dataclass(frozen=True)
+class _FreezeRow:
+    elapsed: float
+    identity: str
+    protected: bool
+    live: bool = False
+
+
+class Sent(RichLog):
+    """Keep row inputs so resizing can reformat the scrollback."""
+
+    COMPONENT_CLASSES = Palette.COMPONENT_CLASSES
+
+    def __init__(self) -> None:
+        super().__init__(id="events", min_width=1)
+        self._entries: list[tuple[float, dict] | _FreezeRow | Text] = []
+        self._table_width = 0
+
+    def set_table_width(self, width: int) -> None:
+        if width == self._table_width:
+            return
+        self._table_width = width
+        at_end, y = self.is_vertical_scroll_end, self.scroll_offset.y
+        super().clear()
+        for entry in self._entries:
+            self._write_entry(entry, scroll_end=False)
+        if at_end:
+            self.scroll_end(animate=False, x_axis=False)
+        else:
+            self.scroll_to(y=y, animate=False)
+
+    def add(self, entry: tuple[float, dict] | _FreezeRow | Text) -> None:
+        self._entries.append(entry)
+        self._write_entry(entry)
+
+    def add_freeze(
+        self, elapsed: float, identity: str, protected: bool, *, live: bool = False,
+    ) -> None:
+        self.add(_FreezeRow(elapsed, identity, protected, live))
+
+    def _write_entry(
+        self, entry: tuple[float, dict] | _FreezeRow | Text, *, scroll_end: bool | None = None,
+    ) -> None:
+        if isinstance(entry, Text):
+            line = entry.copy()
+            if self._table_width:
+                line.truncate(self._table_width, overflow="ellipsis")
+        elif isinstance(entry, _FreezeRow):
+            line = (
+                _freeze_table_row(
+                    self, entry.elapsed, entry.identity, entry.protected,
+                    self._table_width, live=entry.live,
+                )
+                if self._table_width
+                else freeze_text(
+                    self, entry.elapsed, entry.identity, entry.protected, live=entry.live,
+                )
+            )
+        else:
+            elapsed, payload = entry
+            line = (
+                sent_table_row(self, elapsed, payload, self._table_width)
+                if self._table_width else sent_text(self, elapsed, payload)
+            )
+        self.write(line, width=self._table_width or None, scroll_end=scroll_end, animate=False)
+
+    def clear(self) -> Self:
+        self._entries.clear()
+        return super().clear()
 
 
 def freeze_text(
