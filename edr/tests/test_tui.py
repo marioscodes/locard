@@ -830,7 +830,10 @@ def test_p10_item_7_protected_target_is_refused_and_stays_logged(tmp_path):
             assert len(lines) == 1
             assert "freeze refused" in lines[0] and "claude" in lines[0]
             assert "protected" in lines[0]
-            assert {p["action_taken"] for p in app.payloads} == {"block_refused"}
+            # Freeze triggers report the refusal; agent_detected never freezes (E106 (b)).
+            triggers = {"taint_flow", "canary_touch"}
+            assert {p["action_taken"] for p in app.payloads if p["event_type"] in triggers} == {"block_refused"}
+            assert {p["action_taken"] for p in app.payloads if p["event_type"] not in triggers} <= {"logged"}
             assert "claude ⏸" not in _view(app, "#agents")
 
     _run(scenario)
