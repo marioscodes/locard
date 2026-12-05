@@ -46,7 +46,7 @@ from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
-from locard.tui_frame import encode_frame
+from locard.tui_frame import FRAME_VERSION, encode_frame
 from tests.test_tui import SIZE, _screen_text, _view, _wait_until
 
 T0 = 1_794_999_099_033_048_604
@@ -472,18 +472,18 @@ def test_7_garbage_line_says_bad_frame_and_the_app_survives(sensors) -> None:
     _run(scenario)
 
 
-def test_7_version_2_frame_mentions_version_2_and_the_app_survives(sensors) -> None:
-    """Card item 7, a hand-made version-2 frame."""
+def test_7_next_version_frame_mentions_its_version_and_the_app_survives(sensors) -> None:
+    """Card item 7, a hand-made frame of the next (unsupported) version."""
     sensor = sensors.start()
     obj = json.loads(_frame(2.5, at_s=0.0))
-    obj["v"] = 2
+    obj["v"] = FRAME_VERSION + 1
 
     async def scenario():
         app = _app(sensors.path)
         async with app.run_test(size=SIZE) as pilot:
             sensor.send(json.dumps(obj).encode() + b"\n")
             await _wait_until(pilot, lambda: "disconnected" in _status(app), "disconnect", WAIT_S)
-            assert "version 2" in _status(app)
+            assert f"version {FRAME_VERSION + 1}" in _status(app)
             assert app.is_running
 
     _run(scenario)

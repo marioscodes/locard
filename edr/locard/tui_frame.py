@@ -1,7 +1,7 @@
 """Encode and decode live TUI frames.
 
-What: one JSON line carries the pipeline clock, a snapshot, wire payloads and
-the sensor's drop counts.
+What: one JSON line carries the pipeline clock, a snapshot with local activity,
+wire payloads and the sensor's drop counts.
 
 Why: explicit field mappings keep the shared format independent of dataclass
 layout. Size limits bound each tick, and FrameError lets the TUI handle bad input.
@@ -18,7 +18,16 @@ from typing import NoReturn
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
 from locard.report import Evidence
-from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import (
+    ACTIVITY_KINDS,
+    MAX_ACTIVITY_CHARS,
+    MAX_ACTIVITY_ITEMS,
+    UNSAFE_ACTIVITY_CHARS,
+    ActivityItem,
+    NodeSnapshot,
+    RootSnapshot,
+    Snapshot,
+)
 
 # L1 bounds the bytes processed per frame, including the newline.
 MAX_LINE_BYTES = 1_048_576
@@ -26,8 +35,8 @@ MAX_LINE_BYTES = 1_048_576
 MAX_ROOTS = 64
 # L1 bounds the number of new payloads sent per tick.
 MAX_PAYLOADS = 256
-# L1 identifies the first format so readers can report an incompatible sender.
-FRAME_VERSION = 1
+# L5 adds the required activity field to each root.
+FRAME_VERSION = 2
 
 
 class FrameError(ValueError):
@@ -178,7 +187,55 @@ def _decode_node(value: object) -> NodeSnapshot:
     )
 
 
+def _activity_kind(value: object) -> str:
+    kind = _string(value, "activity kind")
+    if kind not in ACTIVITY_KINDS:
+        raise FrameError("unknown activity kind")
+    return kind
+
+
+def _activity_string(value: object, field: str, *, limit: int | None = None) -> str:
+    text = _string(value, field)
+    if limit is not None:
+        _check_limit(len(text), limit, field)
+    if UNSAFE_ACTIVITY_CHARS.search(text):
+        raise FrameError(f"{field} contains an unsafe character")
+    return text
+
+
+def _activity_label(value: object) -> str | None:
+    return None if value is None else _activity_string(value, "activity label", limit=MAX_ACTIVITY_CHARS)
+
+
+def _encode_activity(item: ActivityItem) -> dict[str, object]:
+    if not isinstance(item, ActivityItem) or not isinstance(item.key, ProcKey):
+        raise FrameError("activity item must have a process key")
+    return {
+        "ts_ns": _integer(item.ts_ns, "activity ts_ns"),
+        "kind": _activity_kind(item.kind),
+        "key": _encode_key(item.key),
+        "identity": _activity_string(item.identity, "activity identity"),
+        "text": _activity_string(item.text, "activity text", limit=MAX_ACTIVITY_CHARS),
+        "label": _activity_label(item.label),
+    }
+
+
+def _decode_activity(value: object) -> ActivityItem:
+    item = _object(value, "activity item", {"ts_ns", "kind", "key", "identity", "text", "label"})
+    return ActivityItem(
+        ts_ns=_integer(item["ts_ns"], "activity ts_ns"),
+        kind=_activity_kind(item["kind"]),
+        key=_decode_key(item["key"]),
+        identity=_activity_string(item["identity"], "activity identity"),
+        text=_activity_string(item["text"], "activity text", limit=MAX_ACTIVITY_CHARS),
+        label=_activity_label(item["label"]),
+    )
+
+
 def _encode_root(root: RootSnapshot) -> dict[str, object]:
+    if not isinstance(root.activity, (list, tuple)):
+        raise FrameError("activity must be an array")
+    _check_limit(len(root.activity), MAX_ACTIVITY_ITEMS, "activity items")
     return {
         "key": _encode_key(root.key),
         "identity": _string(root.identity, "root identity"),
@@ -189,14 +246,18 @@ def _encode_root(root: RootSnapshot) -> dict[str, object]:
         "evidence": [_encode_evidence(item) for item in root.evidence],
         "loop": _encode_loop(root.loop),
         "nodes": [_encode_node(node) for node in root.nodes],
+        "activity": [_encode_activity(item) for item in root.activity],
     }
 
 
 def _decode_root(value: object) -> RootSnapshot:
     root = _object(value, "root", {
         "key", "identity", "chain", "ai_tool", "total_bits", "threshold_bits", "evidence", "loop", "nodes",
+        "activity",
     })
     ai_tool = root["ai_tool"]
+    activity = _array(root["activity"], "activity")
+    _check_limit(len(activity), MAX_ACTIVITY_ITEMS, "activity items")
     return RootSnapshot(
         key=_decode_key(root["key"]),
         identity=_string(root["identity"], "root identity"),
@@ -207,6 +268,7 @@ def _decode_root(value: object) -> RootSnapshot:
         evidence=tuple(_decode_evidence(item) for item in _array(root["evidence"], "evidence")),
         loop=_decode_loop(root["loop"]),
         nodes=tuple(_decode_node(node) for node in _array(root["nodes"], "nodes")),
+        activity=tuple(_decode_activity(item) for item in activity),
     )
 
 
@@ -251,15 +313,17 @@ def encode_frame(
             "snapshot": _encode_snapshot(snapshot),
             "payloads": [_object(payload, "payload") for payload in payloads],
         }
-        # ASCII escapes preserve surrogate-escaped process names in valid UTF-8.
-        body = json.dumps(frame, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-        line = (body + "\n").encode("utf-8")
+        # Keep Unicode compact and escape any surrogates left in legacy fields.
+        body = json.dumps(frame, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        line = body.encode("utf-8", "backslashreplace") + b"\n"
         _check_limit(len(line), MAX_LINE_BYTES, "frame bytes")
         return line
     except FrameError:
         raise
-    except Exception as exc:
-        raise FrameError("could not encode frame") from exc
+    except Exception:
+        pass
+    # Underlying encoder and parser errors can carry private frame data.
+    raise FrameError("could not encode frame")
 
 
 def decode_frame(line: bytes) -> Frame:
@@ -267,10 +331,11 @@ def decode_frame(line: bytes) -> Frame:
     try:
         _check_limit(len(line), MAX_LINE_BYTES, "frame bytes")
         value = json.loads(line.decode("utf-8"), parse_constant=_reject_constant, parse_float=_parse_float)
-        frame = _object(value, "frame", {"v", "ts_ns", "dropped_roots", "dropped_payloads", "snapshot", "payloads"})
-        version = _integer(frame["v"], "v")
+        frame = _object(value, "frame")
+        version = _integer(frame.get("v"), "v")
         if version != FRAME_VERSION:
             raise FrameError(f"unsupported frame version {version}")
+        _object(frame, "frame", {"v", "ts_ns", "dropped_roots", "dropped_payloads", "snapshot", "payloads"})
         payloads = _array(frame["payloads"], "payloads")
         _check_limit(len(payloads), MAX_PAYLOADS, "payloads")
         return Frame(
@@ -282,5 +347,6 @@ def decode_frame(line: bytes) -> Frame:
         )
     except FrameError:
         raise
-    except Exception as exc:
-        raise FrameError("could not decode frame") from exc
+    except Exception:
+        pass
+    raise FrameError("could not decode frame")

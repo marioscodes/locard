@@ -40,15 +40,15 @@ Paths in this table are relative to `edr/locard/`.
 | `detectors/lineage.py` | Score unusual parent-child identities with an optional fitted model. | `LineageDetector`, `LineageModel` |
 | `stats.py` | Provide median, median absolute deviation, robust z-score, CUSUM and Wilson interval math. | `median()`, `mad()`, `robust_z()`, `cusum_step()`, `wilson_interval()` |
 | `fusion.py` | Keep a per-tree ledger and turn enough decayed evidence into a detection. | `Ledger.add()`, `Ledger.evidence()`, `load_fusion_config()` |
-| `pipeline.py` | Coordinate the tree, enrollment, detectors, fusion and event building. Live callers can provide callbacks for model-header reads and response. | `Pipeline.feed()`, `Pipeline.tick()`, `Pipeline.snapshot()`, `default_detectors()` |
+| `pipeline.py` | Coordinate the tree, enrollment, detectors, fusion and event building. Keep recent activity per enrolled root for local snapshots. Live callers can provide callbacks for model-header reads and response. | `Pipeline.feed()`, `Pipeline.tick()`, `Pipeline.snapshot()`, `default_detectors()` |
 | `wire_names.py` | Load the reporting allowlist and deployment key. Produce report-safe names. | `load_known()`, `load_key()`, `pseudonymise()` |
 | `report.py` | Build event payloads and check their field limits. | `build_event()`, `Evidence` |
 | `runner.py` | Drive the sensor loop, update policy, send heartbeats and log health. | `run()`, `PolicyState` |
 | `client.py` | Register, read policy, send heartbeats and flush queued event batches with backoff after failures. | `registration_info()`, `ServerClient`, `EventQueue.flush()` |
 | `response.py` | Freeze eligible processes when the live policy and local config allow it. Track them for thaw. | `Freezer.freeze()`, `Freezer.thaw_all()` |
 | `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
-| `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
-| `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
+| `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state, local activity and counters. Escape and bound activity strings for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot`, `ActivityItem`, `sanitise_activity_text()` |
+| `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots with local activity, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
 | `tui_socket.py` | Serve live frames to same-UID Unix socket clients with non-blocking sends and bounded backlogs. | `TuiServer`, `TuiServer.publish()`, `TuiSocketError` |
 | `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback or read live frames on a worker thread. Render agent trees, evidence histories, sensor rates and sent payloads with the shared palette. Track display animation in the views and redraw at up to 30 frames/s while it runs. | `LocardApp`, `RowAnimations`, `agents_text()`, `evidence_text()`, `sensor_text()`, `sent_text()`, `sent_title_text()` |
 

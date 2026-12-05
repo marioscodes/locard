@@ -100,7 +100,7 @@ For the settings in the table, command-line flags take precedence over environme
 | `canary_manifest` | `LOCARD_CANARY_MANIFEST` | Live decoy manifest, defaulting to `<state-dir>/canaries.json` (E112, E125). |
 | `tui_socket` | `LOCARD_TUI_SOCKET` | Optional live TUI socket (`--tui-socket PATH`, off by default). |
 
-The socket accepts only clients with the sensor's UID and carries frames with raw local process identities that stay on the machine.
+The socket accepts only clients with the sensor's UID and carries local frames with raw process identities and up to 20 recent execs, connects, and sensitive or canary opens per enrolled root.
 
 The sensor also reads these variables.
 
