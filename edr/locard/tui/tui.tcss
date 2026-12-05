@@ -72,6 +72,10 @@ VerticalScroll, #events {
     margin-left: 1;
 }
 
+#sensor.expanded {
+    height: 100%;
+}
+
 #events {
     height: 1fr;
     overflow-y: auto;
