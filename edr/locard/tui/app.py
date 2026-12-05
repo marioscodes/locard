@@ -286,7 +286,7 @@ class LocardApp(App[None]):
                 elapsed = (_payload_ns(payload, frame_ns) - self._first_ns) / NS_PER_S
                 self.payloads.append(payload)
                 log.write(sent_text(log, elapsed, payload), animate=False)
-                if payload.get("action_taken") == "blocked":
+                if payload.get("action_taken") in ("blocked", "blocked_partial"):
                     # The event schema names the process but carries no PID or ProcKey.
                     log.write(
                         freeze_text(log, elapsed, payload["process"], False, live=True),
@@ -344,22 +344,22 @@ class LocardApp(App[None]):
             freeze_enabled=lambda: True,
         )
 
-    def _simulate_freeze(self, trigger: ProcKey, freezer: Freezer, protect: frozenset[str]) -> bool:
+    def _simulate_freeze(self, trigger: ProcKey, freezer: Freezer, protect: frozenset[str]) -> str:
         # Keep a slot for every call so each note follows the matching payload.
         self._freeze_notes.append(None)
         tree = self._pipeline.tree
         target = freezer.target(trigger, tree, self._pipeline.enrollment)
         if target is None:
-            return False
+            return "block_failed"
         node = tree.get(target)
         assert node is not None  # The target came from this tree.
         if node.identity in protect:
             self._freeze_notes[-1] = (node.identity, True)
-            return False
+            return "block_refused"
         if target not in self._frozen:
             self._frozen.add(target)
             self._freeze_notes[-1] = (node.identity, False)
-        return True
+        return "blocked"
 
     def action_restart_replay(self) -> None:
         if self._attach is not None:

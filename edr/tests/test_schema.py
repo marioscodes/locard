@@ -182,6 +182,23 @@ def test_built_event_with_blocked_action_validates() -> None:
     _validator("event.schema.json").validate(_build(action_taken="blocked"))
 
 
+# W3 item 1
+@pytest.mark.parametrize(
+    "outcome", ["logged", "blocked", "blocked_partial", "block_refused", "block_failed"]
+)
+def test_action_taken_accepts_the_five_freeze_outcomes(outcome: str) -> None:
+    event = _build()
+    event["action_taken"] = outcome  # schema only; the builder is covered by the pipeline tests
+    assert _valid("event.schema.json", event)
+
+
+@pytest.mark.parametrize("value", ["frozen", "block_partial", "", None])
+def test_action_taken_rejects_other_values(value: object) -> None:
+    event = _build()
+    event["action_taken"] = value  # the builder would refuse these, so set it after
+    assert not _valid("event.schema.json", event)
+
+
 # 4 -------------------------------------------------------------------------------------
 
 

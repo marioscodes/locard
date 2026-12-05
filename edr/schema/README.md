@@ -4,7 +4,7 @@ Each JSON Schema uses draft 2020-12 and describes a complete JSON payload.
 
 | Schema | Payload |
 | --- | --- |
-| `event.schema.json` | One detection from the sensor, including its process chain, evidence, and action. |
+| `event.schema.json` | One detection with its process chain, evidence, and `action_taken` (`logged`, `blocked`, `blocked_partial`, `block_refused`, or `block_failed`). |
 | [events-batch.schema.json](events-batch.schema.json) | Array of 1–50 events sent to `POST /api/events`. |
 | `events-batch-response.schema.json` | Accepted and duplicate counts, plus the list of rejected events. |
 | [register-request.schema.json](register-request.schema.json) | Host and sensor metadata sent to `POST /api/agents/register`, including `schema_version` 2, the selected collector, and the kernel release. A nonblank `LOCARD_ENROLL_CODE` adds `enroll_code` (P6). |

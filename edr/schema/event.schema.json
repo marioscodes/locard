@@ -64,7 +64,7 @@
         }
       }
     },
-    "action_taken": { "enum": ["logged", "blocked"] },
+    "action_taken": { "enum": ["logged", "blocked", "blocked_partial", "block_refused", "block_failed"] },
     "policy_version": { "type": "integer", "minimum": 1 },
     "ai_tool": { "type": "string", "minLength": 1, "maxLength": 64 },
     "domain": {

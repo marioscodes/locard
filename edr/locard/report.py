@@ -27,9 +27,8 @@ Why it is built this way:
   result against the full schema.
   Fields left as `None` are omitted, not sent as null.
 - **Standard library only (E8).** The sensor does not ship `jsonschema`.
-- **Log only by default (E10, E106).** `action_taken` is `logged` unless the caller says
-  `blocked`: the pipeline does that only when the freeze stopped the agent (T39b). The
-  sensor never warns or redacts, so only these two values are accepted.
+- **Log only by default (E10, E106, E182).** `action_taken` defaults to `logged`.
+  The pipeline records the responder's outcome when it attempts a freeze.
 - **Injected id.** `new_id` makes the event id a parameter, so tests can fix it.
 """
 
@@ -52,8 +51,10 @@ EDR_EVENT_TYPES: frozenset[str] = frozenset(
     {"agent_detected", "taint_flow", "canary_touch", "local_model"}
 )
 
-# Actions in edr/schema/event.schema.json. The sensor logs or freezes the agent (E106 (f)).
-EDR_ACTIONS: frozenset[str] = frozenset({"logged", "blocked"})
+# Actions in edr/schema/event.schema.json (E182).
+EDR_ACTIONS: frozenset[str] = frozenset(
+    {"logged", "blocked", "blocked_partial", "block_refused", "block_failed"}
+)
 
 # Evidence detail limit in edr/schema/event.schema.json (E34).
 MAX_DETAIL_CHARS = 120
@@ -213,7 +214,7 @@ def build_event(
         "event_type": event_type,
         "process": chain[-1],
         "process_chain": list(chain),
-        "action_taken": action_taken,  # E10, E106: "logged" unless the freeze stopped the agent
+        "action_taken": action_taken,
         "policy_version": policy_version,
         "evidence": [
             {"detector": item.detector, "bits": item.bits, "detail": item.detail}

@@ -14,11 +14,11 @@ Why it is built this way:
 - **Enrollment as gate (E5, E39).** Canaries still alarm outside enrolled trees
   (E40); taint runs tree-wide inside enrolled trees (E50) while protecting all
   AI destinations in ``NetMap`` via ``rules.ai_destination_for`` (E66).
-- **Freeze hook, still no I/O (E106, E131).** ``responder`` and ``freeze_enabled`` are
+- **Freeze hook, still no I/O (E106, E131, E182).** ``responder`` and ``freeze_enabled`` are
   plain callables handed in by ``__main__``. For ``canary_touch`` and ``taint_flow`` in an
   enrolled tree, and only when ``freeze_enabled()`` is True, the pipeline calls
-  ``responder(trigger_key)``; True means the agent was stopped, so the payload says
-  ``action_taken: "blocked"``, otherwise ``"logged"``. ``agent_detected`` and
+  ``responder(trigger_key)`` and uses its outcome as ``action_taken``. When the pipeline
+  skips the responder, ``action_taken`` is ``"logged"``. ``agent_detected`` and
   ``local_model`` never call it: they are statistical or informational, and a wrong freeze
   stops someone's work (E106 (b)). The signals and the state file live in ``response.py``,
   so replay and tests run the same code with lambdas.
@@ -155,7 +155,7 @@ class Pipeline:
         prune_every_ns: int = DEFAULT_PRUNE_EVERY_NS,
         prune_grace_ns: int = DEFAULT_PRUNE_GRACE_NS,
         read_file: FileReader | None = None,
-        responder: Callable[[ProcKey], bool] | None = None,
+        responder: Callable[[ProcKey], str] | None = None,
         freeze_enabled: Callable[[], bool] = lambda: False,
         attribution: Literal["process", "container"] = "process",
         wire_name: Callable[[str], str] | None = None,
@@ -168,8 +168,8 @@ class Pipeline:
         name. The tree keeps plain identities for detection and offline analysis.
         """
         self._agent_id = agent_id
-        # E131: responder(key) -> True if the agent was stopped; freeze_enabled() combines
-        # response.toml `freeze` and the policy mode (built in __main__). Default: log only.
+        # E131: freeze_enabled() combines response.toml `freeze` and the policy mode
+        # in __main__. Default: log only.
         self._responder = responder
         self._freeze_enabled = freeze_enabled
         # E137 (b): "container" for --source proc (inotify hits go to the agent tree).
@@ -590,7 +590,7 @@ class Pipeline:
             or not self._freeze_enabled()
         ):
             return "logged"
-        return "blocked" if self._responder(trigger) else "logged"
+        return self._responder(trigger)
 
     def _record_finding(
         self,
@@ -609,8 +609,8 @@ class Pipeline:
             # Never freeze or count what cannot be reported: build the payload FIRST. If it cannot
             # be built (for example a policy domain whose tool key is empty), the responder is
             # not called and the ledger never sees the finding; _build_payload logs one warning.
-            # The payload is built as "logged"; a successful freeze then sets "blocked" on it, so
-            # action_taken matches what was done. agent_detected below never freezes (E106 (b)).
+            # The payload starts as "logged" and then records the responder outcome (E182).
+            # agent_detected below never freezes (E106 (b)).
             payload = self._build_payload(
                 finding,
                 action_taken="logged",
