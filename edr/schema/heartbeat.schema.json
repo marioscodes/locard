@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://locard.example/schema/heartbeat.schema.json",
   "title": "Heartbeat request",
-  "description": "Status and queue depth sent to POST /api/agents/{agent_id}/heartbeat.",
+  "description": "Status, queue depth, and cumulative health counters sent to POST /api/agents/{agent_id}/heartbeat.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "sent_at", "queue_depth"],
+  "required": ["status", "sent_at", "queue_depth", "health"],
   "properties": {
     "status": { "const": "ok" },
     "sent_at": {
@@ -14,6 +14,25 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
       "maxLength": 20
     },
-    "queue_depth": { "type": "integer", "minimum": 0 }
+    "queue_depth": { "type": "integer", "minimum": 0 },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events_dropped_queue",
+        "events_dropped_batch",
+        "events_rejected",
+        "bad_lines",
+        "proc_errors"
+      ],
+      "properties": {
+        "events_dropped_queue": { "type": "integer", "minimum": 0 },
+        "events_dropped_batch": { "type": "integer", "minimum": 0 },
+        "events_rejected": { "type": "integer", "minimum": 0 },
+        "bad_lines": { "type": "integer", "minimum": 0 },
+        "proc_errors": { "type": "integer", "minimum": 0 },
+        "collector_lost": { "type": "integer", "minimum": 0 }
+      }
+    }
   }
 }

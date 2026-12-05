@@ -69,6 +69,7 @@ class FakeClient:
 
         self.register_times: list[float] = []
         self.heartbeat_depths: list[int] = []
+        self.heartbeat_health: list[dict[str, int]] = []  # W2: keyword counters per heartbeat
         self.policy_calls: int = 0
         self.send_batches: list[list[dict[str, Any]]] = []
         self.sent_events: list[dict[str, Any]] = []
@@ -99,8 +100,9 @@ class FakeClient:
         self.registration = reg
         return reg
 
-    def heartbeat(self, queue_depth: int) -> int:
+    def heartbeat(self, queue_depth: int, **health: int) -> int:
         self.heartbeat_depths.append(queue_depth)
+        self.heartbeat_health.append(health)
         if self._heartbeat_versions:
             return self._heartbeat_versions.pop(0)
         return self._policy_version
@@ -329,6 +331,41 @@ def test_heartbeat_every_interval(tmp_path: Path) -> None:
 
     assert rc == 0
     assert client.heartbeat_depths == [2, 3]
+
+
+class _StatsSource:
+    """A source with a `stats` attribute, like the real ones: the runner reads it for health."""
+
+    def __init__(self, steps: Iterator[AnyEvent | None], stats: Any) -> None:
+        self._steps = steps
+        self.stats = stats
+
+    def __iter__(self) -> Iterator[AnyEvent | None]:
+        return self._steps
+
+
+def test_heartbeat_gets_queue_and_source_counters(tmp_path: Path) -> None:
+    from locard.sources import SourceStats
+
+    clock = FakeClock(start=100.0)
+    client = FakeClient(clock=clock, ready=False)
+    queue = EventQueue(max_events=2)
+    for i in range(5):
+        queue.put({"event_id": f"pre-{i}"})  # 3 dropped by the full queue
+    stats = SourceStats(bad_lines=4, proc_errors=9)
+
+    rc = _run(
+        _make_settings(tmp_path, heartbeat_s=30),
+        _StatsSource(_timed_source([(1.0, None)] * 35, clock), stats),
+        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
+        client,
+        queue,
+        clock=clock,
+        stop=lambda: clock.now >= 135.0,
+    )
+
+    assert rc == 0
+    assert client.heartbeat_health[0] == {"events_dropped_queue": 3, "bad_lines": 4, "proc_errors": 9}
 
 
 def test_policy_fetched_on_version_change(tmp_path: Path) -> None:

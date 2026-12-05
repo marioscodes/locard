@@ -196,14 +196,20 @@ def _fetch_policy(
 
 def _poll_heartbeat(
     client: ServerClient,
-    queue_depth: int,
+    queue: EventQueue,
+    src_stats: SourceStats,
     current_version: int,
     current_mode: str,
     on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None = None,
 ) -> tuple[int, str]:
     """Send one heartbeat; if policy_version changed, fetch policy once (E85) and read its mode."""
     try:
-        reported_version = client.heartbeat(queue_depth)
+        reported_version = client.heartbeat(
+            len(queue),
+            events_dropped_queue=queue.dropped,
+            bad_lines=src_stats.bad_lines,
+            proc_errors=src_stats.proc_errors,
+        )
         if reported_version != current_version:
             policy_body = client.policy()
             _push_domains(policy_body, on_policy_domains)
@@ -320,7 +326,7 @@ def run(
             last_heartbeat = now
             old_mode = policy.mode
             policy_version, policy.mode = _poll_heartbeat(
-                client, len(queue), policy_version, policy.mode, on_policy_domains
+                client, queue, src_stats, policy_version, policy.mode, on_policy_domains
             )
             if not policy.read and (thaw is not None or on_policy_domains is not None):
                 # B26/T54: a fresh `compose up` can start the sensor before the server, so the

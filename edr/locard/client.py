@@ -170,6 +170,8 @@ class ServerClient:
         self.next_try_at = 0.0  # clock() value before which `send` should not be tried again
         self._info: dict[str, Any] | None = None  # kept so a 401 can re-register
         self.registration: Registration | None = None
+        self.events_dropped_batch = 0
+        self.events_rejected = 0
 
     # ------------------------------------------------------------------ public calls
 
@@ -182,15 +184,34 @@ class ServerClient:
             return saved
         return self._register()
 
-    def heartbeat(self, queue_depth: int) -> int:
-        """POST the heartbeat and return the server's policy_version.
+    def heartbeat(
+        self,
+        queue_depth: int,
+        *,
+        events_dropped_queue: int = 0,
+        bad_lines: int = 0,
+        proc_errors: int = 0,
+    ) -> int:
+        """POST the heartbeat with cumulative counters and return the server's policy_version.
 
         The caller checks the returned version for changes and fetches `policy()` as needed.
         A failed request raises ClientError and the caller tries again at the next heartbeat.
         The client re-registers and repeats the request once on 401.
         """
         reg = self._require_registration()
-        body = {"status": "ok", "sent_at": _utc_now_iso(self._clock), "queue_depth": queue_depth}
+        body = {
+            "status": "ok",
+            "sent_at": _utc_now_iso(self._clock),
+            "queue_depth": queue_depth,
+            "health": {
+                "events_dropped_queue": events_dropped_queue,
+                "events_dropped_batch": self.events_dropped_batch,
+                "events_rejected": self.events_rejected,
+                "bad_lines": bad_lines,
+                "proc_errors": proc_errors,
+                # Omit collector_lost until a source can report it.
+            },
+        }
         answer = self._call_with_auth("POST", f"/api/agents/{reg.agent_id}/heartbeat", body)
         version = answer.get("policy_version")
         if not isinstance(version, int) or isinstance(version, bool):
@@ -219,6 +240,8 @@ class ServerClient:
             raise ValueError(f"a batch holds 1 to {MAX_BATCH} events, got {len(events)}")
         problem = self._attempt(events)
         if isinstance(problem, BatchResult):
+            self.events_dropped_batch += problem.dropped
+            self.events_rejected += len(problem.rejected)
             self._delay_s = BACKOFF_START_S  # the server answered: forget earlier failures
             self.next_try_at = 0.0
             return problem

@@ -316,6 +316,38 @@ def test_batch_response_rejected_items_need_event_id_and_counts_are_not_negative
     assert not _valid(name, {**BATCH_RESPONSE, "duplicates": "1"})
 
 
+HB_NAME = "heartbeat.schema.json"
+HB_COUNTERS = ("events_dropped_queue", "events_dropped_batch", "events_rejected", "bad_lines", "proc_errors")
+HB_BODY = {
+    "status": "ok",
+    "sent_at": "2026-12-03T08:31:15Z",
+    "queue_depth": 1,
+    "health": dict.fromkeys(HB_COUNTERS, 0),
+}
+
+
+def test_heartbeat_requires_health_with_the_five_counters() -> None:
+    assert _valid(HB_NAME, HB_BODY)
+    assert not _valid(HB_NAME, {k: v for k, v in HB_BODY.items() if k != "health"})
+    for counter in HB_COUNTERS:
+        health = {k: v for k, v in HB_BODY["health"].items() if k != counter}
+        assert not _valid(HB_NAME, {**HB_BODY, "health": health}), counter
+
+
+def test_heartbeat_health_rejects_negative_non_integer_and_extra_keys() -> None:
+    for counter in HB_COUNTERS:
+        for bad in (-1, 1.5, "1", True):
+            health = {**HB_BODY["health"], counter: bad}
+            assert not _valid(HB_NAME, {**HB_BODY, "health": health}), (counter, bad)
+    assert not _valid(HB_NAME, {**HB_BODY, "health": {**HB_BODY["health"], "extra": 0}})
+    assert not _valid(HB_NAME, {**HB_BODY, "extra": 0})
+
+
+def test_heartbeat_collector_lost_is_optional_and_not_negative() -> None:
+    assert _valid(HB_NAME, {**HB_BODY, "health": {**HB_BODY["health"], "collector_lost": 12}})
+    assert not _valid(HB_NAME, {**HB_BODY, "health": {**HB_BODY["health"], "collector_lost": -1}})
+
+
 def test_heartbeat_response_policy_version_must_be_an_integer() -> None:
     assert not _valid("heartbeat-response.schema.json", {"policy_version": "7"})
 
