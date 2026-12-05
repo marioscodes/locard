@@ -377,7 +377,9 @@ def test_other_uid_is_logged_once_per_uid_at_info(
 def _claude_then_canaries(clock: FakeClock, n_procs: int, dt: float) -> Iterator[AnyEvent | None]:
     """An enrolled agent, then n processes touching a canary (one payload each), then idle."""
     steps: list[tuple[float, AnyEvent | None]] = [
-        (dt, exec_(t=1, proc=ProcKey(50, 1), path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+        (dt, exec_(t=1, proc=ProcKey(50, 1), path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"])),
+        # An AI signal enrolls it (a bare exec does not): Claude Code's own credentials file.
+        (0, open_(t=2, proc=ProcKey(50, 1), path="/home/dev/.claude/.credentials.json")),
     ]
     for i in range(n_procs):
         proc = ProcKey(100 + i, 10 + i)
@@ -385,6 +387,11 @@ def _claude_then_canaries(clock: FakeClock, n_procs: int, dt: float) -> Iterator
         steps.append((0, open_(t=101 + 2 * i, proc=proc, path=CANARY_PATH)))
     steps.extend([(dt, None), (dt, None)])
     return _timed_source(steps, clock)
+
+
+def _without_event_ids(payloads: list[dict]) -> list[dict]:
+    """Payloads with the random ``event_id`` removed, for comparing two separate runs."""
+    return [{k: v for k, v in p.items() if k != "event_id"} for p in payloads]
 
 
 def _run_with_tui(
@@ -436,7 +443,7 @@ def test_runner_streams_frames_with_each_payload_once_in_order(
     assert ts == sorted(set(ts))
     assert all(NOW_RUN_START_NS <= t <= NOW_RUN_START_NS + 3 * 10**9 for t in ts)
     last = frames[-1].snapshot
-    assert [r.identity for r in last.roots] == ["claude"]
+    assert [r.identity for r in last.roots] == ["node:claude"]
     assert last.events == pipelines[0].stats.events
 
 
@@ -786,7 +793,7 @@ def test_runner_keeps_going_after_a_slow_client_is_closed(
     assert conn.closed
     assert server.clients == 0
     assert len(plain) >= 30
-    assert with_tui == plain
+    assert _without_event_ids(with_tui) == _without_event_ids(plain)
 
 
 def _run_plain(tmp_path: Path, source_for: Callable[[FakeClock], Iterator[AnyEvent | None]]) -> int:
@@ -934,5 +941,5 @@ def test_run_with_tui_none_prints_the_same_payloads_as_run_without_the_argument(
         assert rc == 0
         return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
 
-    assert go() == go(tui=None)
+    assert _without_event_ids(go()) == _without_event_ids(go(tui=None))
     assert len(go()) >= 4
