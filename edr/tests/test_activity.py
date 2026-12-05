@@ -408,10 +408,53 @@ def test_a_look_alike_of_an_ai_domain_is_not_flagged() -> None:
     assert (item.text, item.label) == ("api.openai.com.evil.net:443", None)
 
 
-# OPEN OWNER QUESTION (not pinned here, on purpose): should the "AI" label also cover AI destinations
-# that never enroll (enroll = false in ai_domains.toml, for example a shared Google domain) and the
-# dashboard's policy domains (Pipeline.set_policy_domains)? Marios decides; until then no test
-# asserts either answer, and the implementation may use ai_domain_for or the wider destination list.
+# Owner decision (Sun 6 Dec): every destination on the AI-domain list gets "AI", including entries
+# with enroll = false; policy domains (Pipeline.set_policy_domains) do not, unless also on the list.
+NON_ENROLLING_AI = "daily-cloudcode-pa.googleapis.com"  # enroll = false in config/ai_domains.toml
+
+
+def test_non_enrolling_ai_destination_is_flagged_ai() -> None:
+    w = enrolled_world()  # enrolled by api.anthropic.com, not by the domain under test
+    w.feed(dns_answer(10 * SEC, ROOT, NON_ENROLLING_AI, "9.9.9.5"))
+    w.feed(connect(11 * SEC, ROOT, "9.9.9.5", 443))
+    item = last_connect(w)
+    assert (item.text, item.label) == (NON_ENROLLING_AI + ":443", "AI")
+
+
+def test_subdomain_of_a_non_enrolling_ai_destination_is_flagged_ai() -> None:
+    w = enrolled_world()
+    w.feed(dns_answer(10 * SEC, ROOT, "eu." + NON_ENROLLING_AI, "9.9.9.4"))
+    w.feed(connect(11 * SEC, ROOT, "9.9.9.4", 443))
+    assert last_connect(w).label == "AI"
+
+
+def test_non_enrolling_ai_destination_does_not_enroll_a_tree_by_itself() -> None:
+    w = World()
+    w.feed(exec_(1 * SEC, ROOT, "/usr/bin/curl", ["curl", "x"]))
+    w.feed(dns_answer(2 * SEC, ROOT, NON_ENROLLING_AI, "9.9.9.5"))
+    w.feed(connect(3 * SEC, ROOT, "9.9.9.5", 443))
+    assert w.p.root_of(ROOT) is None  # control for the test above: the flag is not an enrollment
+    assert w.snap().roots == ()
+
+
+def test_policy_only_domain_is_not_flagged_ai() -> None:
+    w = enrolled_world()
+    w.p.set_policy_domains({"PolicyTool": ["tool.policy-only.example"]})
+    w.feed(dns_answer(10 * SEC, ROOT, "tool.policy-only.example", "9.9.9.3"))
+    w.feed(connect(11 * SEC, ROOT, "9.9.9.3", 443))
+    item = last_connect(w)
+    assert (item.text, item.label) == ("tool.policy-only.example:443", None)
+
+
+def test_domain_on_both_the_ai_list_and_the_policy_is_flagged_ai() -> None:
+    w = enrolled_world()
+    w.p.set_policy_domains({"Google": [NON_ENROLLING_AI], "OpenAI": ["api.openai.com"]})
+    w.feed(dns_answer(10 * SEC, ROOT, NON_ENROLLING_AI, "9.9.9.2"))
+    w.feed(connect(11 * SEC, ROOT, "9.9.9.2", 443))
+    assert last_connect(w).label == "AI"
+    w.feed(dns_answer(12 * SEC, ROOT, "api.openai.com", "9.9.9.1"))
+    w.feed(connect(13 * SEC, ROOT, "9.9.9.1", 443))
+    assert last_connect(w).label == "AI"
 
 
 def test_ordinary_loopback_port_is_not_flagged() -> None:
