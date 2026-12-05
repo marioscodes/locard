@@ -104,6 +104,8 @@ def thaw(
 def _cmd_thaw(state_dir: Path, config_dir: Path | None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
+        if config_dir is not None and not config_dir.is_dir():
+            raise ValueError(f"config dir {config_dir} does not exist")
         thawed = thaw(state_dir, config_dir=config_dir)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -200,15 +202,19 @@ class _StatsSource:
         return next(self._inner)
 
 
-def _find_sensor_toml(args: argparse.Namespace) -> Path | None:
-    """Locate ``sensor.toml`` from CLI/env config dir, or package config default."""
-    if getattr(args, "config_dir", None) is not None:
-        candidate = args.config_dir / "sensor.toml"
-        return candidate if candidate.is_file() else None
-    env_dir = os.environ.get("LOCARD_CONFIG_DIR")
-    if env_dir:
-        candidate = Path(env_dir) / "sensor.toml"
-        return candidate if candidate.is_file() else None
+def _find_sensor_toml(config_dir: Path | None, parser: argparse.ArgumentParser) -> Path | None:
+    """Require ``sensor.toml`` for a run-specific override and allow it in the rules dir."""
+    if config_dir is None:
+        env_dir = os.environ.get("LOCARD_CONFIG_DIR")
+        if env_dir:
+            config_dir = Path(env_dir)
+    if config_dir is not None:
+        if not config_dir.is_dir():
+            parser.error(f"config dir {config_dir} does not exist")
+        candidate = config_dir / "sensor.toml"
+        if not candidate.is_file():
+            parser.error(f"{candidate} not found")
+        return candidate
     env_cfg = os.environ.get(CONFIG_ENV_VAR)
     if env_cfg:
         candidate = Path(env_cfg) / "sensor.toml"
@@ -218,7 +224,10 @@ def _find_sensor_toml(args: argparse.Namespace) -> Path | None:
 
 def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Configure the sensor loop, loading one wire-name policy for live and dry-run output."""
-    settings = resolve_settings(args, os.environ, _find_sensor_toml(args), error=parser.error)
+    sensor_toml = _find_sensor_toml(args.config_dir, parser)
+    settings = resolve_settings(args, os.environ, sensor_toml, error=parser.error)
+    if settings.config_dir is not None and not settings.config_dir.is_dir():
+        parser.error(f"config dir {settings.config_dir} does not exist")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

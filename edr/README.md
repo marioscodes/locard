@@ -75,7 +75,7 @@ docker compose -f edr/compose.yaml --profile ebpf down -v
 
 ## Configuration
 
-For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults (E85). The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `LOCARD_CONFIG_DIR`, or `LOCARD_CONFIG`, in that order. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.
+For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults (E85). The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `LOCARD_CONFIG_DIR`, or `LOCARD_CONFIG`, in that order. If `--config-dir` or `LOCARD_CONFIG_DIR` supplies the path, `run` exits with an error unless the path is a directory containing a `sensor.toml` file. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.
 
 | `sensor.toml` key | Environment variable | Purpose |
 |---|---|---|
