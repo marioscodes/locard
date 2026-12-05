@@ -180,6 +180,7 @@ def _cmd_tui(
     *,
     freeze: bool = False,
     attach: Path | None = None,
+    no_anim: bool = False,
 ) -> int:
     try:
         from locard.tui.app import LocardApp
@@ -188,13 +189,14 @@ def _cmd_tui(
             raise
         print("pip install 'locard[tui]'", file=sys.stderr)
         return 2
+    animate = not (no_anim or os.environ.get("LOCARD_TUI_NO_ANIM") == "1")
     if attach is not None:
-        app = LocardApp(attach=attach)
+        app = LocardApp(attach=attach, animate=animate)
     elif not math.isfinite(speed) or speed <= 0:
         print("error: --speed must be finite and positive", file=sys.stderr)
         return 2
     else:
-        app = LocardApp(recording, speed=speed, freeze=freeze)
+        app = LocardApp(recording, speed=speed, freeze=freeze, animate=animate)
     app.run()
     return app.return_code or 0
 
@@ -485,6 +487,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     tui_input.add_argument("--attach", type=Path, metavar="PATH", help="live sensor socket")
     tui_parser.add_argument("--speed", type=float, help="replay speed (default: 1)")
     tui_parser.add_argument("--freeze", action="store_true", help="show simulated freezes in replay")
+    tui_parser.add_argument("--no-anim", action="store_true", help="disable display animations")
 
     run_parser = subparsers.add_parser(
         "run",
@@ -542,7 +545,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.attach is not None and (args.speed is not None or args.freeze):
             tui_parser.error("--speed and --freeze require a recording")
         speed = args.speed if args.speed is not None else 1.0
-        return _cmd_tui(args.recording, speed, freeze=args.freeze, attach=args.attach)
+        return _cmd_tui(
+            args.recording, speed, freeze=args.freeze, attach=args.attach, no_anim=args.no_anim,
+        )
     if args.command == "run":
         return _cmd_run(args, run_parser)
     if args.command == "canaries":

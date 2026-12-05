@@ -50,7 +50,7 @@ Paths in this table are relative to `edr/locard/`.
 | `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
 | `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
 | `tui_socket.py` | Serve live frames to same-UID Unix socket clients with non-blocking sends and bounded backlogs. | `TuiServer`, `TuiServer.publish()`, `TuiSocketError` |
-| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback or read live frames on a worker thread. Render agent trees, evidence histories, sensor rates and sent payloads in the terminal. | `LocardApp`, `agents_text()`, `evidence_text()`, `sensor_text()`, `sent_text()`, `sent_title_text()` |
+| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback or read live frames on a worker thread. Render agent trees, evidence histories, sensor rates and sent payloads with the shared palette. Track display animation in the views and redraw at up to 30 frames/s while it runs. | `LocardApp`, `RowAnimations`, `agents_text()`, `evidence_text()`, `sensor_text()`, `sent_text()`, `sent_title_text()` |
 
 ## Configuration and tools
 
