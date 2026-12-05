@@ -55,10 +55,6 @@ VerticalScroll, #events {
     height: 1;
 }
 
-#sent.table > #sent-title {
-    height: 2;
-}
-
 #activity {
     height: 1fr;
     margin-top: 1;

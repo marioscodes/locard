@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import socket
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -37,7 +37,7 @@ from locard.sources import NS_PER_S
 from locard.tui.views import (
     APP_FLASH_S, LARGE_FROM_COLUMNS, LEGACY_MAX_COLUMNS, TRACE_MAX_POINTS,
     Palette, RowAnimations, Sent, agents_text, ease_segments, evidence_segments,
-    evidence_text, sensor_text, sensor_width, sent_is_table, sent_title_text, tree_width,
+    evidence_text, sensor_text, sensor_width, sent_title_text, tree_width,
 )
 from locard.tui.views import TRACE_POINTS as TRACE_POINTS
 from locard.tui_frame import MAX_LINE_BYTES, Frame, FrameError, decode_frame
@@ -179,7 +179,6 @@ class LocardApp(App[None]):
         self.snapshot: Snapshot | None = None
         self.snapshot_ns: int | None = None
         self.payloads: list[dict] = []
-        self._finding_counts: Counter[str] = Counter()
         self.finished = False
         self.animate = animate
 
@@ -221,13 +220,12 @@ class LocardApp(App[None]):
         self._live_thread: Thread | None = None
         self._stop_live = Event()
         self._live_state = "connecting…"
-        self._attached_at: float | None = None
         self._live_baseline: tuple[int, int] | None = None
         self._latest_frame: Frame | None = None
         self._pending_payloads: list[tuple[int, dict]] = []
         self._held_traces: dict[ProcKey, deque[tuple[float, bool]]] | None = None
         self._held_evidence: dict[ProcKey, _EvidenceHistory] | None = None
-        self._held_event_rates: tuple[float, tuple[float, ...], float] | None = None
+        self._held_event_rates: tuple[float, tuple[float, ...]] | None = None
         self._frame_arrivals: deque[float] = deque()
         self._frames_s = 0
         self._payload_drops: tuple[int, float] | None = None
@@ -289,7 +287,6 @@ class LocardApp(App[None]):
     def _connect_live(self, path: Path) -> None:
         self._live_state = "connecting…"
         self._live_baseline = None
-        self._attached_at = None
         self._event_rates = _EventRates()
         self._frame_arrivals.clear()
         self._live_thread = Thread(target=self._read_live, args=(path,), daemon=True)
@@ -332,7 +329,6 @@ class LocardApp(App[None]):
         if connecting:
             self._live_baseline = (frame.ts_ns, frame.snapshot.events)
             self._live_state = "live"
-            self._attached_at = now
         if self._latest_frame is None:
             self._first_ns = frame.ts_ns
         self._latest_frame = frame
@@ -391,28 +387,15 @@ class LocardApp(App[None]):
                 dropped = total
         sent = self.query_one("#sent", Vertical)
         log = self.query_one("#events", Sent)
-        mode = self._layout_mode()
-        if mode == "story":
-            sent_mode = "story"
-            width = max(1, sent.size.width - log.styles.scrollbar_size_vertical)
-            header_width = 0
-        elif mode == "wide" and sent_is_table(sent.size.width):
-            sent_mode = "table"
-            # Leave space for the log's scrollbar so a full table row stays visible.
-            width = max(1, sent.size.width - log.styles.scrollbar_size_vertical)
-            header_width = width
-        else:
-            sent_mode = "legacy"
-            width = 0
-            header_width = 0
-        sent.set_class(sent_mode == "table", "table")
-        log.set_format(sent_mode, width)
+        story = self._is_story()
+        # Leave space for the log's scrollbar so a full story row stays visible.
+        width = max(1, sent.size.width - log.styles.scrollbar_size_vertical) if story else 0
+        log.set_format(story, width)
         title = self.query_one("#sent-title", Palette)
-        title.update(sent_title_text(title, dropped, header_width))
+        title.update(sent_title_text(title, dropped))
 
     def _append_payload(self, log: Sent, elapsed: float, payload: dict) -> None:
         self.payloads.append(payload)
-        self._finding_counts[payload["event_type"]] += 1
         log.add((elapsed, payload))
 
     @work
@@ -507,7 +490,6 @@ class LocardApp(App[None]):
             self._timer.stop()
             self._timer = None
         self.payloads.clear()
-        self._finding_counts.clear()
         self.query_one("#events", Sent).clear()
         self.replay_clock_ns = self.snapshot_ns = None
         self.snapshot = None
@@ -640,9 +622,7 @@ class LocardApp(App[None]):
             loop = root.loop
             if loop is None:
                 continue
-            trace = self._traces.setdefault(
-                root.key, deque(maxlen=max(TRACE_MAX_POINTS, TRACE_POINTS))
-            )
+            trace = self._traces.setdefault(root.key, deque(maxlen=TRACE_POINTS))
             if (
                 loop.last_alarm_ns is not None
                 and loop.last_alarm_s is not None
@@ -656,24 +636,23 @@ class LocardApp(App[None]):
             if trace_tick:
                 trace.append((loop.s, False))
 
-    def _layout_mode(self, columns: int | None = None) -> str:
+    def _is_story(self, columns: int | None = None) -> bool:
         width = self.size.width if columns is None else columns
-        if width <= LEGACY_MAX_COLUMNS:
-            return "legacy"
-        if width < LARGE_FROM_COLUMNS:
-            return "story"
-        return "wide"
+        return width > LEGACY_MAX_COLUMNS
+
+    def _sensor_in_footer(self, columns: int | None = None) -> bool:
+        width = self.size.width if columns is None else columns
+        return LEGACY_MAX_COLUMNS < width < LARGE_FROM_COLUMNS
 
     def _size_columns(self, columns: int) -> None:
         if columns <= 0 or columns == self._sized_width:
             return
         self._sized_width = columns
-        mode = self._layout_mode(columns)
         self.query_one("#agent-column", VerticalScroll).styles.width = tree_width(columns)
         sensor = self.query_one("#sensor", Palette)
-        sensor.display = mode != "story"
+        sensor.display = not self._sensor_in_footer(columns)
         sensor.styles.width = sensor_width(columns)
-        sensor.set_class(mode == "wide", "expanded")
+        sensor.set_class(columns >= LARGE_FROM_COLUMNS, "expanded")
 
     def on_resize(self, event: events.Resize) -> None:
         if self.is_mounted:
@@ -711,7 +690,7 @@ class LocardApp(App[None]):
             if root_key == key and shown != target:
                 shown_segments = shown
 
-        mode = self._layout_mode()
+        story = self._is_story()
         selected = next((root for root in roots if root.key == key), None)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
@@ -721,7 +700,7 @@ class LocardApp(App[None]):
         height = column.size.height - int(self._attach is not None)  # Live docks its drop row.
         agents.update(agents_text(
             agents, roots, key, self._frozen, height=height, anim=self._row_animations, now_s=now,
-            collapse_siblings=mode != "legacy", demote_unselected=mode != "legacy",
+            collapse_siblings=story, demote_unselected=story,
         ))
         traces = self._held_traces if self._held_traces is not None else self._traces
         totals = self._held_evidence if self._held_evidence is not None else self._evidence_history
@@ -735,7 +714,7 @@ class LocardApp(App[None]):
                 totals=evidence_history.totals if evidence_history is not None else (),
                 crossed_ns=evidence_history.crossed_ns if evidence_history is not None else None,
                 snapshot_ns=self.snapshot_ns, pane_rows=pane_rows,
-                layout_mode=mode, terminal_rows=self.size.height,
+                story=story, terminal_rows=self.size.height,
             )
         )
         self._render_sensor(now)
@@ -749,7 +728,7 @@ class LocardApp(App[None]):
             self._animation_timer = None
 
         self._render_sent_title()
-        include_roots = mode == "story"
+        include_roots = self._sensor_in_footer()
         if self._attach is not None:
             left = self._live_status(include_roots=include_roots)
         else:
@@ -767,13 +746,12 @@ class LocardApp(App[None]):
             self._frame_arrivals.popleft()
 
     def _render_sensor(self, now: float) -> None:
-        if self._layout_mode() == "story":
+        if self._sensor_in_footer():
             return
-        uptime_now = now
         if self._held_event_rates is None:
             events_s, history = self._event_rates.rate, self._event_rates.history
         else:
-            events_s, history, uptime_now = self._held_event_rates
+            events_s, history = self._held_event_rates
         frames_s = None
         if self._attach is not None:
             if not self._paused:
@@ -782,20 +760,9 @@ class LocardApp(App[None]):
             frames_s = self._frames_s
         dropped = self._shown_payload_drops[0] if self._shown_payload_drops is not None else 0
         sensor = self.query_one("#sensor", Palette)
-        expanded = sensor.has_class("expanded")
-        uptime = None
-        if expanded:
-            if self._attach is None:
-                replay_ns = self.replay_clock_ns if self.replay_clock_ns is not None else self._first_ns
-                uptime = (replay_ns - self._first_ns) / NS_PER_S
-            else:
-                uptime = max(0.0, uptime_now - self._attached_at) if self._attached_at is not None else 0.0
         sensor.update(sensor_text(
             sensor, self.snapshot, events_s, history,
             speed=self._speed, frames_s=frames_s, dropped=dropped, scroll=1.0,
-            payload_count=len(self.payloads) if expanded else None,
-            finding_counts=self._finding_counts if expanded else None,
-            uptime_s=uptime, full_width_rate=expanded,
         ))
 
     def _roots_status(self) -> str:
@@ -855,7 +822,7 @@ class LocardApp(App[None]):
                     for key, history in self._evidence_history.items()
                 }
                 self._held_event_rates = (
-                    self._event_rates.rate, tuple(self._event_rates.history), monotonic(),
+                    self._event_rates.rate, tuple(self._event_rates.history),
                 )
                 self._render_views()
             else:

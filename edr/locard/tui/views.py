@@ -38,8 +38,6 @@ LEGACY_MAX_COLUMNS = 100
 WIDE_FROM_COLUMNS = 120
 LARGE_FROM_COLUMNS = 160
 WIDE_FULL_COLUMNS = 180
-SCALE_MIN_WIDTH = 100
-SENT_TABLE_MIN_WIDTH = 100
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
@@ -250,16 +248,13 @@ class Palette(Static):
     COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
 
 
-def sent_title_text(widget: Palette, dropped: int, table_width: int = 0) -> Text:
+def sent_title_text(widget: Palette, dropped: int) -> Text:
     text = Text("Sent", no_wrap=True, overflow="ellipsis")
     if dropped:
         indicator = Text(f"⋯ {dropped} dropped", style=widget.get_component_rich_style("quiet"))
         gap = max(2, widget.size.width - text.cell_len - indicator.cell_len)
         text.append(" " * gap)
         text.append(indicator)
-    if table_width:
-        text.append("\n")
-        text.append(sent_table_header(widget, table_width))
     return text
 
 
@@ -578,17 +573,16 @@ def _aligned_detector_rows(
             cursor = desired + length
         text.append("\n")
 
-    detail_rows = [(item.detector, item.detail) for item in root.evidence if item.detail]
-    if detail_rows:
-        name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
-        for detector, detail in detail_rows:
-            line = Text(no_wrap=True, overflow="ellipsis")
-            line.append(f"{glyphs[detector]} {names[detector]:<{name_width}}  ", quiet)
-            line.append(detail)
-            if column_width > 0:
-                line.truncate(column_width, overflow="ellipsis")
-            text.append(line)
-            text.append("\n")
+    for item in root.evidence:
+        if not item.detail:
+            continue
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append(f"{glyphs[item.detector]} ", quiet)
+        line.append(item.detail)
+        if column_width > 0:
+            line.truncate(column_width, overflow="ellipsis")
+        text.append(line)
+        text.append("\n")
     return text
 
 
@@ -621,17 +615,17 @@ def evidence_text(
     shown_segments: Mapping[str, float] | None = None,
     scroll: float = 1.0,
     pane_rows: int = 0,
-    layout_mode: str = "legacy",
+    story: bool = False,
     terminal_rows: int = 0,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
     signal = widget.get_component_rich_style("signal")
-    title = "Evidence" if layout_mode == "legacy" else "Evidence so far"
+    title = "Evidence so far" if story else "Evidence"
     text = Text(title, no_wrap=True, overflow="ellipsis")
     text.stylize(quiet)
     if root is None:
-        if layout_mode == "story":
+        if story:
             text.append("\n\n")
             text.append(_loop_summary_line(None, first_ns, quiet, signal))
         else:
@@ -652,8 +646,9 @@ def evidence_text(
     bits = evidence_segments(root)
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
     column_width = widget.size.width
-    if layout_mode == "story":
-        width = max(1, min(STORY_METER_MAX_WIDTH, column_width - 1))
+    if story:
+        # Reserve one cell for the threshold marker so the rendered meter caps at STORY_METER_MAX_WIDTH.
+        width = max(1, min(STORY_METER_MAX_WIDTH, column_width) - 1)
     else:
         width = max(1, min(meter_width(column_width), column_width - 1))
     marker = round(width / METER_CAP)
@@ -688,8 +683,7 @@ def evidence_text(
     text.append("\n")
 
     names = {detector: detector.replace("_", " ") for detector in bits}
-    show_scale = layout_mode == "story" or (layout_mode == "wide" and column_width >= SCALE_MIN_WIDTH)
-    if show_scale:
+    if story:
         # Compute steady target segment boundaries so labels stay still while segments grow in.
         target_filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
         seg_edge = 0
@@ -721,14 +715,12 @@ def evidence_text(
             text.append(f"{score} ", signal)
             text.append(f"{detail}\n")
 
-    if layout_mode == "story":
+    if story:
         text.append(_loop_summary_line(root.loop, first_ns, quiet, signal))
         text.append("\n")
-        chart_h = (
-            STORY_CHART_ROWS
-            if terminal_rows >= STORY_CHART_MIN_TERMINAL_ROWS
-            else chart_height(pane_rows)
-        )
+        chart_h = chart_height(pane_rows)
+        if terminal_rows >= STORY_CHART_MIN_TERMINAL_ROWS:
+            chart_h = max(STORY_CHART_ROWS, chart_h)
         story_chart = _story_chart_row(widget, root, totals, first_ns, crossed_ns, chart_h)
         if story_chart:
             text.append("\n")
@@ -737,13 +729,12 @@ def evidence_text(
         text.append("\n")
         text.append(_trace_rows(
             widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll,
-            chart_height(pane_rows),
         ))
     if snapshot_ns is not None:
         text.append(_origin_lines(
             root, snapshot_ns, quiet,
-            merged=layout_mode != "legacy",
-            max_width=column_width if layout_mode != "legacy" else 0,
+            merged=story,
+            max_width=column_width if story else 0,
         ))
     return text
 
@@ -757,12 +748,10 @@ def _scroll_points(points: list[float], progress: float) -> list[float]:
 
 def _sparkline(
     points: list[float], width: int, quiet: Style, trace: Style,
-    minimum_scale: float = 0.0, scroll: float = 1.0, *, stretch: bool = False,
+    minimum_scale: float = 0.0, scroll: float = 1.0,
 ) -> Text:
     scale = max(minimum_scale, max(points, default=0.0))
     scrolled = _scroll_points(points, scroll)
-    if stretch:
-        scrolled = _stretch(scrolled, width)
     (row,) = chart_rows(scrolled, width, 1, scale)
     text = Text(row, style=trace)
     text.highlight_regex("▁+", quiet)
@@ -805,7 +794,6 @@ def _trace_rows(
     crossed_ns: int | None,
     newest_progress: float,
     scroll: float,
-    rows: int,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
@@ -826,24 +814,15 @@ def _trace_rows(
             elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
             loop_suffix.append("  ")
             loop_suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
-    column_width = widget.size.width
-    width = trace_points(column_width)
-    suffix_room = column_width - len(EVIDENCE_LABEL)
-    if width == TRACE_POINTS:
-        # Keep the original one-line layout on narrow screens.
-        suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
-        width = max(1, min(width, suffix_room - suffix_width))
-    else:
-        for suffix in (evidence_suffix, loop_suffix):
-            suffix.truncate(max(0, suffix_room - width), overflow="ellipsis")
+    suffix_room = widget.size.width - len(EVIDENCE_LABEL)
+    suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
+    width = max(1, min(TRACE_POINTS, suffix_room - suffix_width))
 
     text = Text()
     values = list(totals)[-width:] if width > 0 else []
     if values:
         scale = max(root.threshold_bits, max(values))
-        if rows > 1:
-            values = _stretch(values, width)
-        chart = chart_rows(values, width, rows, scale, mark=root.threshold_bits)
+        chart = chart_rows(values, width, 1, scale)
         _append_chart(text, EVIDENCE_LABEL, evidence_suffix, chart, quiet, trace, signal)
         text.append("\n")
     if loop is None:
@@ -863,10 +842,7 @@ def _trace_rows(
     if scroll < 0.5 and alarms:
         alarms = [False, *alarms[:-1]]
     alarms = alarms[-width:] if width > 0 else []
-    if rows > 1:
-        values = _stretch(values, width)
-        alarms = _stretch(alarms, width)
-    chart = chart_rows(values, width, rows, scale, mark=loop.h)
+    chart = chart_rows(values, width, 1, scale)
     _append_chart(text, LOOP_LABEL, loop_suffix, chart, quiet, trace, signal, alarms)
     return text
 
@@ -897,8 +873,8 @@ def _story_chart_row(
         suffix.append(f"crossed at +{elapsed:.1f} s", quiet)
 
     column_width = widget.size.width
-    available = max(1, column_width - len(OVER_TIME_LABEL) - suffix.cell_len)
-    width = min(TRACE_MAX_POINTS, available)
+    width = min(trace_points(column_width), max(1, column_width - len(OVER_TIME_LABEL)))
+    suffix.truncate(max(0, column_width - len(OVER_TIME_LABEL) - width), overflow="ellipsis")
     values = list(totals)[-width:] if width > 0 else []
     if not values:
         return Text()
@@ -956,10 +932,6 @@ def sensor_text(
     frames_s: int | None = None,
     dropped: int = 0,
     scroll: float = 1.0,
-    payload_count: int | None = None,
-    finding_counts: Mapping[str, int] | None = None,
-    uptime_s: float | None = None,
-    full_width_rate: bool = False,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
@@ -969,14 +941,10 @@ def sensor_text(
     rate.stylize(quiet)
     rate.append(f"{events_s:.0f}")
     text.append(rate)
-    width = widget.size.width
-    if not full_width_rate:
-        width -= rate.cell_len + 2
-    spark = _sparkline(
-        list(event_rates), width, quiet, trace, scroll=scroll, stretch=full_width_rate,
-    )
+    width = widget.size.width - rate.cell_len - 2
+    spark = _sparkline(list(event_rates), width, quiet, trace, scroll=scroll)
     if spark:
-        text.append("\n" if full_width_rate else "  ", trace)
+        text.append("  ", trace)
         text.append(spark)
     enrolled = snapshot.enrolled_roots if snapshot is not None else 0
     live = snapshot.live_roots if snapshot is not None else 0
@@ -992,17 +960,6 @@ def sensor_text(
         text.append("\nframes  ", quiet)
         text.append(f"{frames_s}/s  {dropped}")
         text.append(" dropped", quiet)
-    if payload_count is not None:
-        text.append("\npayloads  ", quiet)
-        text.append(f"{payload_count} sent")
-    if finding_counts is not None:
-        text.append("\nfindings", quiet)
-        kind_width = max((len(kind) for kind in finding_counts), default=0)
-        for kind, count in finding_counts.items():
-            text.append(f"\n  {kind:<{kind_width}}  {count}")
-    if uptime_s is not None:
-        text.append("\nuptime  ", quiet)
-        text.append(_duration(uptime_s))
     return text
 
 
@@ -1043,47 +1000,6 @@ def _sent_detail(payload: dict) -> str:
         return payload["evidence"][0]["detail"]
     bits = fsum(item["bits"] for item in payload["evidence"])
     return f"{bits:.1f} bits"
-
-
-def sent_is_table(width: int) -> bool:
-    return width >= SENT_TABLE_MIN_WIDTH
-
-
-def _sent_table_line(fields: tuple[Text, ...], width: int) -> Text:
-    # Fit enums and SIGSTOP (simulated) while preserving detail room.
-    extra = min(8, max(0, width - 104) // 3)
-    columns = (7 + min(2, extra), 14, 7 + extra, 11 + extra, 19)
-    text = Text(no_wrap=True, overflow="ellipsis")
-    for field, column in zip(fields, columns):
-        field.truncate(column, overflow="ellipsis", pad=True)
-        text.append(field)
-        text.append(" ")
-    text.append(fields[-1])
-    text.truncate(width, overflow="ellipsis")
-    return text
-
-
-def sent_table_header(widget: Widget, width: int) -> Text:
-    quiet = widget.get_component_rich_style("quiet")
-    names = ("time", "type", "process", "tool", "action", "detail")
-    return _sent_table_line(tuple(Text(name, style=quiet) for name in names), width)
-
-
-def sent_table_row(widget: Widget, elapsed: float, payload: dict, width: int) -> Text:
-    quiet = widget.get_component_rich_style("quiet")
-    trace = widget.get_component_rich_style("trace")
-    signal = widget.get_component_rich_style("signal")
-    fields = (
-        Text(f"{elapsed:+.1f} s", style=quiet),
-        Text(payload["event_type"], style=signal),
-        Text(payload["process"], style=trace),
-        Text(payload.get("ai_tool", "")),
-        Text(payload["action_taken"]),
-        Text(_sent_detail(payload)),
-    )
-    for field in fields:
-        field.plain = " ".join(field.plain.splitlines()).replace("\t", " ")
-    return _sent_table_line(fields, width)
 
 
 def _freeze_reason(
@@ -1161,41 +1077,6 @@ def _freeze_story_row(
     return text
 
 
-def _freeze_table_row(
-    widget: Widget,
-    elapsed: float,
-    identity: str,
-    protected: bool,
-    width: int,
-    *,
-    live: bool = False,
-    trigger: str | None = None,
-    before_detection: bool = False,
-) -> Text:
-    quiet = widget.get_component_rich_style("quiet")
-    trace = widget.get_component_rich_style("trace")
-    signal = widget.get_component_rich_style("signal")
-    label = "freeze refused" if protected else "froze"
-    if live:
-        action = "SIGSTOP"
-    elif protected:
-        action = "refused"
-    else:
-        action = "SIGSTOP (simulated)"
-    detail = _freeze_reason(trigger, before_detection, protected, live)
-    fields = (
-        Text(f"{elapsed:+.1f} s", style=quiet),
-        Text(label, style=signal),
-        Text(identity, style=trace),
-        Text(""),
-        Text(action),
-        Text(detail),
-    )
-    for field in fields:
-        field.plain = " ".join(field.plain.splitlines()).replace("\t", " ")
-    return _sent_table_line(fields, width)
-
-
 @dataclass(frozen=True)
 class _FreezeRow:
     elapsed: float
@@ -1214,13 +1095,13 @@ class Sent(RichLog):
     def __init__(self) -> None:
         super().__init__(id="events", min_width=1)
         self._entries: list[tuple[float, dict] | _FreezeRow | Text] = []
-        self._mode = "legacy"
+        self._story = False
         self._format_width = 0
 
-    def set_format(self, mode: str, width: int) -> None:
-        if mode == self._mode and width == self._format_width:
+    def set_format(self, story: bool, width: int) -> None:
+        if story == self._story and width == self._format_width:
             return
-        self._mode = mode
+        self._story = story
         self._format_width = width
         at_end, y = self.is_vertical_scroll_end, self.scroll_offset.y
         super().clear()
@@ -1230,9 +1111,6 @@ class Sent(RichLog):
             self.scroll_end(animate=False, x_axis=False)
         else:
             self.scroll_to(y=y, animate=False)
-
-    def set_table_width(self, width: int) -> None:
-        self.set_format("table" if width else "legacy", width)
 
     def add(self, entry: tuple[float, dict] | _FreezeRow | Text) -> None:
         self._entries.append(entry)
@@ -1259,12 +1137,7 @@ class Sent(RichLog):
             if width:
                 line.truncate(width, overflow="ellipsis")
         elif isinstance(entry, _FreezeRow):
-            if self._mode == "table":
-                line = _freeze_table_row(
-                    self, entry.elapsed, entry.identity, entry.protected, width,
-                    live=entry.live, trigger=entry.trigger, before_detection=entry.before_detection,
-                )
-            elif self._mode == "story":
+            if self._story:
                 line = _freeze_story_row(
                     self, entry.elapsed, entry.identity, entry.protected, width,
                     live=entry.live, trigger=entry.trigger, before_detection=entry.before_detection,
@@ -1275,9 +1148,7 @@ class Sent(RichLog):
                 )
         else:
             elapsed, payload = entry
-            if self._mode == "table":
-                line = sent_table_row(self, elapsed, payload, width)
-            elif self._mode == "story":
+            if self._story:
                 line = sent_story_row(self, elapsed, payload, width)
             else:
                 line = sent_text(self, elapsed, payload)
