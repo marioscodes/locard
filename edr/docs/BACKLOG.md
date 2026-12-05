@@ -51,6 +51,7 @@ Collect more real desktop host-hours, including benign IDE use and previously un
 | B37 | Check the rescan's protected-process lookup when its proc start time differs from the Tracee key. Use the same PID and start-time comparison as the stop check (E113). |
 | B38 | The freezer skips a protected descendant and can still traverse its children. The protection scope is an open question below. |
 | B39 | Inotify drains until the descriptor would block and does not report queue overflow. Bound work per poll and surface loss. |
+| B43 | Kubernetes. Ship a DaemonSet (host PID namespace, Tracee or /proc), and map each process's cgroup to its container and pod so findings name the workload, not only the process tree. Start with container attribution from `cgroupId` (always filled in Tracee recordings), then pod metadata from the node, then the manifests and a local test cluster. Decide what workload metadata may leave the node (E34) and how the freeze treats containers (E106, E137). |
 | B40 | A replaced file can stay unwatched until the next inotify rescan. Canary and sensitive paths that share an inode can also replace each other's watch mask. |
 | B41 | The EOF drain can miss a late retry and does not check the stop signal. Thaw already happens before the drain (E169). Expose the drain limit in the CLI if needed. |
 
