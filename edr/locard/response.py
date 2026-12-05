@@ -100,7 +100,8 @@ class FreezeResult:
 
     target: ProcKey | None
     stopped: tuple[ProcKey, ...]
-    blocked: bool  # True when the target process was stopped (or already frozen)
+    blocked: bool  # True for blocked and blocked_partial.
+    outcome: str
 
 
 def _read_table(data: dict, cfg_path: Path, name: str) -> dict:
@@ -283,21 +284,22 @@ class Freezer:
         """
         target_key = self.target(trigger, tree, enroll)
         if target_key is None:
-            return FreezeResult(target=None, stopped=(), blocked=False)
+            return FreezeResult(target=None, stopped=(), blocked=False, outcome="block_failed")
 
         if not self._cfg.freeze:
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            # With freezing disabled, the event is logged without a freeze attempt.
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="logged")
 
         existing = self._load_state()
         if existing is None:
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_refused")
         if target_key in existing:
-            return FreezeResult(target=target_key, stopped=(), blocked=True)
+            return FreezeResult(target=target_key, stopped=(), blocked=True, outcome="blocked")
 
         protected_pids = self._protected_pids()
         if self._is_protected(target_key, tree, protected_pids):
             log.warning("response: refusing to freeze protected target %s", target_key)
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_refused")
 
         # T39c: Tracee in the ebpf stack reports host PIDs; if `edr` is in another PID namespace the
         # target has no /proc entry here. Inferred from the T39b VM logs (consistent, not proven).
@@ -308,17 +310,17 @@ class Freezer:
                 "(ebpf stack: run with EDR_PID_MODE=host, see README); not frozen",
                 target_key.pid,
             )
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_failed")
 
         descendants = self._live_descendants_bfs(target_key, tree)
         planned = [*existing, target_key, *descendants]
         if not self._try_write_state(planned):
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_failed")
 
         # E106 (d): stop the target first so it cannot fork while we stop descendants.
         if not self._try_stop(target_key):
             self._try_write_state(existing)
-            return FreezeResult(target=target_key, stopped=(), blocked=False)
+            return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_failed")
 
         stopped: list[ProcKey] = [target_key]
         stopped_pids: set[int] = {target_key.pid}
@@ -377,7 +379,8 @@ class Freezer:
 
         self._try_write_state([*existing, *stopped])
         log.info("response: froze target %s (%d process(es))", target_key, len(stopped))
-        return FreezeResult(target=target_key, stopped=tuple(stopped), blocked=True)
+        outcome = "blocked" if ledger_ok and not failed_keys else "blocked_partial"
+        return FreezeResult(target=target_key, stopped=tuple(stopped), blocked=True, outcome=outcome)
 
     def thaw_all(self) -> list[ProcKey]:
         """Send SIGCONT to still-matching processes and keep failed entries.
@@ -492,7 +495,8 @@ class Freezer:
         """Return an empty list for a missing ledger and None for an unreadable one."""
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
+            # A file in the parent path also means there is no ledger to read.
             return []
         except (OSError, ValueError, RecursionError) as exc:
             log.warning("response: failed to read %s: %s", self._state_path, exc)

@@ -24,7 +24,7 @@ def replay_pipeline(
     config_dir: Path | None = None,
     wire_name: Callable[[str], str] | None = None,
     *,
-    responder: Callable[[ProcKey], bool] | None = None,
+    responder: Callable[[ProcKey], str] | None = None,
     freeze_enabled: Callable[[], bool] = lambda: False,
 ) -> Pipeline:
     """Build the configured pipeline so offline callers can reproduce the live wire names."""

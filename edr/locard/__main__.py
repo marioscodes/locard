@@ -395,16 +395,15 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 live_pipeline[0].set_policy_domains(domains)
 
         def _build_pipeline(aid: str) -> Pipeline:
-            def _freeze_agent(key: ProcKey) -> bool:
+            def _freeze_agent(key: ProcKey) -> str:
                 # E131 responder. Only the pipeline built just below calls it, so `pipeline`
                 # exists by then; the Freezer needs its tree and enrollment to pick the target.
                 assert freezer is not None
                 try:
-                    return freezer.freeze(key, pipeline.tree, pipeline.enrollment).blocked
+                    return freezer.freeze(key, pipeline.tree, pipeline.enrollment).outcome
                 except OSError as exc:
-                    # E53: a failed state-file write must not stop the sensor; report logged.
                     log.error("freeze of %s failed: %s", key, exc)
-                    return False
+                    return "block_failed"
 
             pipeline = Pipeline(
                 agent_id=aid,
