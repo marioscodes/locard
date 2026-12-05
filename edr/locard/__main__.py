@@ -447,6 +447,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 # E133, E39: only live sources take policy domains; replay stays deterministic.
                 on_policy_domains=_push_policy_domains if chosen_source in ("tracee", "proc") else None,
                 tui=tui,
+                collector_source=chosen_source,
             )
         finally:
             signal.signal(signal.SIGTERM, prev_term)

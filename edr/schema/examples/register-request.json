@@ -1,9 +1,12 @@
 {
+  "schema_version": 2,
   "kind": "edr",
   "hostname": "engineering-workstation-12",
   "os": "linux",
   "os_version": "Debian GNU/Linux 12 (6.1.0-28-amd64)",
   "agent_version": "0.4.0",
   "os_user": "robin",
+  "collector": { "source": "tracee", "name": "tracee", "version": "unknown" },
+  "kernel": "6.1.0-28-amd64",
   "enroll_code": "example-enrollment-code"
 }

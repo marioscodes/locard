@@ -373,3 +373,68 @@ def test_no_code_file_names_the_old_shared_folder() -> None:
         if NEEDLE in text:
             offenders.append(str(path.relative_to(EDR_ROOT)))
     assert not offenders, f"still name the old folder: {offenders}"
+
+
+# --- W1: register request v2 (schema_version, collector, kernel) and policy modes ---------------
+
+REGISTER_V2 = {
+    "schema_version": 2,
+    "kind": "edr",
+    "hostname": "host-1",
+    "os": "linux",
+    "os_version": "Debian GNU/Linux 12 (6.1.0-28-amd64)",
+    "agent_version": "0.4.0",
+    "os_user": "robin",
+    "collector": {"source": "tracee", "name": "tracee", "version": "0.24.1"},
+    "kernel": "6.1.0-28-amd64",
+}
+
+
+def test_register_request_v2_sample_is_valid() -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)
+
+
+@pytest.mark.parametrize("field", ["schema_version", "collector", "kernel"])
+def test_register_request_missing_v2_field_is_rejected(field: str) -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)  # the rejection below is about `field` only
+    broken = {k: v for k, v in REGISTER_V2.items() if k != field}
+    assert not _valid("register-request.schema.json", broken)
+
+
+def test_register_request_schema_version_1_is_rejected() -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)  # only the change below may be the reason
+    assert not _valid("register-request.schema.json", {**REGISTER_V2, "schema_version": 1})
+
+
+def test_register_request_unknown_collector_source_is_rejected() -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)  # only the change below may be the reason
+    bad = {**REGISTER_V2, "collector": {**REGISTER_V2["collector"], "source": "ebpf"}}
+    assert not _valid("register-request.schema.json", bad)
+
+
+def test_register_request_extra_top_level_key_is_rejected() -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)  # only the change below may be the reason
+    assert not _valid("register-request.schema.json", {**REGISTER_V2, "extra": 1})
+
+
+def test_register_request_extra_collector_key_is_rejected() -> None:
+    assert _valid("register-request.schema.json", REGISTER_V2)  # only the change below may be the reason
+    bad = {**REGISTER_V2, "collector": {**REGISTER_V2["collector"], "extra": 1}}
+    assert not _valid("register-request.schema.json", bad)
+
+
+def test_register_request_example_is_v2_and_valid() -> None:
+    example = json.loads((EXAMPLES_DIR / "register-request.json").read_text(encoding="utf-8"))
+    assert example["schema_version"] == 2
+    assert {"collector", "kernel"} <= example.keys()
+    assert _valid("register-request.schema.json", example)
+
+
+@pytest.mark.parametrize("mode", ["monitor", "block"])
+def test_policy_accepts_monitor_and_block(mode: str) -> None:
+    assert _valid("policy.schema.json", {**POLICY, "mode": mode})
+
+
+@pytest.mark.parametrize("mode", ["warn", "redact"])
+def test_policy_rejects_dropped_modes(mode: str) -> None:
+    assert not _valid("policy.schema.json", {**POLICY, "mode": mode})
