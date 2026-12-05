@@ -1005,3 +1005,32 @@ def test_read_file_head_never_opens_non_regular(tmp_path: Path, monkeypatch: pyt
     assert enroll.read_file_head(str(link), 0, 8) is None
     assert str(link) not in opened
     assert str(link.resolve()) not in opened
+
+
+# --- P14 item 8: seeds are address + port (audit A4-1 repro by V2, decision D3) ---
+
+
+def test_seeded_loopback_connect_to_other_port_does_not_enroll():
+    """P14 item 8: node vite.js to 127.0.0.1:5173 is not enrolled by a 127.0.0.1:443 seed."""
+    tree, netmap, enroll = _new_enrollment()
+    netmap.seed("api.openai.com", ["127.0.0.1"], 1)
+    n = ProcKey(100, 1)
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "vite.js"]))
+
+    sig = _step(tree, netmap, enroll, connect(t=20, proc=n, addr="127.0.0.1", port=5173))
+
+    assert sig is None
+    assert enroll.root_of(n) is None
+
+
+def test_seeded_loopback_connect_to_seed_port_enrolls():
+    """P14 item 8: the same process connecting to 127.0.0.1:443 enrolls with kind ai_domain."""
+    tree, netmap, enroll = _new_enrollment()
+    netmap.seed("api.openai.com", ["127.0.0.1"], 1)
+    n = ProcKey(100, 1)
+    _step(tree, netmap, enroll, exec_(t=10, proc=n, path="/usr/bin/node", argv=["node", "agent.js"]))
+
+    sig = _step(tree, netmap, enroll, connect(t=20, proc=n, addr="127.0.0.1", port=443))
+
+    assert sig is not None and sig.kind == "ai_domain"
+    assert enroll.root_of(n) == n

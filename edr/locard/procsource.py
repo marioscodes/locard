@@ -9,7 +9,7 @@ What:
   (E101, E102, E137, E168). ``resolve_sensitive_paths`` finds those files with a bounded walk of the
   homes, and the watch re-resolves every ``RESOLVE_EVERY_S`` so files created later are added.
 - ``seed_ai_domains`` resolves listed AI domains with a 2 s timeout and seeds private/loopback
-  addresses into ``NetMap`` (E108); ``resolve_canary_paths`` and ``build_canary_watch`` wire
+  addresses on port 443 into ``NetMap`` (E108); ``resolve_canary_paths`` and ``build_canary_watch`` wire
   E101 startup helpers for ``__main__``.
 
 Why it is built this way:
@@ -1294,12 +1294,12 @@ def seed_ai_domains(
     *,
     timeout_s: float = DEFAULT_DNS_TIMEOUT_S,
 ) -> int:
-    """Resolve AI domains with a 2 s timeout and seed private/loopback IPs into ``netmap`` (E108)."""
+    """Resolve AI domains with a 2 s timeout and seed private/loopback IPs on port 443 (E108)."""
     seeded = 0
     for domain, _vendor in ai_rules.destinations:
         addrs = _resolve_private_addrs(domain, timeout_s)
         if addrs:
-            netmap.seed(domain, addrs, now_ns, resolved_by_sensor=True)
+            netmap.seed(domain, addrs, now_ns, ports=(443,), resolved_by_sensor=True)
             seeded += 1
     return seeded
 

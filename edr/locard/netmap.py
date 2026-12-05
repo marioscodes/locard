@@ -2,9 +2,9 @@
 
     nm = NetMap(protect=lambda name: name in ai_domains)
     nm.apply(dns_event, asker)                              # for every Dns event
-    nm.names_for(connect.addr, connect.ts_ns, asker)        # for every Connect -> frozenset of names
+    nm.names_for(connect.addr, connect.ts_ns, asker, port=connect.port)  # for every Connect
 
-Why it exists: a `Connect` event carries only an IP. Enrollment (T9) and taint need to
+Why it exists: a `Connect` event carries an IP and port. Enrollment (T9) and taint need to
 know "did this process connect to an AI domain?", so the sensor keeps the DNS answers it
 has seen and looks the IP up.
 
@@ -20,8 +20,8 @@ Why it is built this way:
   Several names may CNAME to one target (fan-in), so CNAMEs are sets, walked with a
   visited set: that also stops CNAME loops, with no hop limit.
 - One IP keeps every (name, asking process) seen for it, each with its own last-seen time,
-  because CDN and Google anycast IPs are shared (E89, T33). `names_for` returns only names
-  that `asker` itself resolved within the hold; the caller decides.
+  because CDN and Google anycast IPs are shared (E89, T33). `names_for` returns DNS names
+  that `asker` itself resolved within the hold, plus seeds that match the IP and port (E102).
 - The asker is the *process* (`ProcKey`, PID + start time), never the thread: glibc and Node
   resolve in a worker thread of the same process. `asker=None` (unknown) is stored nowhere.
   No `forget(key)` is needed because dead askers expire with the hold; memory is therefore
@@ -127,8 +127,8 @@ class NetMap:
         self._max_entries = max_entries
         self._unprotected: OrderedDict[str, _Entry] = OrderedDict()  # oldest refresh first
         self._protected: OrderedDict[str, _Entry] = OrderedDict()  # earliest protected_until first
-        # E100, E102: sensor-resolved addr -> domain names; never expire, match any asker.
-        self._seeded: dict[str, set[str]] = {}
+        # E102: seeds never expire and match any asker at the same address and port.
+        self._seeded: dict[tuple[str, int], set[str]] = {}
 
     def apply(self, ev: Dns, asker: ProcKey | None) -> None:
         """Learn IP -> names for ``asker`` from a DNS response. Questions and unknown askers ignored."""
@@ -163,19 +163,24 @@ class NetMap:
         addrs: Iterable[str],
         now_ns: int,
         *,
+        ports: Iterable[int] = (443,),  # E108: HTTPS AI endpoints
         resolved_by_sensor: bool = True,
     ) -> None:
-        """Pre-populate IP -> ``domain`` resolved by the sensor at startup (E100, E102).
+        """Seed address and port pairs for ``domain`` resolved by the sensor (E100, E102).
 
         Why: degraded ``/proc`` polling sees no DNS packets, so startup seeds private/loopback
-        AI endpoints (E108). Seeded entries sit outside the dynamic LRU/expiry tables so
-        E33/E37 eviction and TTL stay untouched, never expire, and match any asking process.
+        AI endpoints (E108). Seeds sit outside the dynamic LRU/expiry tables and never expire.
+        They match any asking process at the seeded address and port.
         Only ``resolved_by_sensor=True`` is valid here because non-sensor resolutions need
         per-process DNS attribution (E89).
         """
         _ = now_ns  # kept in signature per E102; seeded entries do not expire
         if not resolved_by_sensor:
             raise ValueError("NetMap.seed requires resolved_by_sensor=True")
+        ports = tuple(ports)
+        if any(not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535
+               for port in ports):
+            raise ValueError("NetMap.seed ports must be integers from 1 to 65535")
         norm_domain = _norm_name(domain)
         if not norm_domain:
             return
@@ -184,14 +189,15 @@ class NetMap:
             if addr is None:
                 log.debug("netmap: skipping seeded bad address %r for %s", raw_addr, domain)
                 continue
-            self._seeded.setdefault(addr, set()).add(norm_domain)
+            for port in ports:
+                self._seeded.setdefault((addr, port), set()).add(norm_domain)
 
-    def names_for(self, addr: str, now_ns: int, asker: ProcKey) -> frozenset[str]:
-        """Names ``asker`` saw for this IP within `hold_ns` before `now_ns`, plus seeded names."""
+    def names_for(self, addr: str, now_ns: int, asker: ProcKey, port: int | None = None) -> frozenset[str]:
+        """Recent DNS names for ``asker`` at this IP, plus seeds matching the IP and port."""
         key = _norm_addr(addr)
         if key is None:
             return frozenset()
-        seeded = self._seeded.get(key)
+        seeded = self._seeded.get((key, port)) if port is not None else None
         result: set[str] = set(seeded) if seeded is not None else set()
         entry = self._protected.get(key) or self._unprotected.get(key)
         if entry is not None:

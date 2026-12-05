@@ -98,7 +98,7 @@ The statuses reflect the merged audit.
 | A13-1 | The README Compose commands assumed a root Compose file. | fixed (docs pass, Dec 2026) |
 | A13-2 | The README described server reporting for the dry-run Compose demo. | fixed (docs pass, Dec 2026) |
 | A13-13 | The rationale described an evaluation final gate that was absent. | fixed (docs pass, Dec 2026) |
-| A4-1 | An AI domain seeded to a private or loopback IP can enroll any process that connects to that IP, regardless of port. | decision pending |
+| A4-1 | An AI domain seeded to a private or loopback IP can enroll any process that connects to that IP, regardless of port. | fixed (P14, Dec 2026) |
 | A4-2 | Any client connecting to the configured LM Studio loopback port can enroll. Port 1234 was unverified in [ai_signals.toml](../config/ai_signals.toml). | fixed (P13, Dec 2026) |
 | A6-2 | The export-name CSV glob in [sensitive.toml](../config/sensitive.toml) can produce false taint flows and can trigger an opt-in freeze. | decision pending |
 | A6-1 | The canary allowlist uses binary names and can suppress a touch before enrollment (B13). | decision pending |

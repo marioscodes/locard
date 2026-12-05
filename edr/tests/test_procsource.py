@@ -596,7 +596,7 @@ def test_seeded_ai_domain_enrolls_on_connect() -> None:
 
     # 10 hours later (past normal DNS hold) and with no Dns event for `proc`.
     t_conn = t0 + 10 * 3600 * 1_000_000_000
-    assert "api.openai.com" in netmap.names_for("10.99.0.5", t_conn, proc)
+    assert "api.openai.com" in netmap.names_for("10.99.0.5", t_conn, proc, port=443)
     sig = enroll.observe(connect(t=t_conn, proc=proc, addr="10.99.0.5", port=443), node)
     assert sig == Signal(kind="ai_domain", label="api.openai.com", key=proc, ts_ns=t_conn)
     assert enroll.root_of(proc) == proc
@@ -1234,8 +1234,8 @@ def test_seed_only_private_addresses(tmp_path: Path, monkeypatch: pytest.MonkeyP
     seed_ai_domains(netmap, rules, now_ns)
 
     for name in ("mock-ai.test", "loopback-ai.test", "ula-ai.test"):
-        assert netmap.names_for(addr_of[name], now_ns + 1, asker) == frozenset({name})
-    assert netmap.names_for(addr_of["public-ai.test"], now_ns + 1, asker) == frozenset()
+        assert netmap.names_for(addr_of[name], now_ns + 1, asker, port=443) == frozenset({name})
+    assert netmap.names_for(addr_of["public-ai.test"], now_ns + 1, asker, port=443) == frozenset()
 
     # Resolution timeout: 2 s per name (E108). One name never answers; the sensor gives up on it
     # after about 2 s of real time and still seeds the other one.
@@ -1250,7 +1250,22 @@ def test_seed_only_private_addresses(tmp_path: Path, monkeypatch: pytest.MonkeyP
         slow["silent-ai.test"].set()  # let a resolver thread, if any, finish
 
     assert 1.5 <= elapsed <= 4.0, f"gave up after {elapsed:.2f} s, expected about 2 s"
-    assert netmap.names_for("10.0.0.5", now_ns + 1, asker) == frozenset({"mock-ai.test"})
+    assert netmap.names_for("10.0.0.5", now_ns + 1, asker, port=443) == frozenset({"mock-ai.test"})
+
+
+def test_seed_ai_domains_seeds_port_443_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P14 item 7: seed_ai_domains seeds port 443 and nothing else (A4-1, D3)."""
+    from locard.procsource import seed_ai_domains
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo({"mock-ai.test": ["10.0.0.5"]}, {}))
+    rules = _rules_with_domains(tmp_path, "ai_domains.toml", ["mock-ai.test"])
+    netmap = NetMap(protect=rules.is_ai_domain)
+    seed_ai_domains(netmap, rules, 1_000_000_000)
+
+    asker = ProcKey(200, 10)
+    assert netmap.names_for("10.0.0.5", 1_000_000_001, asker, port=443) == frozenset({"mock-ai.test"})
+    assert netmap.names_for("10.0.0.5", 1_000_000_001, asker, port=5173) == frozenset()
+    assert netmap.names_for("10.0.0.5", 1_000_000_001, asker) == frozenset()
 
 
 def _fake_proc_with_pid1(tmp_path: Path, dir_name: str, pid1_comm: str) -> Path:

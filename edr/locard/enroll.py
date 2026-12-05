@@ -473,10 +473,10 @@ class Enrollment:
         """Every (kind, label) this event shows, in a fixed order; empty if none."""
         if isinstance(ev, Connect):
             # One IP can carry several names (shared CDN IPs, T5), so collect every AI domain
-            # resolved by this connecting process (E89, T33).
+            # resolved by this process (E89) or seeded for this address and port (E102).
             domains = {
                 self._rules.ai_domain_for(n)
-                for n in self._netmap.names_for(ev.addr, ev.ts_ns, key)
+                for n in self._netmap.names_for(ev.addr, ev.ts_ns, key, port=ev.port)
             }
             domains.discard(None)  # names that are not AI domains
             matches = [(AI_DOMAIN, d) for d in sorted(domains)]  # sorted: same order every run
