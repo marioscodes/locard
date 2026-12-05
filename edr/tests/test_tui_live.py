@@ -536,7 +536,8 @@ def test_9_dropped_payloads_total_shows_fades_after_5_s_and_reappears(sensors, m
             await _wait_until(
                 pilot, lambda: "dropped" not in _view(app, "#sent-title"), "hidden", WAIT_S
             )
-            assert "dropped" not in _screen_text(app)
+            # L4: the Sensor panel keeps the running total; only the Sent title fades.
+            assert "17 dropped" in _view(app, "#sensor")
 
             sensor.send(_frame(2.5, at_s=1.0, dropped_payloads=4))  # the total keeps accumulating
             await _wait_until(pilot, lambda: "21 dropped" in _view(app, "#sent-title"), "21", WAIT_S)

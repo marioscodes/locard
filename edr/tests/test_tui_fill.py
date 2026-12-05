@@ -91,7 +91,8 @@ def _levels(nodes: tuple[NodeSnapshot, ...]) -> int:
 
     def depth(key: ProcKey) -> int:
         up = parent[key]
-        return 1 if up is None else 1 + depth(up)
+        # The root's launcher is outside the snapshot: the root is level 1.
+        return 1 if up is None or up not in parent else 1 + depth(up)
 
     return max(depth(node.key) for node in nodes)
 
