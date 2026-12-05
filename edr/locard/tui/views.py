@@ -11,16 +11,16 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from locard.events import ProcKey
-from locard.snapshot import RootSnapshot
+from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from locard.sources import NS_PER_S
 
-# T1c design caps the selected tree preview and the horizontal meter.
-CHILD_LIMIT = 6
+# T1c design caps the horizontal meter.
 METER_WIDTH = 44
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
-LOOP_LABEL = "Loop CUSUM  "
+EVIDENCE_LABEL = "Evidence  "
+LOOP_LABEL = "Loop      "
 EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
 EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
 EVENT_MARKS = {
@@ -53,6 +53,8 @@ def agents_text(
     roots: tuple[RootSnapshot, ...],
     selected_key: ProcKey | None,
     frozen: Set[ProcKey] = frozenset(),
+    *,
+    height: int | None = None,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
@@ -68,30 +70,55 @@ def agents_text(
         text.append("\n")
         if not selected:
             continue
-        # Snapshot descendants have no display order. Visit siblings in process start order.
-        children = sorted(root.nodes[1:], key=lambda node: (node.key.start_ns, node.key.pid))
-        children_by_parent: dict[ProcKey | None, list[ProcKey]] = {}
-        for node in children:
-            children_by_parent.setdefault(node.parent, []).append(node.key)
-        by_key = {node.key: node for node in children}
-        todo = [(key, "") for key in reversed(children_by_parent.get(root.key, []))]
-        displayed = 0
-        while todo and displayed < CHILD_LIMIT:
-            key, indent = todo.pop()
-            node = by_key[key]
-            last = key == children_by_parent[node.parent][-1]
-            text.append(indent + ("└ " if last else "├ "), quiet)
-            suffix = freeze_mark if key in frozen else ""
+        rows, depth = _tree_rows(root)
+        available = widget.size.height if height is None else height
+        # Reserve a line for each root, the summary, and the overflow count if needed.
+        limit = max(0, available - len(roots) - 1)
+        if len(root.nodes) - 1 > limit:
+            limit = max(0, limit - 1)
+        visible = rows[:limit]
+        for node, branch in visible:
+            text.append(branch, quiet)
+            suffix = freeze_mark if node.key in frozen else ""
             text.append(f"{node.identity}{suffix}\n", style)
-            prefix = indent + ("  " if last else "│ ")
-            todo.extend((k, prefix) for k in reversed(children_by_parent.get(key, [])))
-            displayed += 1
-        if len(children) > displayed:
-            text.append(f"  +{len(children) - displayed} more\n", quiet)
+        hidden = len(root.nodes) - 1 - len(visible)
+        if hidden > 0:
+            text.append(f"  +{hidden} more\n", quiet)
+        _append_tree_summary(text, len(root.nodes), depth, quiet)
     if not roots:
         text.append("No enrolled agents", quiet)
     text.rstrip()
     return text
+
+
+def _tree_rows(root: RootSnapshot) -> tuple[list[tuple[NodeSnapshot, str]], int]:
+    # Snapshot descendants have no display order. Visit siblings in process start order.
+    children = sorted(root.nodes[1:], key=lambda node: (node.key.start_ns, node.key.pid))
+    by_parent: dict[ProcKey | None, list[NodeSnapshot]] = {}
+    for node in children:
+        by_parent.setdefault(node.parent, []).append(node)
+    rows = []
+    depth = 1
+    seen = {root.key}
+    todo = [(node, "", 2) for node in reversed(by_parent.get(root.key, []))]
+    while todo:
+        node, indent, level = todo.pop()
+        if node.key in seen:
+            continue
+        seen.add(node.key)
+        last = node is by_parent[node.parent][-1]
+        rows.append((node, indent + ("└ " if last else "├ ")))
+        depth = max(depth, level)
+        prefix = indent + ("  " if last else "│ ")
+        todo.extend((child, prefix, level + 1) for child in reversed(by_parent.get(node.key, [])))
+    return rows, depth
+
+
+def _append_tree_summary(text: Text, count: int, depth: int, quiet: Style) -> None:
+    text.append(f"{count}+" if count == MAX_SNAPSHOT_NODES else str(count))
+    text.append(" processes, ", quiet)
+    text.append(str(depth))
+    text.append(" levels\n", quiet)
 
 
 def ease(shown: float, target: float, dt_s: float, tau_s: float = EASE_TAU_S) -> float:
@@ -113,12 +140,14 @@ def evidence_text(
     *,
     shown_bits: float | None = None,
     newest_progress: float = 1.0,
+    totals: Iterable[float] = (),
+    crossed_ns: int | None = None,
+    snapshot_ns: int | None = None,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
-    trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
-    text = Text("Evidence")
+    text = Text("Evidence", no_wrap=True, overflow="ellipsis")
     text.stylize(quiet)
     if root is None:
         text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
@@ -180,30 +209,129 @@ def evidence_text(
         text.append(f"{score} ", signal)
         text.append(f"{detail}\n")
 
+    text.append("\n")
+    text.append(_trace_rows(widget, root, history, totals, first_ns, crossed_ns, newest_progress))
+    if snapshot_ns is not None:
+        text.append(_origin_lines(root, snapshot_ns, quiet))
+    return text
+
+
+def _spark_cell(value: float, scale: float) -> str:
+    fraction = min(1.0, max(0.0, value / scale)) if scale else 0.0
+    return SPARK[round(fraction * (len(SPARK) - 1))]
+
+
+def _sparkline(points: list[float], width: int, minimum_scale: float = 0.0) -> str:
+    scale = max(minimum_scale, max(points, default=0.0))
+    return "".join(_spark_cell(point, scale) for point in points[-width:]) if width > 0 else ""
+
+
+def _trace_rows(
+    widget: Palette,
+    root: RootSnapshot,
+    history: Iterable[tuple[float, bool]],
+    totals: Iterable[float],
+    first_ns: int,
+    crossed_ns: int | None,
+    newest_progress: float,
+) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    evidence_suffix = Text(f"  ┄ {root.threshold_bits:.1f}", style=signal)
+    if crossed_ns is not None:
+        elapsed = (crossed_ns - first_ns) / NS_PER_S
+        evidence_suffix.append(f"  crossed at +{elapsed:.1f} s", quiet)
+
     loop = root.loop
-    text.append(f"\n{LOOP_LABEL}", quiet)
+    loop_suffix = Text()
+    if loop is not None:
+        loop_suffix.append(f"  S {loop.s:.1f} / h {loop.h:.1f}", quiet)
+        if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
+            elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
+            loop_suffix.append(f"  alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
+    suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
+    width = max(1, widget.size.width - len(EVIDENCE_LABEL) - suffix_width)
+
+    text = Text()
+    values = list(totals)
+    if values:
+        text.append(EVIDENCE_LABEL, quiet)
+        text.append(_sparkline(values, width, root.threshold_bits), trace)
+        text.append(evidence_suffix)
+        text.append("\n")
+    text.append(LOOP_LABEL, quiet)
     if loop is None:
         text.append("no turns yet", quiet)
         return text
 
-    suffix = Text("  ")
-    suffix.append(f"S {loop.s:.1f} / h {loop.h:.1f}", quiet)
-    if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
-        elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
-        suffix.append("  ")
-        suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
     # Interpolate before trimming so a hidden previous point still sets the start.
     points = list(history)
     if points and newest_progress < 1.0:
         value, is_alarm = points[-1]
         prev = points[-2][0] if len(points) > 1 else 0.0
         points[-1] = (prev + (value - prev) * max(0.0, newest_progress), is_alarm)
-    point_width = max(1, widget.size.width - len(LOOP_LABEL) - suffix.cell_len)
     scale = max(loop.h, loop.last_alarm_s or 0.0)
-    for s, is_alarm in points[-point_width:]:
-        level = round(min(1.0, s / scale) * (len(SPARK) - 1)) if scale else 0
-        text.append(SPARK[level], signal if is_alarm else trace)
-    text.append(suffix)
+    for s, is_alarm in points[-width:]:
+        text.append(_spark_cell(s, scale), signal if is_alarm else trace)
+    text.append(loop_suffix)
+    return text
+
+
+def _origin_lines(root: RootSnapshot, snapshot_ns: int, quiet: Style) -> Text:
+    age = max(0, snapshot_ns - root.key.start_ns) / NS_PER_S
+    if age < 60:
+        started = f"{age:.1f} s"
+    else:
+        minutes, seconds = divmod(int(age), 60)
+        started = f"{minutes} m {seconds} s"
+    text = Text("\n\n")
+    text.append("Launched  ", quiet)
+    text.append(" → ".join(root.chain))
+    text.append("\nVendor  ", quiet)
+    text.append(root.ai_tool or "unknown")
+    text.append("  started ", quiet)
+    text.append(started)
+    text.append(" ago", quiet)
+    return text
+
+
+def sensor_text(
+    widget: Palette,
+    snapshot: Snapshot | None,
+    events_s: float,
+    event_rates: Iterable[float],
+    *,
+    speed: float | None = None,
+    frames_s: int | None = None,
+    dropped: int = 0,
+) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    text = Text("Sensor\n", no_wrap=True, overflow="ellipsis")
+    text.stylize(quiet)
+    rate = Text("events/s  ")
+    rate.stylize(quiet)
+    rate.append(f"{events_s:.0f}")
+    text.append(rate)
+    width = widget.size.width - rate.cell_len - 2
+    spark = _sparkline(list(event_rates), width)
+    if spark:
+        text.append("  " + spark, trace)
+    enrolled = snapshot.enrolled_roots if snapshot is not None else 0
+    live = snapshot.live_roots if snapshot is not None else 0
+    text.append("\nroots  ", quiet)
+    text.append(str(enrolled))
+    text.append(" enrolled  ", quiet)
+    text.append(str(live))
+    text.append(" live", quiet)
+    if frames_s is None:
+        text.append("\nreplay  ", quiet)
+        text.append(f"×{speed:g}" if speed is not None else "max speed")
+    else:
+        text.append("\nframes  ", quiet)
+        text.append(f"{frames_s}/s  {dropped}")
+        text.append(" dropped", quiet)
     return text
 
 
@@ -212,12 +340,12 @@ def _sent_prefix(widget: Widget, elapsed: float, kind: str, label: str) -> Text:
     signal = widget.get_component_rich_style("signal")
     clock = f"{elapsed:+.1f} s"
     text = Text()
-    text.append(f"{clock:<9}", quiet)
-    text.append("  ")
+    text.append(f"{clock:<7}", quiet)
+    text.append(" ")
     # Give the type its own column even when an SVG renderer uses a fallback glyph.
     text.append(f"{EVENT_MARKS[kind]} ", signal)
-    text.append(f"{label:<14}", signal)
-    text.append("  ")
+    text.append(label, signal)
+    text.append(" ")
     return text
 
 

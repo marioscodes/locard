@@ -486,8 +486,8 @@ def _p9_filled(plain: str) -> int:
 def _p9_spark(plain: str) -> str:
     from locard.tui.views import SPARK
 
-    line = next(line for line in plain.splitlines() if line.startswith("Loop CUSUM"))
-    rest = line[len("Loop CUSUM  ") :]
+    line = next(line for line in plain.splitlines() if line.startswith("Loop"))
+    rest = re.sub(r"^Loop\s+", "", line)  # L4 renamed the label from "Loop CUSUM"
     return "".join(ch for ch in rest[: len(rest) - len(rest.lstrip(SPARK))])
 
 
@@ -574,16 +574,17 @@ def test_p9_item_6_sparkline_label_and_suffix():
         10.0, loop=loop, evidence=(Evidence("agent_loop", 10.0, "turns per window"),)
     )
     text = _p9_render(lambda w: evidence_text(w, root, [(1.0, False), (3.2, False)], 0))
-    line = next(line for line in text.splitlines() if line.startswith("Loop CUSUM"))
+    line = next(line for line in text.splitlines() if line.startswith("Loop"))
+    assert "CUSUM" not in text  # L4 renamed the label from "Loop CUSUM" to "Loop"
     assert "S 3.2 / h 8.0" in line
     assert "Agent loop" not in text
     assert "agent loop" in text  # the detector's own evidence row keeps its name
 
     empty_loop = _p9_render(lambda w: evidence_text(w, _p9_root(0.0), [], 0))
-    assert "Loop CUSUM  no turns yet" in empty_loop
+    assert re.search(r"^Loop\s+no turns yet", empty_loop, re.MULTILINE)
     assert "Agent loop" not in empty_loop
     no_root = _p9_render(lambda w: evidence_text(w, None, [], 0))
-    assert "Loop CUSUM  no turns yet" in no_root
+    assert re.search(r"^Loop\s+no turns yet", no_root, re.MULTILINE)
     assert "Agent loop" not in no_root
 
 

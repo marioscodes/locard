@@ -23,7 +23,7 @@ lineage model not found: running without the lineage detector
 
 ### Watch Locard in the terminal
 
-The TUI shows the agent tree, detector evidence, and emitted events as a recording plays. It needs the optional `tui` extra for Textual. Run this from `edr/`.
+The TUI shows the selected agent's process tree, launch chain, and evidence history alongside the Sent log. The Sensor panel shows the recent event rate, root counts, and replay speed or live frame counts. It needs the optional `tui` extra for Textual. Run this from `edr/`.
 
 ```bash
 pip install -e '.[tui]'
@@ -32,7 +32,7 @@ python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 
 Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
 
-Use `locard tui --attach PATH` to watch a running sensor's Unix socket as the same UID. Space holds the display while the TUI continues reading, and `r` reconnects after a disconnect. `+N not shown` counts roots omitted from the displayed frame. `⋯ N dropped` counts payloads dropped since attach and stays visible for five seconds after the latest drop.
+Use `locard tui --attach PATH` to watch a running sensor's Unix socket as the same UID. Space holds the display while the TUI continues reading, and `r` reconnects after a disconnect. `+N not shown` counts roots omitted from the displayed frame. Sensor shows the payloads dropped since attach. Sent also shows that total for five seconds after the latest drop.
 
 ![Terminal replay showing the agent tree, detector evidence, and emitted events](docs/tui-demo.gif)
 
