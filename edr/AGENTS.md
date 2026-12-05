@@ -28,11 +28,20 @@ The test writer and implementer must be different agents, so the tests check the
 ## The loop for every task
 
 1. **Card.** The advisor writes a private task card. It states the goal, files, interface and relevant decisions. The **test list** gives each test a name and expected behaviour.
-2. **Approval.** Approve the test list before writing tests or implementation. Marios approves lists for core modules such as stats, detectors, fusion, taint and evaluation. The advisor approves lists for glue and tooling (E76). The card names the approver.
-3. **Tests.** The test writer writes exactly the approved tests and runs them. Tests for new or changed behaviour must **fail** first, for the expected reason (usually a missing function or a wrong result). A test that passes before the code exists tests nothing.
-4. **Code.** The implementer makes the tests pass and never edits them. If a test looks wrong, **stop and report** it.
-5. **Review.** The reviewer reads the diff and writes the review (template below).
-6. **Merge.** Marios reads the report and the review, then merges.
+2. **List review.** For core modules, and for any task that brings a new kind of data into the sensor or the TUI, a reviewer from a **different model** checks the test list before approval. The reviewer looks for what is missing:
+   - untrusted input and where it ends up (terminal, logs, the wire)
+   - privacy (E34)
+   - lifecycle: merges, pruning and memory bounds
+   - format and version compatibility
+   - cost under load
+   - existing tests the change would break
+
+   The advisor checks each finding against the code and revises the list.
+3. **Approval.** Approve the test list before writing tests or implementation. Marios approves lists for core modules such as stats, detectors, fusion, taint and evaluation. The advisor approves lists for glue and tooling (E76). The card names the approver.
+4. **Tests.** The test writer writes exactly the approved tests and runs them. Tests for new or changed behaviour must **fail** first, for the expected reason (usually a missing function or a wrong result). A test that passes before the code exists tests nothing. For tasks that had a list review, a reviewer from a different model also checks the written tests before the code is written.
+5. **Code.** The implementer makes the tests pass and never edits them. If a test looks wrong, **stop and report** it.
+6. **Review.** The reviewer reads the diff and writes the review (template below).
+7. **Merge.** Marios reads the report and the review, then merges.
 
 **Stop and ask about open decisions** that the card or the decision log leaves unresolved. Put the question, options and your recommendation in the report. Don't pick one yourself.
 
