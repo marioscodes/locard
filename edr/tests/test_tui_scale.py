@@ -590,7 +590,14 @@ def test_5_wide_chart_shows_more_than_32_points_up_to_its_width(sensors) -> None
             views = _views()
             await _feed(sensor, pilot)
             await _wait_until(pilot, lambda: "Launched" in _view(app, "#evidence"), "frames", WAIT_S)
-            await pilot.pause(1.0)
+            await _wait_until(
+                pilot,
+                lambda: "Over time" in _view(app, "#evidence")
+                and _chart_width(_over_time_block(_view(app, "#evidence")))
+                == _plot_width(_view(app, "#evidence")),
+                "wide chart full",
+                WAIT_S,
+            )
             text = _view(app, "#evidence")
             expected = _plot_width(text)  # one point per meter column (polish round)
             assert TRACE_POINTS < expected <= views.TRACE_MAX_POINTS
@@ -884,7 +891,14 @@ def test_9_resize_from_200x55_to_80x24_and_back_does_not_crash(sensors) -> None:
         async with app.run_test(size=WIDE) as pilot:
             await _feed(sensor, pilot)
             await _wait_until(pilot, lambda: "Launched" in _view(app, "#evidence"), "frames", WAIT_S)
-            await pilot.pause(0.5)
+            await _wait_until(
+                pilot,
+                lambda: "Over time" in _view(app, "#evidence")
+                and _chart_width(_over_time_block(_view(app, "#evidence")))
+                == _plot_width(_view(app, "#evidence")),
+                "wide chart full",
+                WAIT_S,
+            )
             _check_story_screen(app, WIDE)
             _check_wide_live(app)
 
