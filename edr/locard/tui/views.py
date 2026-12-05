@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.widget import Widget
 from textual.widgets import RichLog, Static
 
+from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
 from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from locard.sources import NS_PER_S
@@ -22,28 +23,36 @@ from locard.sources import NS_PER_S
 # L6b keeps the T1c minimums and sets the large-terminal breakpoints.
 METER_WIDTH = 44
 METER_MAX_WIDTH = 120
+STORY_METER_MAX_WIDTH = 100
 TRACE_POINTS = 32
 TRACE_MAX_POINTS = 120
 CHART_TWO_ROW_PANE = 16
 CHART_FOUR_ROW_PANE = 24
+STORY_CHART_ROWS = 3
+STORY_CHART_MIN_TERMINAL_ROWS = 32
 TREE_WIDTH_MIN = 26
 TREE_WIDTH_MAX = 40
 SENSOR_WIDTH_MIN = 35
 SENSOR_WIDTH_MAX = 60
+LEGACY_MAX_COLUMNS = 100
 WIDE_FROM_COLUMNS = 120
+LARGE_FROM_COLUMNS = 160
 WIDE_FULL_COLUMNS = 180
+SCALE_MIN_WIDTH = 100
 SENT_TABLE_MIN_WIDTH = 100
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "█▓▰▮▥▨"
 SPARK = "▁▂▃▄▅▆▇█"
 EVIDENCE_LABEL = "Evidence  "
+OVER_TIME_LABEL = "Over time "
 LOOP_LABEL = "Loop      "
 # Reserve suffix space for the loop value, threshold and last alarm time.
 CHART_SUFFIX_WIDTH = 38
 EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
 EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
-# L6 display timings, chosen by design.
+# L6 display timings, chosen by design; APP_FLASH_S lengthens the in-app flash for GIFs.
 CROSS_FLASH_S = 0.6
+APP_FLASH_S = 0.8
 FADE_IN_S = 0.3
 FREEZE_SHIMMER_S = 0.5
 SPARK_SCROLL_S = 0.25
@@ -134,11 +143,12 @@ def flash_phase(elapsed_s: float) -> str:
     return _flash_phase(elapsed_s, 0.0)
 
 
-def _flash_phase(now_s: float, start_s: float) -> str:
+def _flash_phase(now_s: float, start_s: float, duration_s: float = CROSS_FLASH_S) -> str:
     # Compare clock deadlines directly to keep pulse boundaries exact after adding a start time.
-    if now_s >= start_s + CROSS_FLASH_S:
+    if now_s >= start_s + duration_s:
         return "steady"
-    if now_s < start_s + 0.15 or start_s + 0.30 <= now_s < start_s + 0.45:
+    quarter = duration_s / 4
+    if now_s < start_s + quarter or start_s + 2 * quarter <= now_s < start_s + 3 * quarter:
         return "on"
     return "off"
 
@@ -162,8 +172,16 @@ def spark_scroll(elapsed_s: float) -> float:
 class RowAnimations:
     """Track first appearances, threshold crossings and current freezes for one display run."""
 
-    def __init__(self, animate: bool = True) -> None:
+    def __init__(
+        self,
+        animate: bool = True,
+        *,
+        flash_s: float = CROSS_FLASH_S,
+        fade_first_only: bool = False,
+    ) -> None:
         self._animate = animate
+        self._flash_s = flash_s
+        self._fade_first_only = fade_first_only
         self.reset()
 
     def reset(self) -> None:
@@ -181,13 +199,14 @@ class RowAnimations:
             key: start for key, start in self._fading.items() if now_s < start + FADE_IN_S
         }
         self._flashing = {
-            key: start for key, start in self._flashing.items() if now_s < start + CROSS_FLASH_S
+            key: start for key, start in self._flashing.items() if now_s < start + self._flash_s
         }
         for root in roots:
             key = root.key
             if key not in self._seen:
+                first_root = not self._seen
                 self._seen.add(key)
-                if self._animate and not self._baseline:
+                if self._animate and not self._baseline and (not self._fade_first_only or first_root):
                     self._fading[key] = now_s
             if root.total_bits >= root.threshold_bits and key not in self._detected:
                 self._detected.add(key)
@@ -199,7 +218,7 @@ class RowAnimations:
     def flash(self, key: ProcKey, now_s: float) -> str:
         start = self._flashing.get(key)
         if start is not None:
-            return _flash_phase(now_s, start)
+            return _flash_phase(now_s, start, self._flash_s)
         return "steady" if key in self._detected else "none"
 
     def fade(self, key: ProcKey, now_s: float) -> float:
@@ -220,7 +239,7 @@ class RowAnimations:
     def active(self, now_s: float) -> bool:
         return self._animate and (
             any(now_s < start + FADE_IN_S for start in self._fading.values())
-            or any(now_s < start + CROSS_FLASH_S for start in self._flashing.values())
+            or any(now_s < start + self._flash_s for start in self._flashing.values())
             or any(now_s < start + FREEZE_SHIMMER_S for start in self._frozen.values())
         )
 
@@ -253,59 +272,71 @@ def agents_text(
     height: int | None = None,
     anim: RowAnimations | None = None,
     now_s: float = 0.0,
+    collapse_siblings: bool = False,
+    demote_unselected: bool = False,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    ink = Style(color=widget.rich_style.color)
     text = Text(no_wrap=True, overflow="ellipsis")
     freeze_mark = f" {EVENT_MARKS['freeze']}"
     for root in roots:
         selected = root.key == selected_key
-        style = quiet if root.total_bits == 0 else trace
+        detected = anim is not None and anim.flash(root.key, now_s) == "steady"
         progress = anim.fade(root.key, now_s) if anim is not None else 1.0
-        style = _fade_style(style, quiet, progress)
-        root_style = style
-        if anim is not None and anim.flash(root.key, now_s) == "steady":
-            detected = widget.get_component_rich_style("signal") + Style(bold=True)
-            root_style = _fade_style(detected, quiet, progress)
+        if detected:
+            base_root = signal + Style(bold=True)
+        elif selected:
+            base_root = ink + Style(bold=True)
+        else:
+            base_root = quiet if (demote_unselected or root.total_bits == 0) else trace
+        root_style = _fade_style(base_root, quiet, progress)
         prefix = "› " if selected else "  "
         suffix = freeze_mark if root.key in frozen else ""
+        is_icy = anim is not None and anim.icy(root.key)
         start = len(text)
         text.append(prefix, root_style)
-        text.append(root.identity, root_style + Style(bold=True) if selected else root_style)
-        text.append(suffix, root_style)
-        if anim is not None and anim.icy(root.key):
+        text.append(root.identity, root_style)
+        text.append(suffix, trace if (detected and is_icy) else root_style)
+        if is_icy:
+            assert anim is not None
+            frozen_style = None if detected else (trace + Style(bold=True) if selected else trace)
             _style_frozen(
-                text, prefix + root.identity + suffix, start, trace, anim, root.key,
+                text, prefix + root.identity + suffix, start, frozen_style, anim, root.key,
                 now_s, widget.size.width,
             )
         text.append("\n")
         if not selected:
             continue
-        rows, depth = _tree_rows(root)
+        rows, depth = _tree_rows(root, frozen=frozen, collapse_siblings=collapse_siblings)
         available = widget.size.height if height is None else height
         # Reserve a line for each root, the summary, and the overflow count if needed.
         limit = max(0, available - len(roots) - 1)
-        if len(root.nodes) - 1 > limit:
+        if len(rows) > limit:
             limit = max(0, limit - 1)
         visible = rows[:limit]
-        for node, branch in visible:
+        frozen_path = _ancestors_of(root.nodes, frozen)
+        for node, branch, count in visible:
             start = len(text)
             text.append(branch, quiet)
+            name = f"{node.identity} x{count}" if count > 1 else node.identity
             suffix = freeze_mark if node.key in frozen else ""
-            text.append(f"{node.identity}{suffix}\n", style)
+            node_style = ink if node.key in frozen_path else quiet
+            text.append(f"{name}{suffix}\n", node_style)
             if anim is not None and anim.icy(node.key):
                 _style_frozen(
-                    text, branch + node.identity + suffix, start, trace, anim, node.key,
+                    text, branch + name + suffix, start, trace, anim, node.key,
                     now_s, widget.size.width,
                 )
-        hidden = len(root.nodes) - 1 - len(visible)
+        hidden = len(root.nodes) - 1 - sum(count for _, _, count in visible)
         if hidden > 0:
             overflow = f"  +{hidden} more"
             start = len(text)
             text.append(f"{overflow}\n", quiet)
             if anim is not None:
                 # The overflow count represents descendants outside the visible tree.
-                frozen_node = next((node for node, _ in rows[limit:] if anim.icy(node.key)), None)
+                frozen_node = next((node for node, _, _ in rows[limit:] if anim.icy(node.key)), None)
                 if frozen_node is not None:
                     _style_frozen(
                         text, overflow, start, trace, anim, frozen_node.key, now_s, widget.size.width,
@@ -315,6 +346,21 @@ def agents_text(
         text.append("No enrolled agents", quiet)
     text.rstrip()
     return text
+
+
+def _ancestors_of(nodes: Sequence[NodeSnapshot], targets: Set[ProcKey]) -> set[ProcKey]:
+    if not targets:
+        return set()
+    parent = {node.key: node.parent for node in nodes}
+    ancestors: set[ProcKey] = set()
+    for target in targets:
+        if target not in parent:
+            continue
+        up = parent[target]
+        while up is not None and up in parent and up not in ancestors:
+            ancestors.add(up)
+            up = parent[up]
+    return ancestors
 
 
 def _fade_style(style: Style, quiet: Style, progress: float) -> Style:
@@ -327,10 +373,11 @@ def _fade_style(style: Style, quiet: Style, progress: float) -> Style:
 
 
 def _style_frozen(
-    text: Text, row: str, start: int, trace: Style, anim: RowAnimations, key: ProcKey,
+    text: Text, row: str, start: int, style: Style | None, anim: RowAnimations, key: ProcKey,
     now_s: float, width: int,
 ) -> None:
-    text.stylize(trace + Style(underline=True), start, start + len(row))
+    if style is not None:
+        text.stylize(style, start, start + len(row))
     column = anim.shimmer(key, now_s, min(width, cell_len(row)))
     if column is None:
         return
@@ -342,26 +389,64 @@ def _style_frozen(
             return
 
 
-def _tree_rows(root: RootSnapshot) -> tuple[list[tuple[NodeSnapshot, str]], int]:
+def _group_siblings(
+    siblings: Sequence[NodeSnapshot],
+    by_parent: Mapping[ProcKey | None, Sequence[NodeSnapshot]],
+    frozen: Set[ProcKey],
+    collapse: bool,
+) -> list[tuple[NodeSnapshot, int]]:
+    if not collapse:
+        return [(node, 1) for node in siblings]
+    groups: list[tuple[NodeSnapshot, int]] = []
+    for node in siblings:
+        is_leaf = not by_parent.get(node.key)
+        if (
+            is_leaf
+            and node.key not in frozen
+            and groups
+            and not by_parent.get(groups[-1][0].key)
+            and groups[-1][0].key not in frozen
+            and groups[-1][0].identity == node.identity
+        ):
+            prev_node, count = groups[-1]
+            groups[-1] = (prev_node, count + 1)
+        else:
+            groups.append((node, 1))
+    return groups
+
+
+def _tree_rows(
+    root: RootSnapshot,
+    *,
+    frozen: Set[ProcKey] = frozenset(),
+    collapse_siblings: bool = False,
+) -> tuple[list[tuple[NodeSnapshot, str, int]], int]:
     # Snapshot descendants have no display order. Visit siblings in process start order.
     children = sorted(root.nodes[1:], key=lambda node: (node.key.start_ns, node.key.pid))
     by_parent: dict[ProcKey | None, list[NodeSnapshot]] = {}
     for node in children:
         by_parent.setdefault(node.parent, []).append(node)
-    rows = []
+    rows: list[tuple[NodeSnapshot, str, int]] = []
     depth = 1
     seen = {root.key}
-    todo = [(node, "", 2) for node in reversed(by_parent.get(root.key, []))]
+    root_groups = _group_siblings(by_parent.get(root.key, ()), by_parent, frozen, collapse_siblings)
+    todo = [
+        (node, count, "", 2, index == len(root_groups) - 1)
+        for index, (node, count) in reversed(list(enumerate(root_groups)))
+    ]
     while todo:
-        node, indent, level = todo.pop()
+        node, count, indent, level, last = todo.pop()
         if node.key in seen:
             continue
         seen.add(node.key)
-        last = node is by_parent[node.parent][-1]
-        rows.append((node, indent + ("└ " if last else "├ ")))
+        rows.append((node, indent + ("└ " if last else "├ "), count))
         depth = max(depth, level)
         prefix = indent + ("  " if last else "│ ")
-        todo.extend((child, prefix, level + 1) for child in reversed(by_parent.get(node.key, [])))
+        sub_groups = _group_siblings(by_parent.get(node.key, ()), by_parent, frozen, collapse_siblings)
+        todo.extend(
+            (child, sub_count, prefix, level + 1, index == len(sub_groups) - 1)
+            for index, (child, sub_count) in reversed(list(enumerate(sub_groups)))
+        )
     return rows, depth
 
 
@@ -403,6 +488,124 @@ def evidence_segments(root: RootSnapshot) -> dict[str, float]:
     return bits
 
 
+def _meter_visual_col(index: int, marker: int, *, is_start: bool) -> int:
+    shift = 1 if (index >= marker if is_start else index > marker) else 0
+    return index + shift
+
+
+def _meter_scale_row(
+    width: int,
+    marker: int,
+    threshold: float,
+    total: float,
+    segment_ends: Sequence[tuple[float, int]],
+    quiet: Style,
+    signal: Style,
+) -> Text:
+    """Place bit labels along the meter (0, threshold, segment ends, total) without overlap."""
+    bar_width = width + 1
+    at_threshold = total > 0 and abs(total - threshold) < 0.05
+    threshold_label = f"{threshold:.1f} bits" if (total == 0 or at_threshold) else f"{threshold:.1f}"
+    candidates: list[tuple[int, str, Style, str]] = [
+        (0, "0", quiet, "left"),
+        (marker, threshold_label, signal, "left"),
+    ]
+    if total > 0 and not at_threshold:
+        filled = round(max(0.0, min(total / threshold, METER_CAP)) / METER_CAP * width)
+        total_col = _meter_visual_col(filled, marker, is_start=False)
+        candidates.append((total_col, f"{total:.1f} bits", quiet, "right"))
+    for cum_bits, end_col in segment_ends[:-1]:
+        candidates.append((end_col, f"{cum_bits:.1f}", quiet, "right"))
+
+    placed: list[tuple[int, int, str, Style]] = []
+
+    def fits(start: int, end: int) -> bool:
+        if start < 0 or end > bar_width:
+            return False
+        return all(end + 1 <= ps or start >= pe + 1 for ps, pe, _, _ in placed)
+
+    for anchor, label, style, align in candidates:
+        size = len(label)
+        if align == "left":
+            starts = [max(0, min(bar_width - size, anchor))]
+        else:
+            starts = [
+                max(0, min(bar_width - size, anchor - size)),
+                max(0, min(bar_width - size, anchor)),
+            ]
+        for start in starts:
+            if fits(start, start + size):
+                placed.append((start, start + size, label, style))
+                break
+
+    placed.sort()
+    line = Text(no_wrap=True, overflow="ellipsis")
+    cursor = 0
+    for start, end, label, style in placed:
+        if start > cursor:
+            line.append(" " * (start - cursor))
+        line.append(label, style)
+        cursor = end
+    return line
+
+
+def _aligned_detector_rows(
+    root: RootSnapshot,
+    bits: Mapping[str, float],
+    glyphs: Mapping[str, str],
+    names: Mapping[str, str],
+    segment_starts: Mapping[str, int],
+    column_width: int,
+    quiet: Style,
+    signal: Style,
+) -> Text:
+    """Align each detector label under its bar segment, followed by compact detail lines."""
+    text = Text()
+    if bits:
+        cursor = 0
+        for detector, bit_count in bits.items():
+            prefix = f"{glyphs[detector]} {names[detector]} "
+            score = f"{bit_count:.1f} bits"
+            length = cell_len(prefix) + len(score)
+            desired = max(0, min(segment_starts.get(detector, 0), column_width - length))
+            if cursor > 0 and desired < cursor + 2:
+                text.append("\n")
+                cursor = 0
+            if desired > cursor:
+                text.append(" " * (desired - cursor))
+            text.append(prefix, quiet)
+            text.append(score, signal)
+            cursor = desired + length
+        text.append("\n")
+
+    detail_rows = [(item.detector, item.detail) for item in root.evidence if item.detail]
+    if detail_rows:
+        name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
+        for detector, detail in detail_rows:
+            line = Text(no_wrap=True, overflow="ellipsis")
+            line.append(f"{glyphs[detector]} {names[detector]:<{name_width}}  ", quiet)
+            line.append(detail)
+            if column_width > 0:
+                line.truncate(column_width, overflow="ellipsis")
+            text.append(line)
+            text.append("\n")
+    return text
+
+
+def _loop_summary_line(
+    loop: LoopState | None, first_ns: int, quiet: Style, signal: Style,
+) -> Text:
+    text = Text("Agent loop  ", style=quiet)
+    if loop is None:
+        text.append("no turns yet", quiet)
+    elif loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
+        elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
+        text.append(f"alarm at {elapsed:.1f} s ({loop.last_alarm_s:.1f} of {loop.h:.1f})", signal)
+    else:
+        text.append(f"{loop.s:.1f} of {loop.h:.1f}", quiet)
+    return text
+
+
 def evidence_text(
     widget: Palette,
     root: RootSnapshot | None,
@@ -418,14 +621,21 @@ def evidence_text(
     shown_segments: Mapping[str, float] | None = None,
     scroll: float = 1.0,
     pane_rows: int = 0,
+    layout_mode: str = "legacy",
+    terminal_rows: int = 0,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
     signal = widget.get_component_rich_style("signal")
-    text = Text("Evidence", no_wrap=True, overflow="ellipsis")
+    title = "Evidence" if layout_mode == "legacy" else "Evidence so far"
+    text = Text(title, no_wrap=True, overflow="ellipsis")
     text.stylize(quiet)
     if root is None:
-        text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
+        if layout_mode == "story":
+            text.append("\n\n")
+            text.append(_loop_summary_line(None, first_ns, quiet, signal))
+        else:
+            text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
         return text
 
     total, threshold = root.total_bits, root.threshold_bits
@@ -442,7 +652,10 @@ def evidence_text(
     bits = evidence_segments(root)
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
     column_width = widget.size.width
-    width = max(1, min(meter_width(column_width), column_width - 1))
+    if layout_mode == "story":
+        width = max(1, min(STORY_METER_MAX_WIDTH, column_width - 1))
+    else:
+        width = max(1, min(meter_width(column_width), column_width - 1))
     marker = round(width / METER_CAP)
     bar_bits = bits
     bar_total = total
@@ -474,27 +687,64 @@ def evidence_text(
     text.append(meter)
     text.append("\n")
 
-    rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
-    if "other" in bits:
-        rows.append(("other", f"{bits['other']:.1f} bits", ""))
     names = {detector: detector.replace("_", " ") for detector in bits}
-    # Keep the detail column still as the usual detector labels and scores come and go.
-    name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
-    bits_width = max(len("00.0 bits"), max((len(score) for _, score, _ in rows), default=0))
-    for detector, score, detail in rows:
-        # Keep padding outside the start of the next colored SVG text run.
-        padding = " " * (1 + bits_width - len(score))
-        text.append(f"{glyphs[detector]} {names[detector]:<{name_width}}{padding}", quiet)
-        text.append(f"{score} ", signal)
-        text.append(f"{detail}\n")
+    show_scale = layout_mode == "story" or (layout_mode == "wide" and column_width >= SCALE_MIN_WIDTH)
+    if show_scale:
+        # Compute steady target segment boundaries so labels stay still while segments grow in.
+        target_filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
+        seg_edge = 0
+        seg_cum = 0.0
+        segment_starts: dict[str, int] = {}
+        segment_ends: list[tuple[float, int]] = []
+        for detector, bit_count in bits.items():
+            seg_cum += bit_count
+            seg_end = min(target_filled, round(seg_cum / total * target_filled)) if total > 0 else 0
+            segment_starts[detector] = _meter_visual_col(seg_edge, marker, is_start=True)
+            segment_ends.append((seg_cum, _meter_visual_col(seg_end, marker, is_start=False)))
+            seg_edge = seg_end
+        text.append(_meter_scale_row(width, marker, threshold, total, segment_ends, quiet, signal))
+        text.append("\n")
+        text.append(_aligned_detector_rows(
+            root, bits, glyphs, names, segment_starts, column_width, quiet, signal,
+        ))
+    else:
+        rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
+        if "other" in bits:
+            rows.append(("other", f"{bits['other']:.1f} bits", ""))
+        # Keep the detail column still as the usual detector labels and scores come and go.
+        name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
+        bits_width = max(len("00.0 bits"), max((len(score) for _, score, _ in rows), default=0))
+        for detector, score, detail in rows:
+            # Keep padding outside the start of the next colored SVG text run.
+            padding = " " * (1 + bits_width - len(score))
+            text.append(f"{glyphs[detector]} {names[detector]:<{name_width}}{padding}", quiet)
+            text.append(f"{score} ", signal)
+            text.append(f"{detail}\n")
 
-    text.append("\n")
-    text.append(_trace_rows(
-        widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll,
-        chart_height(pane_rows),
-    ))
+    if layout_mode == "story":
+        text.append(_loop_summary_line(root.loop, first_ns, quiet, signal))
+        text.append("\n")
+        chart_h = (
+            STORY_CHART_ROWS
+            if terminal_rows >= STORY_CHART_MIN_TERMINAL_ROWS
+            else chart_height(pane_rows)
+        )
+        story_chart = _story_chart_row(widget, root, totals, first_ns, crossed_ns, chart_h)
+        if story_chart:
+            text.append("\n")
+            text.append(story_chart)
+    else:
+        text.append("\n")
+        text.append(_trace_rows(
+            widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll,
+            chart_height(pane_rows),
+        ))
     if snapshot_ns is not None:
-        text.append(_origin_lines(root, snapshot_ns, quiet))
+        text.append(_origin_lines(
+            root, snapshot_ns, quiet,
+            merged=layout_mode != "legacy",
+            max_width=column_width if layout_mode != "legacy" else 0,
+        ))
     return text
 
 
@@ -628,8 +878,63 @@ def _duration(seconds: float) -> str:
     return f"{minutes} m {seconds} s"
 
 
-def _origin_lines(root: RootSnapshot, snapshot_ns: int, quiet: Style) -> Text:
+def _story_chart_row(
+    widget: Palette,
+    root: RootSnapshot,
+    totals: Iterable[float],
+    first_ns: int,
+    crossed_ns: int | None,
+    rows: int,
+) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    suffix = Text("  ")
+    suffix.append(f"┄ {root.threshold_bits:.1f}", signal)
+    if crossed_ns is not None:
+        elapsed = (crossed_ns - first_ns) / NS_PER_S
+        suffix.append("  ")
+        suffix.append(f"crossed at +{elapsed:.1f} s", quiet)
+
+    column_width = widget.size.width
+    available = max(1, column_width - len(OVER_TIME_LABEL) - suffix.cell_len)
+    width = min(TRACE_MAX_POINTS, available)
+    values = list(totals)[-width:] if width > 0 else []
+    if not values:
+        return Text()
+    scale = max(root.threshold_bits, max(values))
+    if rows > 1:
+        values = _stretch(values, width)
+    chart = chart_rows(values, width, rows, scale, mark=root.threshold_bits)
+    text = Text()
+    _append_chart(text, OVER_TIME_LABEL, suffix, chart, quiet, trace, signal)
+    return text
+
+
+def _origin_lines(
+    root: RootSnapshot,
+    snapshot_ns: int,
+    quiet: Style,
+    *,
+    merged: bool = False,
+    max_width: int = 0,
+) -> Text:
     age = max(0, snapshot_ns - root.key.start_ns) / NS_PER_S
+    if merged:
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append("Launched  ", quiet)
+        if root.chain:
+            line.append(" → ".join(root.chain))
+            line.append("  ")
+        line.append(root.ai_tool or "unknown")
+        line.append(", started ", quiet)
+        line.append(_duration(age))
+        line.append(" ago", quiet)
+        if max_width > 0:
+            line.truncate(max_width, overflow="ellipsis")
+        text = Text("\n\n")
+        text.append(line)
+        return text
     text = Text("\n\n")
     text.append("Launched  ", quiet)
     text.append(" → ".join(root.chain))
@@ -781,19 +1086,103 @@ def sent_table_row(widget: Widget, elapsed: float, payload: dict, width: int) ->
     return _sent_table_line(fields, width)
 
 
-def _freeze_table_row(
-    widget: Widget, elapsed: float, identity: str, protected: bool, width: int, *, live: bool = False,
+def _freeze_reason(
+    trigger: str | None, before_detection: bool, protected: bool, live: bool,
+) -> str:
+    if protected:
+        return "protected"
+    parts = []
+    if trigger:
+        parts.append(f"on {trigger.replace('_', ' ')}")
+    if before_detection:
+        parts.append("before detection")
+    how = "SIGSTOP sent by the sensor" if live else "simulated: replay sends no signals"
+    return f"{', '.join(parts)} ({how})" if parts else how
+
+
+def sent_story_row(widget: Widget, elapsed: float, payload: dict, width: int) -> Text:
+    """Format one emitted payload for the story strip: spaced type, no tool, non-logged action."""
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    kind = payload["event_type"]
+    display_kind = kind.replace("_", " ")
+    action = payload.get("action_taken", "logged")
+    detail = _sent_detail(payload)
+    clock = f"{elapsed:+.1f} s"
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(f"{clock:<8}", quiet)
+    text.append(" ")
+    text.append(f"{EVENT_MARKS[kind]} ", signal)
+    text.append(f"{display_kind:<14}", signal)
+    text.append("  ")
+    if kind in ("taint_flow", "canary_touch"):
+        if action and action != "logged":
+            text.append(f"{action}  ", signal)
+        text.append(detail)
+    else:
+        text.append(payload["process"], trace)
+        if action and action != "logged":
+            text.append(f"  {action}", signal)
+        text.append("  ")
+        text.append(detail, signal)
+    if width > 0:
+        text.truncate(width, overflow="ellipsis")
+    return text
+
+
+def _freeze_story_row(
+    widget: Widget,
+    elapsed: float,
+    identity: str,
+    protected: bool,
+    width: int,
+    *,
+    live: bool = False,
+    trigger: str | None = None,
+    before_detection: bool = False,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
-    label = "freeze refused" if protected else "freeze"
+    label = "freeze refused" if protected else "froze"
+    reason = _freeze_reason(trigger, before_detection, protected, live)
+    clock = f"{elapsed:+.1f} s"
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(f"{clock:<8}", quiet)
+    text.append(" ")
+    text.append(f"{EVENT_MARKS['freeze']} ", signal)
+    text.append(f"{label:<14}", signal)
+    text.append("  ")
+    text.append(identity, trace)
+    text.append(f"  {reason}")
+    if width > 0:
+        text.truncate(width, overflow="ellipsis")
+    return text
+
+
+def _freeze_table_row(
+    widget: Widget,
+    elapsed: float,
+    identity: str,
+    protected: bool,
+    width: int,
+    *,
+    live: bool = False,
+    trigger: str | None = None,
+    before_detection: bool = False,
+) -> Text:
+    quiet = widget.get_component_rich_style("quiet")
+    trace = widget.get_component_rich_style("trace")
+    signal = widget.get_component_rich_style("signal")
+    label = "freeze refused" if protected else "froze"
     if live:
-        action, detail = "SIGSTOP", "sent by the sensor"
+        action = "SIGSTOP"
     elif protected:
-        action, detail = "refused", "protected"
+        action = "refused"
     else:
-        action, detail = "SIGSTOP (simulated)", "replay sends no signals"
+        action = "SIGSTOP (simulated)"
+    detail = _freeze_reason(trigger, before_detection, protected, live)
     fields = (
         Text(f"{elapsed:+.1f} s", style=quiet),
         Text(label, style=signal),
@@ -813,6 +1202,8 @@ class _FreezeRow:
     identity: str
     protected: bool
     live: bool = False
+    trigger: str | None = None
+    before_detection: bool = False
 
 
 class Sent(RichLog):
@@ -823,12 +1214,14 @@ class Sent(RichLog):
     def __init__(self) -> None:
         super().__init__(id="events", min_width=1)
         self._entries: list[tuple[float, dict] | _FreezeRow | Text] = []
-        self._table_width = 0
+        self._mode = "legacy"
+        self._format_width = 0
 
-    def set_table_width(self, width: int) -> None:
-        if width == self._table_width:
+    def set_format(self, mode: str, width: int) -> None:
+        if mode == self._mode and width == self._format_width:
             return
-        self._table_width = width
+        self._mode = mode
+        self._format_width = width
         at_end, y = self.is_vertical_scroll_end, self.scroll_offset.y
         super().clear()
         for entry in self._entries:
@@ -838,40 +1231,57 @@ class Sent(RichLog):
         else:
             self.scroll_to(y=y, animate=False)
 
+    def set_table_width(self, width: int) -> None:
+        self.set_format("table" if width else "legacy", width)
+
     def add(self, entry: tuple[float, dict] | _FreezeRow | Text) -> None:
         self._entries.append(entry)
         self._write_entry(entry)
 
     def add_freeze(
-        self, elapsed: float, identity: str, protected: bool, *, live: bool = False,
+        self,
+        elapsed: float,
+        identity: str,
+        protected: bool,
+        *,
+        live: bool = False,
+        trigger: str | None = None,
+        before_detection: bool = False,
     ) -> None:
-        self.add(_FreezeRow(elapsed, identity, protected, live))
+        self.add(_FreezeRow(elapsed, identity, protected, live, trigger, before_detection))
 
     def _write_entry(
         self, entry: tuple[float, dict] | _FreezeRow | Text, *, scroll_end: bool | None = None,
     ) -> None:
+        width = self._format_width
         if isinstance(entry, Text):
             line = entry.copy()
-            if self._table_width:
-                line.truncate(self._table_width, overflow="ellipsis")
+            if width:
+                line.truncate(width, overflow="ellipsis")
         elif isinstance(entry, _FreezeRow):
-            line = (
-                _freeze_table_row(
-                    self, entry.elapsed, entry.identity, entry.protected,
-                    self._table_width, live=entry.live,
+            if self._mode == "table":
+                line = _freeze_table_row(
+                    self, entry.elapsed, entry.identity, entry.protected, width,
+                    live=entry.live, trigger=entry.trigger, before_detection=entry.before_detection,
                 )
-                if self._table_width
-                else freeze_text(
+            elif self._mode == "story":
+                line = _freeze_story_row(
+                    self, entry.elapsed, entry.identity, entry.protected, width,
+                    live=entry.live, trigger=entry.trigger, before_detection=entry.before_detection,
+                )
+            else:
+                line = freeze_text(
                     self, entry.elapsed, entry.identity, entry.protected, live=entry.live,
                 )
-            )
         else:
             elapsed, payload = entry
-            line = (
-                sent_table_row(self, elapsed, payload, self._table_width)
-                if self._table_width else sent_text(self, elapsed, payload)
-            )
-        self.write(line, width=self._table_width or None, scroll_end=scroll_end, animate=False)
+            if self._mode == "table":
+                line = sent_table_row(self, elapsed, payload, width)
+            elif self._mode == "story":
+                line = sent_story_row(self, elapsed, payload, width)
+            else:
+                line = sent_text(self, elapsed, payload)
+        self.write(line, width=width or None, scroll_end=scroll_end, animate=False)
 
     def clear(self) -> Self:
         self._entries.clear()
