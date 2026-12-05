@@ -50,6 +50,21 @@ from the bottom, row ``r`` shows ``"█"`` if ``k >= 8 (r + 1)``, ``SPARK[k - 8 
 ``8 r <= k < 8 (r + 1)``, else ``" "``. ``mark`` (ignored when ``rows == 1``) is the dashed
 threshold: with ``km`` its level, the row ``km // 8`` (from the bottom) shows ``"┄"`` in every cell
 whose own ``k < km``.
+
+Polish round (above 100 columns only; advisor-approved, E76; supersedes the ``Over time`` and
+``Agent loop`` placement above):
+
+- the ``Over time`` label is on its own row above the plot; the plot starts in column 0 (the
+  meter's first column) and is exactly as wide as the meter, one point per column; the threshold
+  value (``┄ 10.0``) and ``crossed at`` sit to the right of the plot (or on the label row), never
+  inside it;
+- the threshold line is drawn on the row whose band contains the threshold, across the whole plot
+  where no bar covers it, with its value label on that same row; when the maximum is above the
+  threshold that row is not the top row, so a crossing reads as bars rising past the line;
+- each detector's detail starts in the column of its own label (marker); a later detail that would
+  collide moves to the next row, still at its own label's column;
+- the loop status line starts with ``alarm at ...`` / ``no alarm yet`` (never ``Agent loop``)
+  under the agent loop label, and "agent loop" appears once in the evidence column.
 """
 
 from __future__ import annotations
@@ -109,19 +124,39 @@ def _levels(rows: list[str], column: int) -> int:
     return total
 
 
-def _over_time_block(text: str) -> list[str]:
-    """The rows (top first) of the one ``Over time`` chart of the #evidence text."""
+def _over_time_label(text: str) -> tuple[int, str]:
+    """(row index, text) of the ``Over time`` label row, which carries no plot."""
     lines = text.splitlines()
-    top = next(i for i, ln in enumerate(lines) if ln.startswith("Over time ") and "┄" in ln)
-    end = top + 1
-    while end < len(lines) and lines[end].startswith(" " * LABEL) and lines[end].strip():
+    index = next(i for i, ln in enumerate(lines) if ln.startswith("Over time"))
+    return index, lines[index]
+
+
+def _over_time_block(text: str) -> list[str]:
+    """The plot rows (top first) of the one chart: the rows under the ``Over time`` label row."""
+    lines = text.splitlines()
+    top = _over_time_label(text)[0] + 1
+    end = top
+    while end < len(lines) and lines[end].strip() and not lines[end].startswith("Launched"):
         end += 1
     return lines[top:end]
 
 
 def _chart_width(block: list[str]) -> int:
-    run = re.match(rf"[{SPARK}┄]*", block[-1][LABEL:])
+    """Chart glyphs from column 0 of the bottom row (the plot starts at the meter's column)."""
+    run = re.match(rf"[{SPARK}┄]*", block[-1])
     return len(run.group())
+
+
+def _plot_width(text: str) -> int:
+    """The plot is exactly as wide as the meter."""
+    return cell_len(_meter_line(text))
+
+
+def _threshold_row(block: list[str], width: int) -> int:
+    """Index (top first) of the one plot row that carries the threshold line."""
+    rows = [i for i, row in enumerate(block) if "┄" in row[:width]]
+    assert len(rows) == 1, block
+    return rows[0]
 
 
 def _meter_line(text: str) -> str:
@@ -173,18 +208,42 @@ def _check_story_evidence(text: str, size: tuple[int, int]) -> None:
     scale = lines[lines.index(meter) + 1]
     assert scale.startswith("0"), scale
     assert "10.0" in scale and "bits" in scale, scale  # the total, in bits (last when crossed)
-    # 2: ONE chart "Over time"; the loop is a text line, not a chart.
-    assert not any(ln.startswith(("Evidence  ", "Loop      ")) for ln in lines), text
+    # 2: ONE chart "Over time", its label on its own row above the plot.
+    assert not any(ln.startswith(("Evidence  ", "Loop      ", "Agent loop")) for ln in lines), text
     assert not re.search(r"S \d+\.\d / h", text), text
+    label_index, label = _over_time_label(text)
+    assert not any(ch in label for ch in SPARK + "┄"), label  # the label row has no plot
     block = _over_time_block(text)
     assert len(block) == OVER_TIME_ROWS[size], block
-    assert "┄ 10.0" in block[0]
-    assert all(row.startswith(" " * LABEL) for row in block[1:])
-    assert _chart_width(block) >= 1
-    loop_lines = [ln for ln in lines if ln.startswith("Agent loop  ")]
-    assert len(loop_lines) == 1, loop_lines
-    assert len(loop_lines[0].strip()) > len("Agent loop")
-    assert "…" not in text
+    width = _plot_width(text)
+    assert width == cell_len(meter)
+    # the plot starts in column 0 (chart_rows is left aligned; its baseline glyph is a SPARK char)
+    assert block[-1][0] in SPARK, block[-1]
+    for row in block:
+        assert set(row[:width]) <= set(SPARK + "┄ "), row  # glyphs only inside the plot
+    # the threshold: its row has the line and, to the right of the plot, the value; nothing else
+    # carries the value; "crossed at" is on the label row or right of the plot, never inside it.
+    thr = _threshold_row(block, width)
+    assert "10.0" in block[thr][width:], block[thr]
+    assert sum("10.0" in row for row in block) == 1, block
+    assert "┄" not in label
+    assert "crossed at" not in "".join(row[:width] for row in block)
+    cross_rows = [row for row in block if "crossed at" in row]
+    assert all(row.index("crossed at") >= width for row in cross_rows), block
+    # the line is continuous: no gap between its first and last cell on its own row
+    assert " " not in block[thr][:width].strip(), block[thr]
+    # 3: the loop status line sits under the agent loop label, in the label's column, and the
+    # words "agent loop" appear once (the legend label); the status line does not repeat them.
+    assert text.lower().count("agent loop") == 1, text
+    label_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
+    loop_col = lines[label_row].index("agent loop") - 2  # the marker "█ " starts the label
+    status = [
+        ln for ln in lines[label_row + 1 : label_index]
+        if re.match(r"(alarm at |no alarm yet|no turns yet|\d+\.\d of \d+\.\d)", ln[loop_col:])
+    ]
+    assert len(status) == 1, text
+    assert status[0][:loop_col].strip() == "" and len(status[0].strip()) > len("alarm"), status
+    assert "…" not in "\n".join(ln for ln in lines if "customer export" not in ln)
 
 
 def _check_story_screen(app, size: tuple[int, int]) -> None:
@@ -207,9 +266,10 @@ def _check_wide_live(app) -> None:
     text = _view(app, "#evidence")
     _check_story_evidence(text, WIDE)
     block = _over_time_block(text)
+    width = _plot_width(text)
     assert TRACE_POINTS < _chart_width(block) <= views.TRACE_MAX_POINTS
-    assert _chart_width(block) == views.trace_points(evidence.size.width)
-    assert LABEL + _chart_width(block) <= evidence.size.width
+    assert _chart_width(block) == width == METER_CAP_COLUMNS  # one point per meter column
+    assert width <= evidence.size.width
     sensor = app.query_one("#sensor")
     assert sensor.display and 35 < sensor.region.width <= 60
     _check_compact_sensor(_view(app, "#sensor"))
@@ -255,8 +315,17 @@ def test_2_replay_evidence_follows_the_round_3_design(size: tuple[int, int]) -> 
             _check_story_screen(app, size)
             text = _view(app, "#evidence")
             assert "25.2 of 10.0 bits" in text.splitlines()[0]
-            assert re.search(r"Agent loop  alarm at 12\.5 s \(6\.0 of 4\.0\)", text), text
-            assert "crossed at +12.9 s" in _over_time_block(text)[0]
+            assert re.search(r"^alarm at 12\.5 s \(6\.0 of 4\.0\)", text, re.M), text
+            assert not re.search(r"^Agent loop", text, re.M), text
+            label = _over_time_label(text)[1]
+            block = _over_time_block(text)
+            assert "crossed at +12.9 s" in label or "crossed at +12.9 s" in "\n".join(block)
+            # the threshold row is not the top row, and bars rise past it (card polish item 2)
+            width = _plot_width(text)
+            thr = _threshold_row(block, width)
+            assert thr >= 1, block
+            assert any(ch in SPARK for ch in block[0][:width]), block[0]
+            assert block[thr].count("┄", 0, width) >= 1 and "10.0" in block[thr][width:]
 
     _run_plain(scenario)
 
@@ -273,6 +342,7 @@ def test_2_meter_is_capped_and_the_chart_may_be_wider_at_200x55() -> None:
             assert app.query_one("#evidence").size.width > METER_CAP_COLUMNS + 20
             assert cell_len(_meter_line(text)) == METER_CAP_COLUMNS
             assert _chart_width(_over_time_block(text)) >= 1
+            assert _chart_width(_over_time_block(text)) <= _plot_width(text) == METER_CAP_COLUMNS
 
     _run_plain(scenario)
 
@@ -290,7 +360,7 @@ def test_2_live_at_200x55_meter_and_chart_follow_the_round_3_rules(sensors) -> N
                 lambda: "Launched" in _view(app, "#evidence")
                 and "Over time" in _view(app, "#evidence")
                 and _chart_width(_over_time_block(_view(app, "#evidence")))
-                == views.trace_points(app.query_one("#evidence").size.width),
+                == _plot_width(_view(app, "#evidence")),
                 "wide chart full",
                 WAIT_S,
             )
@@ -338,13 +408,23 @@ def test_2_each_detector_label_appears_once_with_its_detail_on_one_line_under_it
             label_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
             assert re.search(r"agent loop\s+17\.3 bits", lines[label_row])
             assert re.search(r"taint\s+7\.9 bits", lines[label_row])
-            # The detail follows on one line each, without a repeated label.
+            # The detail follows each label, without a repeated label, in the label's own column.
             loop_detail = [i for i, ln in enumerate(lines) if "39 commands in 10 s" in ln]
             taint_detail = [i for i, ln in enumerate(lines) if "customer export" in ln]
             assert len(loop_detail) == len(taint_detail) == 1
             assert loop_detail[0] > label_row and taint_detail[0] > label_row
-            first_chart = next(i for i, ln in enumerate(lines) if ln.startswith("Agent loop  "))
-            assert max(loop_detail[0], taint_detail[0]) < first_chart
+            label_line = lines[label_row]
+            loop_col = label_line.index("█")
+            taint_col = label_line.index("▓")
+            assert taint_col > loop_col + 20  # the two labels are far apart in this sample
+            loop_line, taint_line = lines[loop_detail[0]], lines[taint_detail[0]]
+            assert loop_line[loop_col:].startswith("█ 39 commands in 10 s"), loop_line
+            assert taint_line[taint_col:].startswith("▓ customer export"), taint_line
+            if loop_detail != taint_detail:  # separate rows: each is blank left of its own label
+                assert loop_line[:loop_col].strip() == ""
+                assert taint_line[:taint_col].strip() == "", taint_line  # not under the agent loop
+            label_index = _over_time_label(text)[0]
+            assert max(loop_detail[0], taint_detail[0]) < label_index
 
     _run_plain(scenario)
 
@@ -511,9 +591,10 @@ def test_5_wide_chart_shows_more_than_32_points_up_to_its_width(sensors) -> None
             await _feed(sensor, pilot)
             await _wait_until(pilot, lambda: "Launched" in _view(app, "#evidence"), "frames", WAIT_S)
             await pilot.pause(1.0)
-            expected = views.trace_points(app.query_one("#evidence").size.width)
+            text = _view(app, "#evidence")
+            expected = _plot_width(text)  # one point per meter column (polish round)
             assert TRACE_POINTS < expected <= views.TRACE_MAX_POINTS
-            block = _over_time_block(_view(app, "#evidence"))
+            block = _over_time_block(text)
             assert _chart_width(block) == expected
 
     _run(scenario)
@@ -782,7 +863,7 @@ def test_9_live_at_200x55_follows_the_size_rules(sensors) -> None:  # noqa: F811
                 lambda: "Launched" in _view(app, "#evidence")
                 and "Over time" in _view(app, "#evidence")
                 and _chart_width(_over_time_block(_view(app, "#evidence")))
-                == views.trace_points(app.query_one("#evidence").size.width),
+                == _plot_width(_view(app, "#evidence")),
                 "wide chart full",
                 WAIT_S,
             )
