@@ -64,6 +64,24 @@ name, with or without underscores) and is exactly ``Sent`` when the filter is ``
 ``y copy`` in both modes and ``←→ seek``, ``n/p finding``, ``[/] what-if``, ``0 reset``, ``f freeze``
 in replay only.
 
+What-if semantics: the display threshold PERSISTS across seeks (only ``r`` restart and ``0`` reset
+it); "would detect at" is recomputed against the current replay time and never shows a later time.
+The meter uses the display threshold too: with the total at or above it the meter bar is drawn with
+solid glyphs (``█``), otherwise with ``░``.
+
+Event filter: while the filter is anything but ``all``, freeze rows are hidden; ``all`` shows them
+again in their original order among the payload rows.
+
+Details: the evidence lines include an ``other  <bits>`` line when ``total_bits`` exceeds the shown
+items by at least 0.05; activity rows show the label too.
+
+Search rescans (calls ``views.search_matches``) only when the query changes or the set of root keys
+and node identities in the snapshot changes: not on redraws, resizes, animation ticks, or live
+frames that only change totals.
+
+Seeking may take several event-loop turns: tests wait for the clock to land (``_moved``) between
+consecutive seek keys.
+
 Replay seeking: ``replay_clock_ns`` after a seek is the ``ts_ns`` of the last replay item with
 ``ts_ns <= target`` (the state equals a fresh replay through ``locard.replaying`` up to that item), the
 target being clamped to the recording. ``n`` / ``p`` target the first finding (an item that emitted a
@@ -81,8 +99,6 @@ import threading
 from pathlib import Path
 
 import pytest
-from rich.cells import cell_len
-from textual.widgets import Input
 
 from locard.events import ProcKey
 from locard.reader import replay
@@ -102,6 +118,13 @@ FROZEN = 1e-6  # replay speed that leaves the clock where the last key put it
 LOWER, RAISE = "left_square_bracket", "right_square_bracket"
 STORY = (120, 32)
 RAW_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]")  # "\n" separates rows
+
+
+def _cell_len(text: str) -> int:
+    pytest.importorskip("textual")
+    from rich.cells import cell_len
+
+    return cell_len(text)
 
 
 def _views():
@@ -170,6 +193,15 @@ async def _moved(pilot, app, before: int, *, forward: bool) -> None:
     await _wait_until(pilot, landed, "seek to land")
 
 
+async def _to_the_end(pilot, app) -> None:
+    """Two ``right`` presses, waiting for the first to land, then the clamp at the end."""
+    start = app.replay_clock_ns
+    await pilot.press("right")
+    await _moved(pilot, app, start, forward=True)
+    await pilot.press("right")
+    await _wait_until(pilot, lambda: app.finished and app.snapshot_ns == app.replay_clock_ns, "the end")
+
+
 async def _finish(pilot, app) -> None:
     await _wait_until(pilot, lambda: app.finished, "replay to finish")
     await pilot.pause(0.2)
@@ -177,6 +209,10 @@ async def _finish(pilot, app) -> None:
 
 def _shown(app, selector: str) -> bool:
     return any(w.display and w.region.width > 0 and w.region.height > 0 for w in app.query(selector))
+
+
+def _meter_line(text: str) -> str:
+    return next(ln for ln in text.splitlines() if "│" in ln)
 
 
 def _agents_row(app, needle: str) -> int:
@@ -206,9 +242,11 @@ def _lframe(roots, at_s: float = 0.0, payloads=()) -> bytes:
     return encode_frame(T0 + int(at_s * NS), snap, list(payloads))
 
 
-def _payload(kind: str, detail: str, process: str = "claude") -> dict:
+def _payload(
+    kind: str, detail: str, process: str = "claude", *, action: str = "logged", domain: str = "api.example.com",
+) -> dict:
     return {
-        "event_type": kind, "process": process, "domain": "api.example.com", "action_taken": "logged",
+        "event_type": kind, "process": process, "domain": domain, "action_taken": action,
         "evidence": [{"detector": "taint", "bits": 4.5, "detail": detail}],
     }
 
@@ -337,10 +375,10 @@ def test_1_details_list_the_activity_rows_and_a_node_selection_shows_the_node(se
     key = ProcKey(12616, T0 - 5 * NS + 12616)
     items = [
         ActivityItem(T0 + 1 * NS, "exec", key, "git", "git status --short", None),
-        ActivityItem(T0 + 2 * NS, "open", key, "cat", "/srv/data/report.csv", "customer export"),
+        ActivityItem(T0 + 2 * NS, "open", key, "cat", "/srv/data/report.csv", "ACTIVITY-LABEL-X"),
     ]
     nodes = _tree(key, 4)
-    root = _lroot("claude", 12616, 6.0, evidence=(
+    root = _lroot("claude", 12616, 8.0, evidence=(  # 4.0 + 2.0 shown: 2.0 is "other"
         Evidence("taint", 4.0, "customer export"), Evidence("agent_loop", 2.0, "9 commands in 10 s"),
     ), chain=("sudo", "bash", "claude"), nodes=nodes, activity=items)
 
@@ -353,6 +391,8 @@ def test_1_details_list_the_activity_rows_and_a_node_selection_shows_the_node(se
             text = _view(app, "#details")
             assert "git status --short" in text and "/srv/data/report.csv" in text
             assert "customer export" in text and "9 commands in 10 s" in text
+            assert "ACTIVITY-LABEL-X" in text  # the activity label, not only the evidence detail
+            assert any(re.match(r"^\W*other\s+2\.0\b", ln) for ln in text.splitlines()), text
             assert re.search(r"^frozen\s+no\b", text, re.MULTILINE)
             assert text.index("git status --short") < text.index("/srv/data/report.csv")  # oldest first
             assert "sudo" in text and "Claude Code" in text
@@ -510,7 +550,7 @@ def test_3_seeking_clamps_at_the_end_and_back_to_the_start() -> None:
             await _moved(pilot, app, start, forward=True)
             clock = app.replay_clock_ns
             await pilot.press("right")  # 20 s > the 12.9 s recording: the end
-            await _wait_until(pilot, lambda: app.finished, "the end")
+            await _wait_until(pilot, lambda: app.finished and app.snapshot_ns == app.replay_clock_ns, "the end")
             assert app.replay_clock_ns == END_NS > clock
             await pilot.press("right")  # past the end: stay at the end
             await pilot.pause(0.3)
@@ -522,21 +562,24 @@ def test_3_seeking_clamps_at_the_end_and_back_to_the_start() -> None:
 
 def test_3_seeking_while_paused_stays_paused() -> None:
     async def scenario():
-        app = _replay()
+        app = _replay(speed=4.0)  # a running timer would move the clock by seconds in 0.5 s
         async with app.run_test(size=SIZE) as pilot:
             await _started(pilot, app)
-            start = app.replay_clock_ns
             await pilot.press("space")
             await _wait_until(pilot, lambda: "paused" in _view(app, "#status"), "paused")
+            start = app.replay_clock_ns
             await pilot.press("right")
             await _moved(pilot, app, start, forward=True)
-            await _wait_until(pilot, lambda: "paused" in _view(app, "#status"), "still paused")
+            assert "paused" in _view(app, "#status")
             clock = app.replay_clock_ns
-            await pilot.pause(0.3)
+            await pilot.pause(0.5)  # a negative check: nothing may move
             assert app.replay_clock_ns == clock and not app.finished
-            await pilot.press("left")
+            await pilot.press("left")  # the seek that must not restart the timer unpaused
             await _moved(pilot, app, clock, forward=False)
             assert "paused" in _view(app, "#status")
+            back = app.replay_clock_ns
+            await pilot.pause(0.5)
+            assert app.replay_clock_ns == back and "paused" in _view(app, "#status")
 
     _run(scenario)
 
@@ -546,11 +589,12 @@ def test_3_seeking_back_after_the_end_resumes_playback() -> None:
         app = _replay()
         async with app.run_test(size=SIZE) as pilot:
             await _started(pilot, app)
-            await pilot.press("right")
-            await pilot.press("right")
-            await _wait_until(pilot, lambda: app.finished, "the end")
+            await _to_the_end(pilot, app)
+            end = app.replay_clock_ns
             await pilot.press("left")
-            await _wait_until(pilot, lambda: not app.finished, "playback to be live again")
+            await _moved(pilot, app, end, forward=False)
+            assert not app.finished
+            assert abs(_elapsed(app) - ((END_NS - _FIRST_NS) / NS - 10.0)) <= 1.0  # 10 s back, not the start
             assert "replay finished" not in _view(app, "#status")
             await pilot.press(*["plus"] * 26)  # 1e-6 * 2**26 is about 67x
             await _finish(pilot, app)
@@ -564,18 +608,17 @@ def test_3_seeking_back_removes_the_freeze_the_crossing_and_the_later_payloads()
         app = _replay(freeze=True)
         async with app.run_test(size=SIZE) as pilot:
             await _started(pilot, app)
-            await pilot.press("right")
-            await pilot.press("right")
-            await _wait_until(pilot, lambda: app.finished, "the end")
-            await pilot.pause(0.2)
+            await _to_the_end(pilot, app)
+            await _wait_until(pilot, lambda: "⏸" in _view(app, "#events"), "the freeze row")
             assert "⏸" in _view(app, "#events") and "⏸" in _view(app, "#agents")
             assert "crossed at" in _view(app, "#evidence")
             assert [p["event_type"] for p in app.payloads] == ["taint_flow", "agent_detected"]
+            end = app.replay_clock_ns
             await pilot.press("left")  # about 2.9 s: before the first finding
-            await _wait_until(pilot, lambda: not app.finished, "seek back")
-            await _wait_until(pilot, lambda: app.snapshot_ns == app.replay_clock_ns, "snapshot")
-            await pilot.pause(0.2)
+            await _moved(pilot, app, end, forward=False)
+            assert abs(_elapsed(app) - ((END_NS - _FIRST_NS) / NS - 10.0)) <= 1.0  # 10 s back, not the start
             assert app.replay_clock_ns < FINDINGS[0] and app.payloads == []
+            await _wait_until(pilot, lambda: "⏸" not in _screen_text(app), "freeze gone")
             assert "⏸" not in _screen_text(app)
             assert "crossed at" not in _view(app, "#evidence")
             assert "taint_flow" not in _view(app, "#events")
@@ -646,10 +689,14 @@ def test_4_lowering_the_threshold_marks_detected_names_the_time_and_leaves_findi
             payloads = [dict(p) for p in app.payloads]
             assert "what-if" not in _screen_text(app) and app.what_if_bits is None
             assert "8.0 of 10.0 bits" in _view(app, "#evidence") and "would detect" not in _view(app, "#evidence")
-            await pilot.press(*[LOWER] * 5)  # 10.0 -> 7.5, below the 8.0 total
+            meter = _meter_line(_view(app, "#evidence"))
+            assert "░" in meter and "█" not in meter  # not detected: the bar is hollow
+            await pilot.press(*[LOWER] * 5)  # 5 x 0.5 bit: 10.0 -> 7.5, below the 8.0 total
             await _wait_until(pilot, lambda: app.what_if_bits == 7.5, "what-if threshold")
             await _wait_until(pilot, lambda: "8.0 of 7.5 bits" in _view(app, "#evidence"), "meter text")
             evidence = _view(app, "#evidence")
+            await _wait_until(pilot, lambda: "█" in _meter_line(_view(app, "#evidence")), "solid meter")
+            assert "░" not in _meter_line(_view(app, "#evidence"))  # detected under the display threshold
             assert "what-if" in evidence
             shown = (first - _FIRST_NS) / NS
             assert f"would detect at +{shown:.1f} s" in evidence
@@ -661,6 +708,7 @@ def test_4_lowering_the_threshold_marks_detected_names_the_time_and_leaves_findi
             await _wait_until(pilot, lambda: app.what_if_bits is None, "reset")
             await _wait_until(pilot, lambda: "8.0 of 10.0 bits" in _view(app, "#evidence"), "meter text")
             assert "what-if" not in _screen_text(app) and "would detect" not in _view(app, "#evidence")
+            await _wait_until(pilot, lambda: "█" not in _meter_line(_view(app, "#evidence")), "hollow meter")
             assert app.payloads == payloads
 
     _run(scenario)
@@ -703,20 +751,20 @@ def test_4_would_detect_at_never_shows_a_time_after_the_current_replay_time() ->
         app = _replay()
         async with app.run_test(size=SIZE) as pilot:
             await _started(pilot, app)
-            await pilot.press("right")
-            await pilot.press("right")
-            await _wait_until(pilot, lambda: app.finished, "the end")
-            await pilot.press(*[LOWER] * 5)
+            await _to_the_end(pilot, app)
+            await pilot.press(*[LOWER] * 10)  # 10 x 0.5 bit: 10.0 -> 5.0
             await _wait_until(pilot, lambda: app.what_if_bits == 5.0, "5.0")
             shown = (FINDINGS[0] - _FIRST_NS) / NS
             await _wait_until(
                 pilot, lambda: f"would detect at +{shown:.1f} s" in _view(app, "#evidence"), "the line"
             )
+            end = app.replay_clock_ns
             await pilot.press("left")  # about 2.9 s: before the first finding
-            await _wait_until(pilot, lambda: not app.finished, "seek back")
-            await _wait_until(pilot, lambda: app.snapshot_ns == app.replay_clock_ns, "snapshot")
-            await pilot.pause(0.3)
-            assert "would detect" not in _view(app, "#evidence")
+            await _moved(pilot, app, end, forward=False)
+            assert abs(_elapsed(app) - ((END_NS - _FIRST_NS) / NS - 10.0)) <= 1.0
+            assert app.what_if_bits == 5.0  # the what-if value persists across a seek
+            await _wait_until(pilot, lambda: "of 5.0 bits" in _view(app, "#evidence"), "meter text")
+            await _wait_until(pilot, lambda: "would detect" not in _view(app, "#evidence"), "line gone")
             assert f"+{shown:.1f} s" not in _view(app, "#evidence")
 
     _run(scenario)
@@ -802,9 +850,9 @@ def test_5_search_selects_the_match_and_no_match_keeps_the_selection(sensors) ->
             assert app.selected_key == keys["claude-a"]  # the strongest
             await pilot.press("slash")
             await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
-            app.query_one("#search", Input).value = "codex"
+            app.query_one("#search").value = "codex"
             await _wait_until(pilot, lambda: app.selected_key == keys["codex"], "selection follows")
-            app.query_one("#search", Input).value = "zzz-nothing"
+            app.query_one("#search").value = "zzz-nothing"
             await _wait_until(pilot, lambda: "no match" in (app.last_message or ""), "no match")
             assert "no match" in _view(app, "#status")
             assert app.selected_key == keys["codex"]  # unchanged
@@ -827,7 +875,7 @@ def test_5_search_also_finds_a_node_and_selects_its_root(sensors) -> None:  # no
             app.selected_key = other.key
             await pilot.press("slash")
             await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
-            app.query_one("#search", Input).value = "child3"
+            app.query_one("#search").value = "child3"
             await _wait_until(pilot, lambda: app.selected_key == root.key, "root of the node")
 
     _run_live(scenario)
@@ -846,7 +894,7 @@ def test_5_search_matches_special_characters_literally(sensors, query: str, iden
             await _show(pilot, app, sensor, roots, 0.0)
             await pilot.press("slash")
             await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
-            app.query_one("#search", Input).value = query
+            app.query_one("#search").value = query
             await _wait_until(pilot, lambda: app.selected_key == target, "the literal match")
             assert app.is_running
 
@@ -867,11 +915,14 @@ def test_5_typing_into_search_never_fires_an_app_binding(sensors) -> None:  # no
             await pilot.press("q", "e", "m", "u", "space", "left_square_bracket", "0")
             await pilot.pause(0.3)
             assert app.is_running
-            assert app.query_one("#search", Input).value == "qemu [0"
+            assert app.query_one("#search").value == "qemu [0"
             assert "paused" not in _view(app, "#status")
             assert app.what_if_bits is None and app.event_filter == "all"
             assert app.selected_key == roots[0].key  # the query found it
             await pilot.press("down")  # with two roots a hijacked arrow would move the selection
+            await pilot.pause(0.2)
+            assert app.selected_key == roots[0].key
+            await pilot.press("up")
             await pilot.pause(0.2)
             assert app.selected_key == roots[0].key
             await pilot.press("escape")
@@ -894,7 +945,7 @@ def test_5_ctrl_n_cycles_the_matches_and_stays_in_bounds_when_matches_vanish(sen
             await _show(pilot, app, sensor, roots, 0.0)
             await pilot.press("slash")
             await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
-            app.query_one("#search", Input).value = "claude"
+            app.query_one("#search").value = "claude"
             await _wait_until(pilot, lambda: app.selected_key == keys[0], "first match")
             await pilot.press("ctrl+n")
             await _wait_until(pilot, lambda: app.selected_key == keys[1], "second match")
@@ -916,9 +967,28 @@ def test_5_ctrl_n_cycles_the_matches_and_stays_in_bounds_when_matches_vanish(sen
     _run_live(scenario)
 
 
-def test_5_search_does_not_rescan_when_query_and_snapshot_are_unchanged(monkeypatch) -> None:
+def test_5_typing_into_search_never_fires_a_replay_binding() -> None:
+    async def scenario():
+        app = _replay()
+        copied = _capture(app)
+        async with app.run_test(size=SIZE) as pilot:
+            await _started(pilot, app)
+            clock = app.replay_clock_ns
+            await pilot.press("slash")
+            await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
+            # n p seek, f freeze, c collapse, y copy, e filter, w why, [ 0 what-if, r restart
+            await pilot.press("n", "p", "f", "c", "y", "e", "w", "left_square_bracket", "0", "r")
+            await _wait_until(pilot, lambda: app.query_one("#search").value == "npfcyew[0r", "typed text")
+            assert app.replay_clock_ns == clock and app.what_if_bits is None
+            assert app.freeze_simulated is False and app.event_filter == "all" and copied == []
+            assert not _shown(app, "#why") and app.is_running
+
+    _run(scenario)
+
+
+def _counting_search(monkeypatch) -> list[str]:
     views = _views()
-    calls = []
+    calls: list[str] = []
     real = views.search_matches
 
     def counting(roots, query):
@@ -926,24 +996,52 @@ def test_5_search_does_not_rescan_when_query_and_snapshot_are_unchanged(monkeypa
         return real(roots, query)
 
     monkeypatch.setattr(views, "search_matches", counting)
+    return calls
+
+
+def test_5_search_does_not_rescan_on_redraws_when_query_and_snapshot_are_unchanged(monkeypatch) -> None:
+    calls = _counting_search(monkeypatch)
 
     async def scenario():
         app = _replay()
         async with app.run_test(size=(100, 30)) as pilot:
+            await _started(pilot, app)
             await pilot.press("n")  # a snapshot with a root
-            await _wait_until(pilot, lambda: app.snapshot and app.snapshot.roots, "a root")
+            await _wait_until(pilot, lambda: app.snapshot is not None and app.snapshot.roots, "a root")
             await pilot.press("slash")
             await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
-            app.query_one("#search", Input).value = "claude"
+            app.query_one("#search").value = "claude"
             await _wait_until(pilot, lambda: bool(calls), "the search to run")
-            await pilot.pause(0.3)
+            await _wait_until(pilot, lambda: app.selected_key == app.snapshot.roots[0].key, "selected")
             before = len(calls)
             for width in (99, 98, 97, 96, 95):  # each resize redraws every view
                 await pilot.resize_terminal(width, 30)
-                await pilot.pause(0.1)
+                await _wait_until(pilot, lambda: app.size.width == width, "resize")
             assert len(calls) == before
 
     _run(scenario)
+
+
+def test_5_search_does_not_rescan_on_live_frames_that_only_change_totals(sensors, monkeypatch) -> None:  # noqa: F811
+    calls = _counting_search(monkeypatch)
+    sensor = sensors.start()
+
+    async def scenario():
+        app = _live_app(sensors.path)
+        async with app.run_test(size=SIZE) as pilot:
+            await _show(pilot, app, sensor, _three_roots(), 0.0)
+            await pilot.press("slash")
+            await _wait_until(pilot, lambda: _shown(app, "#search"), "search input")
+            app.query_one("#search").value = "claude"
+            await _wait_until(pilot, lambda: bool(calls), "the search to run")
+            before = len(calls)
+            for k in range(1, 6):  # same roots, same nodes, new totals
+                roots = [_lroot("claude-a", 1, 9.0 - k * 0.1), _lroot("claude-b", 2, 5.0 + k * 0.1),
+                         _lroot("codex", 3, 1.0)]
+                await _show(pilot, app, sensor, roots, float(k))
+            assert len(calls) == before
+
+    _run_live(scenario)
 
 
 # ================================================================ 6: event filter
@@ -961,21 +1059,24 @@ def test_6_filter_cycles_shows_only_matching_lines_and_all_restores_the_order() 
             everything = _filter_lines(app)
             assert any("⏸" in ln for ln in everything)
             assert app.event_filter == "all" and _view(app, "#sent-title").strip() == "Sent"
+
+            async def step(name: str) -> str:
+                await pilot.press("e")
+                await _wait_until(pilot, lambda: app.event_filter == name, name)
+                await _wait_until(pilot, lambda: "⏸" not in _view(app, "#events"), "freeze rows hidden")
+                title = _view(app, "#sent-title")
+                assert name in title or name.replace("_", " ") in title
+                return _view(app, "#events")
+
+            text = await step("agent_detected")
+            assert "agent_detected" in text and "taint_flow" not in text
+            text = await step("taint_flow")
+            assert "taint_flow" in text and "agent_detected" not in text
+            text = await step("canary_touch")
+            assert "taint_flow" not in text and "agent_detected" not in text
+            text = await step("local_model")
+            assert "taint_flow" not in text and "agent_detected" not in text
             await pilot.press("e")
-            await _wait_until(pilot, lambda: app.event_filter == "agent_detected", "agent_detected")
-            await _wait_until(pilot, lambda: "taint_flow" not in _view(app, "#events"), "filtered")
-            text = _view(app, "#events")
-            assert "agent_detected" in text
-            assert "agent_detected" in _view(app, "#sent-title") or "agent detected" in _view(app, "#sent-title")
-            await pilot.press("e")
-            await _wait_until(pilot, lambda: app.event_filter == "taint_flow", "taint_flow")
-            await _wait_until(pilot, lambda: "agent_detected" not in _view(app, "#events"), "filtered")
-            assert "taint_flow" in _view(app, "#events")
-            await pilot.press("e")
-            await _wait_until(pilot, lambda: app.event_filter == "canary_touch", "canary_touch")
-            await _wait_until(pilot, lambda: "taint_flow" not in _view(app, "#events"), "filtered")
-            assert "agent_detected" not in _view(app, "#events")
-            await pilot.press("e", "e")
             await _wait_until(pilot, lambda: app.event_filter == "all", "all again")
             await _wait_until(pilot, lambda: _filter_lines(app) == everything, "every line back, in order")
             assert _view(app, "#sent-title").strip() == "Sent"
@@ -994,17 +1095,24 @@ def test_6_new_payloads_that_do_not_match_stay_hidden_and_a_resize_keeps_the_fil
             await _wait_until(pilot, lambda: app.event_filter == "taint_flow", "taint_flow")
             await _show(pilot, app, sensor, [_lroot()], 1.0, [_payload("agent_detected", "d", "claude")])
             await _wait_until(pilot, lambda: len(app.payloads) == 2, "the second payload")
-            await pilot.pause(0.2)
-            assert "TAINT-ONE" in _view(app, "#events")
+            await _wait_until(pilot, lambda: "TAINT-ONE" in _view(app, "#events"), "the shown payload")
             assert "agent_detected" not in _view(app, "#events")
             await pilot.resize_terminal(*STORY)  # re-formats every kept row
-            await pilot.pause(0.3)
+            await _wait_until(pilot, lambda: "taint flow" in _view(app, "#events"), "story format")
             assert "TAINT-ONE" in _view(app, "#events")
             assert "agent detected" not in _view(app, "#events") and "agent_detected" not in _view(app, "#events")
+            # a blocked payload while filtered: its payload line shows, its freeze row stays hidden
+            blocked = _payload("taint_flow", "TAINT-BLOCKED", action="blocked")
+            await _show(pilot, app, sensor, [_lroot()], 2.0, [blocked])
+            await _wait_until(pilot, lambda: len(app.payloads) == 3, "the blocked payload")
+            await _wait_until(pilot, lambda: "TAINT-BLOCKED" in _view(app, "#events"), "its line")
+            assert "⏸" not in _view(app, "#events")
             await pilot.press("e", "e", "e")  # canary_touch, local_model, all
             await _wait_until(pilot, lambda: app.event_filter == "all", "all")
             await _wait_until(pilot, lambda: "agent detected" in _view(app, "#events"), "restored")
-            assert _view(app, "#events").index("TAINT-ONE") < _view(app, "#events").index("agent detected")
+            await _wait_until(pilot, lambda: "⏸" in _view(app, "#events"), "the freeze row is back")
+            text = _view(app, "#events")
+            assert text.index("TAINT-ONE") < text.index("agent detected") < text.index("TAINT-BLOCKED") < text.index("⏸")
 
     _run_live(scenario)
 
@@ -1014,7 +1122,13 @@ def test_6_new_payloads_that_do_not_match_stay_hidden_and_a_resize_keeps_the_fil
 
 def _collapse_scene():
     key = ProcKey(12616, T0 - 5 * NS + 12616)
-    nodes = _tree(key, 8)  # child1 -> child4..6, child2 -> child7, child3 has none
+    # child1 -> child4, child5; child4 -> child6 (a grandchild); child2 -> child7; child3 has none.
+    parents = {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 4, 7: 2}
+    keys = [key] + [ProcKey(20_000 + i, key.start_ns + i * 1_000_000) for i in range(1, 8)]
+    nodes = tuple(
+        NodeSnapshot(keys[i], None if i == 0 else keys[parents[i]], "claude" if i == 0 else f"child{i}")
+        for i in range(8)
+    )
     return _lroot("claude", 12616, 5.0, nodes=nodes), nodes
 
 
@@ -1039,7 +1153,8 @@ def test_7_collapse_hides_descendants_with_a_count_and_expand_restores(sensors) 
             await _wait_until(pilot, lambda: "child4" not in _view(app, "#agents"), "children hidden")
             after = _view(app, "#agents")
             assert "child5" not in after and "child6" not in after and "child7" in after
-            assert "+3" in next(ln for ln in after.splitlines() if "child1" in ln)
+            assert "+3" in next(ln for ln in after.splitlines() if "child1" in ln)  # all descendants, not children
+            assert "more" not in after  # the hidden rows are not counted again as an overflow
             await pilot.press("c")
             await _wait_until(pilot, lambda: not app.collapsed, "expanded")
             await _wait_until(pilot, lambda: _view(app, "#agents") == before, "rows restored")
@@ -1098,17 +1213,20 @@ def _capture(app) -> list[str]:
 
 def test_9_y_copies_the_newest_shown_payload_as_one_ascii_json_line(sensors) -> None:  # noqa: F811
     sensor = sensors.start()
-    first = _payload("taint_flow", "TAINT-ONE")
-    second = _payload("agent_detected", "d")
+    # The wire payloads name the process by a pseudonym; the local names must never be copied.
+    first = _payload("taint_flow", "TAINT-ONE", "h_deadbeef")
+    second = _payload("agent_detected", "d", "h_deadbeef")
     activity = [ActivityItem(T0 + NS, "open", ProcKey(12616, T0 - 5 * NS + 12616), "cat",
                              "SECRET-MARKER /srv/customers.csv", "customer export")]
+    root = _lroot("LOCAL-PRIVATE-AGENT", 12616, 5.0, chain=("LOCAL-SHELL", "LOCAL-PRIVATE-AGENT"),
+                  activity=activity)
 
     async def scenario():
         app = _live_app(sensors.path)
         copied = _capture(app)
         async with app.run_test(size=SIZE) as pilot:
-            await _show(pilot, app, sensor, [_lroot(activity=activity)], 0.0, [first])
-            await _show(pilot, app, sensor, [_lroot(activity=activity)], 1.0, [second])
+            await _show(pilot, app, sensor, [root], 0.0, [first])
+            await _show(pilot, app, sensor, [root], 1.0, [second])
             await pilot.press("y")
             await _wait_until(pilot, lambda: len(copied) == 1, "a copy")
             assert copied[0] == json.dumps(second, ensure_ascii=True) and "\n" not in copied[0]
@@ -1118,11 +1236,39 @@ def test_9_y_copies_the_newest_shown_payload_as_one_ascii_json_line(sensors) -> 
             await pilot.press("y")
             await _wait_until(pilot, lambda: len(copied) == 2, "second copy")
             assert copied[1] == json.dumps(first, ensure_ascii=True)
+            await pilot.press("e")  # canary_touch: payloads exist but none is shown
+            await _wait_until(pilot, lambda: app.event_filter == "canary_touch", "filter")
+            await pilot.press("y")
+            await _wait_until(pilot, lambda: "nothing to copy" in (app.last_message or ""), "message")
+            assert len(copied) == 2  # a hidden payload is never copied
+            await pilot.press("e", "e")  # local_model, all
+            await _wait_until(pilot, lambda: app.event_filter == "all", "all")
             await pilot.press("enter")  # with the details open (they list the activity), still nothing leaks
             await _wait_until(pilot, lambda: _shown(app, "#details"), "details")
             await pilot.press("y")
             await _wait_until(pilot, lambda: len(copied) == 3, "third copy")
-            assert all("SECRET-MARKER" not in text and "customers.csv" not in text for text in copied)
+            assert copied[2] == json.dumps(second, ensure_ascii=True)
+            for text in copied:
+                for private in ("SECRET-MARKER", "customers.csv", "LOCAL-PRIVATE-AGENT", "LOCAL-SHELL"):
+                    assert private not in text, private
+
+    _run_live(scenario)
+
+
+def test_9_y_with_a_freeze_row_as_the_newest_sent_line_copies_the_blocked_payload(sensors) -> None:  # noqa: F811
+    sensor = sensors.start()
+    blocked = _payload("taint_flow", "TAINT-BLOCKED", "h_deadbeef", action="blocked")
+
+    async def scenario():
+        app = _live_app(sensors.path)
+        copied = _capture(app)
+        async with app.run_test(size=SIZE) as pilot:
+            await _show(pilot, app, sensor, [_lroot("LOCAL-PRIVATE-AGENT")], 0.0, [blocked])
+            await _wait_until(pilot, lambda: "⏸" in _view(app, "#events"), "the freeze row")
+            await pilot.press("y")
+            await _wait_until(pilot, lambda: len(copied) == 1, "a copy")
+            assert copied[0] == json.dumps(blocked, ensure_ascii=True)
+            assert "LOCAL-PRIVATE-AGENT" not in copied[0]
 
     _run_live(scenario)
 
@@ -1197,6 +1343,8 @@ def test_10_f_turns_the_simulated_freeze_on_and_off_without_signals_or_state(tmp
     monkeypatch.setattr(response.os, "kill", fail)
     monkeypatch.chdir(tmp_path)
     first, second = FINDINGS
+    simulated_state = Path("/tmp/locard-tui/frozen.json")  # the path the app hands to its Freezer
+    state_before = simulated_state.stat().st_mtime_ns if simulated_state.exists() else None
 
     async def scenario():
         app = _replay()  # started without freeze
@@ -1220,9 +1368,7 @@ def test_10_f_turns_the_simulated_freeze_on_and_off_without_signals_or_state(tmp
 
     _run(scenario)
     assert not list(tmp_path.rglob("frozen.json"))
-    from locard.settings import DEFAULT_STATE_DIR
-
-    assert not (DEFAULT_STATE_DIR / "frozen.json").exists()
+    assert (simulated_state.stat().st_mtime_ns if simulated_state.exists() else None) == state_before
 
 
 def test_10_f_off_stops_further_freezes_when_started_with_freeze() -> None:
@@ -1264,12 +1410,16 @@ REPLAY_ONLY_KEYS = ("←→ seek", "n/p finding", "[/] what-if", "0 reset", "f f
 
 
 def _keys_fit(app, expected: tuple[str, ...]) -> None:
+    from textual.geometry import Region
+
     keys = app.query_one("#keys")
+    assert Region(0, 0, *SIZE).contains_region(keys.region)  # inside the screen
     lines = _view(app, "#keys").splitlines()
+    assert "…" not in "\n".join(lines)
     text = " ".join(" ".join(lines).split())
     for hint in expected:
         assert hint in text, (hint, lines)
-    assert all(cell_len(line) <= keys.size.width for line in lines)
+    assert all(_cell_len(line) <= keys.size.width for line in lines)
     assert len(lines) <= keys.size.height  # nothing is clipped below the pane
 
 
