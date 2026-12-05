@@ -28,6 +28,7 @@ from locard.replaying import iter_replay, replay_pipeline
 from locard.report import Evidence
 from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import (
+    FRAME_VERSION,
     MAX_LINE_BYTES,
     MAX_PAYLOADS,
     MAX_ROOTS,
@@ -174,7 +175,7 @@ def _delitem(path: tuple) -> object:
 R = ("snapshot", "roots", 0)
 BAD_EDITS = {
     "v missing": _delitem(("v",)),
-    "v is 2": _setitem(("v",), 2),
+    "v is next": _setitem(("v",), FRAME_VERSION + 1),
     "root key length 1": _setitem(R + ("key",), [1]),
     "root key length 3": _setitem(R + ("key",), [1, 2, 3]),
     "root key has string": _setitem(R + ("key",), [1, "2"]),
