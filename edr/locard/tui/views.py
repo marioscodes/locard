@@ -1,4 +1,4 @@
-"""Format snapshots and emitted payloads using only their display-safe fields."""
+"""Format display-safe snapshot and payload text with the shared terminal palette."""
 
 from __future__ import annotations
 
@@ -36,6 +36,16 @@ class Palette(Static):
     """Expose TCSS colors for styled spans in text renderables."""
 
     COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
+
+
+def sent_title_text(widget: Palette, dropped: int) -> Text:
+    text = Text("Sent", no_wrap=True, overflow="ellipsis")
+    if dropped:
+        indicator = Text(f"⋯ {dropped} dropped", style=widget.get_component_rich_style("quiet"))
+        gap = max(2, widget.size.width - text.cell_len - indicator.cell_len)
+        text.append(" " * gap)
+        text.append(indicator)
+    return text
 
 
 def agents_text(
@@ -200,7 +210,7 @@ def evidence_text(
 def _sent_prefix(widget: Widget, elapsed: float, kind: str, label: str) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     signal = widget.get_component_rich_style("signal")
-    clock = f"+{elapsed:.1f} s"
+    clock = f"{elapsed:+.1f} s"
     text = Text()
     text.append(f"{clock:<9}", quiet)
     text.append("  ")
@@ -228,10 +238,15 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     return text
 
 
-def freeze_text(widget: Widget, elapsed: float, identity: str, protected: bool) -> Text:
+def freeze_text(
+    widget: Widget, elapsed: float, identity: str, protected: bool, *, live: bool = False,
+) -> Text:
     label = "freeze refused" if protected else "freeze"
     text = _sent_prefix(widget, elapsed, "freeze", label)
     text.append(identity, widget.get_component_rich_style("trace"))
-    detail = "protected" if protected else "SIGSTOP, simulated: replay sends no signals"
+    if live:
+        detail = "SIGSTOP sent by the sensor"
+    else:
+        detail = "protected" if protected else "SIGSTOP, simulated: replay sends no signals"
     text.append(f"  {detail}")
     return text

@@ -11,7 +11,7 @@ The sensor turns Linux process, file and network activity into detection events.
 5. The pipeline formats findings using the wire format in [edr/schema/](../schema/). For the run command, P5 keeps the names listed in [wire_identities.toml](../config/wire_identities.toml) readable. Other names use a keyed hash when a deployment key is configured and a placeholder otherwise. A known prefix can stay readable. This applies to process chains and to process names written into evidence. Detection still uses local identities.
 6. `Pipeline.tick()` closes detector windows and periodically prunes exited processes and their associated state. In dry-run mode the runner prints one JSON line per detection and the policy stays in `monitor`. Otherwise the runner registers, fetches policy as applicable and flushes queued events to a compatible server. After a long outage, collection and policy checks can pause while the queue drains (B33).
 
-The offline replay command prints a summary. The TUI plays the same offline replay and displays enrolled trees, detector evidence and emitted events. Both use `replaying.py` to build the pipeline and advance the recording clock. The TUI also calls `Pipeline.snapshot()`. The live run command's replay source is paced and rebases timestamps to the current time. See [edr/README.md](../README.md) for ways to run each mode.
+The offline replay command prints a summary. The TUI displays enrolled trees, detector evidence and emitted events. In replay mode, both commands use `replaying.py` to build the pipeline and advance the recording clock, and the TUI calls `Pipeline.snapshot()`. In attach mode, the TUI reads snapshots and payloads from the sensor's Unix socket. The live run command's replay source is paced and rebases timestamps to the current time. See [edr/README.md](../README.md) for ways to run each mode.
 
 ## Modules
 
@@ -49,7 +49,7 @@ Paths in this table are relative to `edr/locard/`.
 | `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
 | `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state and counters for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot` |
 | `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
-| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback, render snapshots and event payloads, and style the terminal UI. | `LocardApp`, `agents_text()`, `evidence_text()`, `sent_text()` |
+| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback or read live frames on a worker thread. Render snapshots, event payloads and drop indicators in the terminal. | `LocardApp`, `agents_text()`, `evidence_text()`, `sent_text()`, `sent_title_text()` |
 
 ## Configuration and tools
 

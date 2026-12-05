@@ -26,6 +26,18 @@ Screen {
     padding-right: 2;
 }
 
+#agent-column.live {
+    /* Fit the drop label at 80 columns, including a scrollbar. */
+    min-width: 18;
+}
+
+#root-drops {
+    /* Reserve the row even when empty, and keep it visible when agents scroll. */
+    dock: bottom;
+    height: 1;
+    color: $quiet;
+}
+
 #evidence-column {
     width: 1fr;
 }

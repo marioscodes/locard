@@ -1,13 +1,16 @@
-"""Pace the shared replay on Textual's thread so pause and snapshots share its clock."""
+"""Share one terminal display for replay and live frames while keeping socket I/O off the UI thread."""
 
 from __future__ import annotations
 
 import asyncio
 import math
+import socket
 from collections import deque
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Event, Thread
 from time import monotonic
 
 # Import Textual first so a core-only install reports the missing extra.
@@ -23,10 +26,14 @@ from locard import replaying
 from locard.events import AnyEvent, ProcKey
 from locard.pipeline import FREEZE_TRIGGERS, Pipeline
 from locard.reader import replay
+from locard.report import EPOCH, NS_PER_MILLISECOND
 from locard.response import Freezer, load_response_config
 from locard.snapshot import Snapshot
 from locard.sources import NS_PER_S
-from locard.tui.views import Palette, agents_text, ease, evidence_text, freeze_text, sent_text
+from locard.tui.views import (
+    Palette, agents_text, ease, evidence_text, freeze_text, sent_text, sent_title_text,
+)
+from locard.tui_frame import MAX_LINE_BYTES, Frame, FrameError, decode_frame
 
 # T1 asks for about 10 snapshots per wall-clock second. Check for due events
 # more often, and give the terminal time to handle input during dense bursts.
@@ -37,6 +44,44 @@ TRACE_POINTS = 32
 # P9 gives the moving bars a faster redraw without taking more snapshots.
 ANIM_FRAME_S = 1 / 30
 SPARK_GROW_S = 0.25
+# A short socket timeout lets the reader notice quit while the sensor is idle.
+LIVE_SOCKET_TIMEOUT_S = 0.25
+LIVE_READ_BYTES = 64 * 1024  # Avoid reserving the full line cap for each small read.
+# L3 keeps the aggregate visible for five seconds and checks it every second.
+DROP_VISIBLE_S = 5.0
+DROP_REFRESH_S = 1.0
+
+
+def _live_lines(conn: socket.socket, stop: Event) -> Iterator[bytes]:
+    """Keep partial lines across socket timeouts and bound the read buffer."""
+    pending = bytearray()
+    while not stop.is_set():
+        try:
+            chunk = conn.recv(min(LIVE_READ_BYTES, MAX_LINE_BYTES + 1 - len(pending)))
+        except TimeoutError:
+            continue
+        if not chunk:
+            if pending:
+                raise FrameError("missing frame newline")
+            return
+        start = len(pending)
+        pending.extend(chunk)
+        while (end := pending.find(b"\n", start)) != -1:
+            yield bytes(pending[:end + 1])
+            del pending[:end + 1]
+            start = 0
+        if len(pending) >= MAX_LINE_BYTES:
+            raise FrameError("frame exceeds the line limit")
+
+
+def _payload_ns(payload: dict, frame_ns: int) -> int:
+    occurred_at = payload.get("occurred_at")
+    if occurred_at is None:
+        return frame_ns
+    # The wire timestamp has millisecond precision. Keep the subtraction in
+    # integer nanoseconds until formatting the elapsed time.
+    millis = (datetime.fromisoformat(occurred_at) - EPOCH) // timedelta(milliseconds=1)
+    return millis * NS_PER_MILLISECOND
 
 
 class Sent(RichLog):
@@ -46,7 +91,7 @@ class Sent(RichLog):
 
 
 class LocardApp(App[None]):
-    """Watch evidence accumulate during an offline recording."""
+    """Watch detector evidence and emitted events from a recording or a live sensor."""
 
     TITLE = "Locard replay"
     CSS_PATH = "tui.tcss"
@@ -63,12 +108,15 @@ class LocardApp(App[None]):
 
     def __init__(
         self,
-        recording: Path,
+        recording: Path | None = None,
         speed: float | None = 1.0,
         config_dir: Path | None = None,
         *,
         freeze: bool = False,
+        attach: Path | None = None,
     ) -> None:
+        if (recording is None) == (attach is None):
+            raise ValueError("specify one of recording and attach")
         if speed is not None and (not math.isfinite(speed) or speed <= 0):
             raise ValueError("speed must be finite and positive")
         super().__init__(ansi_color=True)
@@ -79,6 +127,9 @@ class LocardApp(App[None]):
         self.finished = False
 
         self._recording = recording
+        self._attach = attach
+        if attach is not None:
+            self.title = "Locard live"
         self._config_dir = config_dir
         self._speed = speed
         self._freeze = freeze
@@ -105,6 +156,16 @@ class LocardApp(App[None]):
         self._trace_appended_at: dict[ProcKey, float] = {}
         self._alarms: dict[ProcKey, int] = {}
 
+        self._live_thread: Thread | None = None
+        self._stop_live = Event()
+        self._live_state = "connecting…"
+        self._live_baseline: tuple[int, int] | None = None
+        self._latest_frame: Frame | None = None
+        self._pending_payloads: list[tuple[int, dict]] = []
+        self._held_traces: dict[ProcKey, deque[tuple[float, bool]]] | None = None
+        self._payload_drops: tuple[int, float] | None = None
+        self._shown_payload_drops: tuple[int, float] | None = None
+
     @property
     def selected_key(self) -> ProcKey | None:
         return self._selected_key
@@ -117,30 +178,142 @@ class LocardApp(App[None]):
             self._render_views()
 
     def compose(self) -> ComposeResult:
+        live = self._attach is not None
         with Horizontal(id="main"):
-            with VerticalScroll(id="agent-column"):
+            with VerticalScroll(id="agent-column", classes="live" if live else None):
                 yield Palette(id="agents")
+                if live:
+                    yield Static(id="root-drops")
             with VerticalScroll(id="evidence-column"):
                 yield Palette(id="evidence")
-        yield Static("Sent", id="sent-title")
+        yield Palette("Sent", id="sent-title")
         yield Sent(id="events", min_width=1, wrap=True)
         yield Palette(id="status")
-        yield Static(
-            Text(
-                "space pause/resume  + faster  - slower  ↑↓ agent  r restart  ? keys  q quit",
-                no_wrap=True,
-            ),
-            id="keys",
+        keys = (
+            "space pause/resume  ↑↓ agent  r reconnect  ? keys  q quit"
+            if live
+            else "space pause/resume  + faster  - slower  ↑↓ agent  r restart  ? keys  q quit"
         )
+        yield Static(Text(keys, no_wrap=True), id="keys")
 
     def on_mount(self) -> None:
         self.set_focus(None)
         self._render_views()
-        self._load_recording()
+        if self._attach is None:
+            self._load_recording()
+        else:
+            self.set_interval(DROP_REFRESH_S, self._refresh_drop_indicator)
+            self._connect_live(self._attach)
+
+    async def on_unmount(self) -> None:
+        thread = self._live_thread
+        if thread is None:
+            return
+        self._stop_live.set()
+        # A blocking join could deadlock if the reader is in call_from_thread.
+        while thread.is_alive():
+            await asyncio.sleep(LIVE_SOCKET_TIMEOUT_S)
+
+    def _connect_live(self, path: Path) -> None:
+        self._live_state = "connecting…"
+        self._live_baseline = None
+        self._live_thread = Thread(target=self._read_live, args=(path,), daemon=True)
+        self._live_thread.start()
+        self._render_views()
+
+    def _read_live(self, path: Path) -> None:
+        dropped = 0
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(LIVE_SOCKET_TIMEOUT_S)
+                conn.connect(str(path))
+                for line in _live_lines(conn, self._stop_live):
+                    if self._stop_live.is_set():
+                        return
+                    frame = decode_frame(line)
+                    dropped = frame.dropped_payloads
+                    self.call_from_thread(self._receive_frame, frame)
+        except FrameError as exc:
+            reason = "bad frame"
+            detail = str(exc)
+            if detail.startswith("unsupported frame version "):
+                reason += ": sensor speaks " + detail.removeprefix("unsupported ")
+        except OSError as exc:
+            reason = exc.strerror or str(exc)
+        else:
+            reason = "too slow" if dropped else "sensor stopped"
+        if not self._stop_live.is_set():
+            self.call_from_thread(self._disconnect_live, reason)
+
+    def _disconnect_live(self, reason: str) -> None:
+        self._live_state = f"disconnected: {reason}"
+        self._render_views()
+
+    def _receive_frame(self, frame: Frame) -> None:
+        if not self.is_running:
+            return
+        connecting = self._live_baseline is None
+        if connecting:
+            self._live_baseline = (frame.ts_ns, frame.snapshot.events)
+            self._live_state = "live"
+        if self._latest_frame is None:
+            self._first_ns = frame.ts_ns
+        self._latest_frame = frame
+        self._update_traces(frame.snapshot, trace_tick=True)
+        self._pending_payloads.extend((frame.ts_ns, payload) for payload in frame.payloads)
+        if frame.dropped_payloads:
+            total = self._payload_drops[0] if self._payload_drops is not None else 0
+            self._payload_drops = (total + frame.dropped_payloads, monotonic())
+        if not self._paused:
+            self._show_live_frame()
+        elif connecting:
+            self._render_views()
+
+    def _show_live_frame(self) -> None:
+        frame = self._latest_frame
+        if frame is not None:
+            self.snapshot = frame.snapshot
+            self.snapshot_ns = frame.ts_ns
+            self._select_snapshot(frame.snapshot)
+            roots = f"+{frame.dropped_roots} not shown" if frame.dropped_roots else ""
+            self.query_one("#root-drops", Static).update(
+                Text(roots, no_wrap=True, overflow="ellipsis")
+            )
+            self._shown_payload_drops = self._payload_drops
+
+            log = self.query_one("#events", Sent)
+            for frame_ns, payload in self._pending_payloads:
+                elapsed = (_payload_ns(payload, frame_ns) - self._first_ns) / NS_PER_S
+                self.payloads.append(payload)
+                log.write(sent_text(log, elapsed, payload), animate=False)
+                if payload.get("action_taken") == "blocked":
+                    # The event schema names the process but carries no PID or ProcKey.
+                    log.write(
+                        freeze_text(log, elapsed, payload["process"], False, live=True),
+                        animate=False,
+                    )
+            self._pending_payloads.clear()
+        self._render_views()
+
+    def _refresh_drop_indicator(self) -> None:
+        if self.is_running and self._shown_payload_drops is not None:
+            self._render_sent_title()
+
+    def _render_sent_title(self) -> None:
+        dropped = 0
+        if self._shown_payload_drops is not None:
+            total, last_drop = self._shown_payload_drops
+            if monotonic() - last_drop < DROP_VISIBLE_S:
+                dropped = total
+            else:
+                self._shown_payload_drops = None
+        title = self.query_one("#sent-title", Palette)
+        title.update(sent_title_text(title, dropped))
 
     @work
     async def _load_recording(self) -> None:
         # Sorting a recording can take a while. Let quit close the UI during loading.
+        assert self._recording is not None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
             self._recorded_events = await asyncio.get_running_loop().run_in_executor(
@@ -189,6 +362,10 @@ class LocardApp(App[None]):
         return True
 
     def action_restart_replay(self) -> None:
+        if self._attach is not None:
+            if self._live_state.startswith("disconnected:"):
+                self._connect_live(self._attach)
+            return
         recording = self._recorded_events
         if recording is None or not self.is_running:
             return
@@ -282,8 +459,12 @@ class LocardApp(App[None]):
             return
         self._snapshot_dirty = False
         self.snapshot_ns = self.replay_clock_ns
-        self.snapshot = self._pipeline.snapshot(self.snapshot_ns)
-        roots = self.snapshot.roots
+        snapshot = self.snapshot = self._pipeline.snapshot(self.snapshot_ns)
+        self._select_snapshot(snapshot)
+        self._update_traces(snapshot, trace_tick)
+
+    def _select_snapshot(self, snapshot: Snapshot) -> None:
+        roots = snapshot.roots
         keys = {root.key for root in roots}
         if self._selected_key not in keys:
             self._selection_locked = False
@@ -292,12 +473,15 @@ class LocardApp(App[None]):
             self._selected_key = strongest.key if strongest is not None else None
 
         self._shown_bits = {key: bits for key, bits in self._shown_bits.items() if key in keys}
+
+    def _update_traces(self, snapshot: Snapshot, trace_tick: bool) -> None:
+        keys = {root.key for root in snapshot.roots}
         self._traces = {key: trace for key, trace in self._traces.items() if key in keys}
         self._trace_appended_at = {
             key: at for key, at in self._trace_appended_at.items() if key in keys
         }
         self._alarms = {key: alarm for key, alarm in self._alarms.items() if key in keys}
-        for root in roots:
+        for root in snapshot.roots:
             loop = root.loop
             if loop is None:
                 continue
@@ -310,6 +494,9 @@ class LocardApp(App[None]):
                 self._alarms[root.key] = loop.last_alarm_ns
                 trace.append((loop.last_alarm_s, True))
                 self._trace_appended_at[root.key] = monotonic()
+                if self._attach is not None:
+                    # The alarm represents this live frame's one trace point.
+                    continue
             if trace_tick:
                 trace.append((loop.s, False))
                 self._trace_appended_at[root.key] = monotonic()
@@ -328,8 +515,10 @@ class LocardApp(App[None]):
         roots = self.snapshot.roots if self.snapshot is not None else ()
         animating = False
         for root in roots:
-            shown = self._shown_bits.get(root.key)
-            shown = 0.0 if shown is None else ease(shown, root.total_bits, dt_s)
+            shown = root.total_bits
+            if self._attach is None:
+                previous = self._shown_bits.get(root.key)
+                shown = 0.0 if previous is None else ease(previous, root.total_bits, dt_s)
             self._shown_bits[root.key] = shown
             animating = animating or shown != root.total_bits
 
@@ -338,9 +527,12 @@ class LocardApp(App[None]):
         evidence = self.query_one("#evidence", Palette)
         agents.update(agents_text(agents, roots, self._selected_key, self._frozen))
         key = self._selected_key
-        history = self._traces.get(key, ()) if key is not None else ()
+        traces = self._held_traces if self._held_traces is not None else self._traces
+        history = traces.get(key, ()) if key is not None else ()
         shown_bits = self._shown_bits.get(key) if key is not None else None
-        appended_at = self._trace_appended_at.get(key) if key is not None else None
+        appended_at = None
+        if key is not None and self._attach is None:
+            appended_at = self._trace_appended_at.get(key)
         progress = 1.0 if appended_at is None else min(1.0, (now - appended_at) / SPARK_GROW_S)
         evidence.update(
             evidence_text(
@@ -357,7 +549,33 @@ class LocardApp(App[None]):
             self._animation_timer.stop()
             self._animation_timer = None
 
-        status = self.query_one("#status", Palette)
+        if self._attach is not None:
+            self._render_sent_title()
+            left = self._live_status()
+        else:
+            left = self._replay_status()
+        width = self.size.width - 2
+        right = "? keys  q quit"
+        pause = "space resume  " if self._paused else "space pause  "
+        if not self.finished and len(left) + len(pause) + len(right) + 2 <= width:
+            right = pause + right
+        gap = max(2, width - len(left) - len(right))
+        self.query_one("#status", Palette).update(Text(left + " " * gap + right, no_wrap=True))
+
+    def _live_status(self) -> str:
+        if self._live_state != "live":
+            return self._live_state
+        if self._paused:
+            return "paused (live)"
+        assert self._attach is not None and self._live_baseline is not None
+        assert self.snapshot is not None and self.snapshot_ns is not None
+        start_ns, start_events = self._live_baseline
+        elapsed = (self.snapshot_ns - start_ns) / NS_PER_S
+        count = max(0, self.snapshot.events - start_events)
+        rate = count / elapsed if elapsed > 0 else 0
+        return f"live  {rate:.0f} events/s  {self._attach.name}"
+
+    def _replay_status(self) -> str:
         elapsed = 0.0
         if self.replay_clock_ns is not None:
             elapsed = (self.replay_clock_ns - self._first_ns) / NS_PER_S
@@ -367,16 +585,11 @@ class LocardApp(App[None]):
         state = "replay finished" if self.finished else "paused" if self._paused else "running"
         left = f"{elapsed:.1f} s  {speed}  {rate:.0f} events/s  {state}"
         if self._recorded_events is None:
+            assert self._recording is not None
             left = f"loading {self._recording.name}…"
         if self._freeze:
             left += "  freeze on (simulated)"
-        width = self.size.width - 2
-        right = "? keys  q quit"
-        pause = "space resume  " if self._paused else "space pause  "
-        if not self.finished and len(left) + len(pause) + len(right) + 2 <= width:
-            right = pause + right
-        gap = max(2, width - len(left) - len(right))
-        status.update(Text(left + " " * gap + right, no_wrap=True))
+        return left
 
     def action_toggle_keys(self) -> None:
         keys = self.query_one("#keys", Static)
@@ -386,6 +599,15 @@ class LocardApp(App[None]):
         if self.finished:
             return
         self._paused = not self._paused
+        if self._attach is not None:
+            if self._paused:
+                # The reader keeps adding points while the display holds this history.
+                self._held_traces = {key: trace.copy() for key, trace in self._traces.items()}
+                self._render_views()
+            else:
+                self._held_traces = None
+                self._show_live_frame()
+            return
         if self._timer is not None:
             if self._paused:
                 self._timer.pause()
@@ -396,7 +618,7 @@ class LocardApp(App[None]):
         self._render_views()
 
     def action_change_speed(self, factor: float) -> None:
-        if self._speed is not None and not self.finished:
+        if self._attach is None and self._speed is not None and not self.finished:
             speed = self._speed * factor
             if math.isfinite(speed) and speed > 0:
                 self._speed = speed

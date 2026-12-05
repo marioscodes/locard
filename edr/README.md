@@ -21,7 +21,7 @@ lineage model not found: running without the lineage detector
 ../eval/edr/samples/claude-taint-sample.ndjson: events=97 enrolled_roots=1 findings=[taint=1] payloads=1 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
 ```
 
-### Watch a replay in the terminal
+### Watch Locard in the terminal
 
 The TUI shows the agent tree, detector evidence, and emitted events as a recording plays. It needs the optional `tui` extra for Textual. Run this from `edr/`.
 
@@ -31,6 +31,8 @@ python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 ```
 
 Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
+
+Use `locard tui --attach PATH` to watch a running sensor's Unix socket as the same UID. Space holds the display while the TUI continues reading, and `r` reconnects after a disconnect. `+N not shown` counts roots omitted from the displayed frame. `⋯ N dropped` counts payloads dropped since attach and stays visible for five seconds after the latest drop.
 
 ![Terminal replay showing the agent tree, detector evidence, and emitted events](docs/tui-demo.gif)
 

@@ -1,8 +1,9 @@
 """Command-line entry point for Locard (``python -m locard``).
 
 What: implements the ``replay`` subcommand (T20) for offline summary output,
-the ``run`` subcommand (T22) for running the live/replay sensor loop, and the
-``thaw`` subcommand (T39b) that resumes processes a crashed sensor left stopped.
+the ``run`` subcommand (T22) for running the live/replay sensor loop,
+``tui`` for watching a recording or live sensor, and ``thaw`` (T39b) for
+resuming processes a crashed sensor left stopped.
 
 Why it is built this way:
 - Keeps ``Pipeline`` and ``runner.run`` free of CLI/signal/stream-opening wiring so
@@ -172,7 +173,13 @@ def _cmd_replay(files: Sequence[Path], as_json: bool) -> int:
     return 0
 
 
-def _cmd_tui(recording: Path, speed: float, *, freeze: bool = False) -> int:
+def _cmd_tui(
+    recording: Path | None,
+    speed: float,
+    *,
+    freeze: bool = False,
+    attach: Path | None = None,
+) -> int:
     try:
         from locard.tui.app import LocardApp
     except ModuleNotFoundError as exc:
@@ -180,10 +187,13 @@ def _cmd_tui(recording: Path, speed: float, *, freeze: bool = False) -> int:
             raise
         print("pip install 'locard[tui]'", file=sys.stderr)
         return 2
-    if not math.isfinite(speed) or speed <= 0:
+    if attach is not None:
+        app = LocardApp(attach=attach)
+    elif not math.isfinite(speed) or speed <= 0:
         print("error: --speed must be finite and positive", file=sys.stderr)
         return 2
-    app = LocardApp(recording, speed=speed, freeze=freeze)
+    else:
+        app = LocardApp(recording, speed=speed, freeze=freeze)
     app.run()
     return app.return_code or 0
 
@@ -451,10 +461,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="emit one JSON object per file",
     )
 
-    tui_parser = subparsers.add_parser("tui", help="watch a replay in the terminal")
-    tui_parser.add_argument("recording", type=Path, help="NDJSON recording file")
-    tui_parser.add_argument("--speed", type=float, default=1.0, help="replay speed (default: 1)")
-    tui_parser.add_argument("--freeze", action="store_true", help="show simulated freeze actions")
+    tui_parser = subparsers.add_parser("tui", help="watch a replay or a live sensor in the terminal")
+    tui_input = tui_parser.add_mutually_exclusive_group(required=True)
+    tui_input.add_argument(
+        "recording", nargs="?", type=Path, metavar="RECORDING", help="NDJSON recording file",
+    )
+    tui_input.add_argument("--attach", type=Path, metavar="PATH", help="live sensor socket")
+    tui_parser.add_argument("--speed", type=float, help="replay speed (default: 1)")
+    tui_parser.add_argument("--freeze", action="store_true", help="show simulated freezes in replay")
 
     run_parser = subparsers.add_parser(
         "run",
@@ -509,7 +523,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "replay":
         return _cmd_replay(args.files, args.as_json)
     if args.command == "tui":
-        return _cmd_tui(args.recording, args.speed, freeze=args.freeze)
+        if args.attach is not None and (args.speed is not None or args.freeze):
+            tui_parser.error("--speed and --freeze require a recording")
+        speed = args.speed if args.speed is not None else 1.0
+        return _cmd_tui(args.recording, speed, freeze=args.freeze, attach=args.attach)
     if args.command == "run":
         return _cmd_run(args, run_parser)
     if args.command == "canaries":
