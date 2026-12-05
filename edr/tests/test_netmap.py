@@ -332,3 +332,61 @@ def test_names_for_asker_is_required():
     with pytest.raises(TypeError):
         nm.names_for("1.2.3.4", 100)
     assert nm.names_for("1.2.3.4", 100, PROC) == frozenset({"api.openai.com"})
+
+
+# --- P14: seeded names match address + port (audit A4-1, decision D3) ---
+
+
+def test_seed_matches_only_its_port():
+    """P14 item 1: a 443 seed answers port 443 only, not another port and not port=None."""
+    nm = NetMap()
+    nm.seed("api.openai.com", ["127.0.0.1"], 100)
+    assert nm.names_for("127.0.0.1", 100, PROC, port=443) == frozenset({"api.openai.com"})
+    assert nm.names_for("127.0.0.1", 100, PROC, port=5173) == frozenset()
+    assert nm.names_for("127.0.0.1", 100, PROC, port=None) == frozenset()
+    assert nm.names_for("127.0.0.1", 100, PROC) == frozenset()
+
+
+def test_seed_with_two_ports_matches_both_and_nothing_else():
+    """P14 item 2: ports=(443, 8443) matches those two ports only."""
+    nm = NetMap()
+    nm.seed("api.openai.com", ["127.0.0.1"], 100, ports=(443, 8443))
+    assert nm.names_for("127.0.0.1", 100, PROC, port=443) == frozenset({"api.openai.com"})
+    assert nm.names_for("127.0.0.1", 100, PROC, port=8443) == frozenset({"api.openai.com"})
+    assert nm.names_for("127.0.0.1", 100, PROC, port=80) == frozenset()
+
+
+def test_seeded_name_matches_any_asker_and_never_expires():
+    """P14 item 3: seeds ignore the asker (E102) and the hold time, once the port matches."""
+    nm = NetMap()
+    nm.seed("api.openai.com", ["10.0.0.5"], 100)
+    later = 100 + 10 * HOLD_NS
+    assert nm.names_for("10.0.0.5", later, ProcKey(1, 1), port=443) == frozenset({"api.openai.com"})
+    assert nm.names_for("10.0.0.5", later, ProcKey(2, 2), port=443) == frozenset({"api.openai.com"})
+
+
+def test_dns_learned_name_ignores_port():
+    """P14 item 4 (regression guard): DNS-learned names match any port and port=None (E89)."""
+    nm = NetMap()
+    nm.apply(dns_answer(100, PROC, "api.openai.com", "1.2.3.4"), PROC)
+    expected = frozenset({"api.openai.com"})
+    assert nm.names_for("1.2.3.4", 100, PROC, port=443) == expected
+    assert nm.names_for("1.2.3.4", 100, PROC, port=5173) == expected
+    assert nm.names_for("1.2.3.4", 100, PROC, port=None) == expected
+
+
+def test_seed_ipv4_mapped_ipv6_with_port_matches_ipv4_seed():
+    """P14 item 5: address normalisation is unchanged; ::ffff:a.b.c.d plus the port matches."""
+    nm = NetMap()
+    nm.seed("api.openai.com", ["1.2.3.4"], 100)
+    assert nm.names_for("::ffff:1.2.3.4", 100, PROC, port=443) == frozenset({"api.openai.com"})
+    assert nm.names_for("::ffff:1.2.3.4", 100, PROC, port=80) == frozenset()
+
+
+@pytest.mark.parametrize("bad_ports", [(0,), (70000,)])
+def test_seed_rejects_ports_outside_1_to_65535(bad_ports):
+    """P14 item 6: out-of-range ports raise ValueError and store nothing."""
+    nm = NetMap()
+    with pytest.raises(ValueError):
+        nm.seed("api.openai.com", ["10.0.0.5"], 100, ports=bad_ports)
+    assert nm.names_for("10.0.0.5", 100, PROC, port=443) == frozenset()

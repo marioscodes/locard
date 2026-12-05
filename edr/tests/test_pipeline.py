@@ -1668,3 +1668,38 @@ def test_policy_domains_skip_non_string_tool(caplog: pytest.LogCaptureFixture) -
     assert len(warnings) == 1
     flows = _p2_x_example_flows(pipeline)
     assert [f["ai_tool"] for f in flows] == ["Fixture AI"]
+
+
+# --- P14 item 9: seeded names match address + port in taint too (audit A4-1) ---
+
+
+def _taint_payloads(payloads: list[dict]) -> list[dict]:
+    return [p for p in payloads if p["event_type"] == "taint_flow"]
+
+
+def test_seeded_root_reads_sensitive_file_then_connects_on_443_gives_taint_flow() -> None:
+    """P14 item 9: seeded 127.0.0.1:443 root reads customers.csv and connects -> taint_flow."""
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    pipeline.netmap.seed("api.openai.com", ["127.0.0.1"], 1)
+    root = ProcKey(100, 1)
+    payloads: list[dict] = []
+    payloads += pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "agent.py"]))
+    payloads += pipeline.feed(connect(t=11, proc=root, addr="127.0.0.1", port=443))
+    payloads += pipeline.feed(open_(t=12, proc=root, path="/home/dev/work/customers.csv"))
+    payloads += pipeline.feed(connect(t=13, proc=root, addr="127.0.0.1", port=443))
+
+    taint = _taint_payloads(payloads)
+    assert taint and all(p["domain"] == "api.openai.com" for p in taint)
+
+
+def test_unenrolled_process_reading_then_connecting_on_other_port_gives_no_taint_flow() -> None:
+    """P14 item 9: V2's repro. node vite.js reads customers.csv, connects 127.0.0.1:5173 -> nothing."""
+    pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
+    pipeline.netmap.seed("api.openai.com", ["127.0.0.1"], 1)
+    proc = ProcKey(100, 1)
+    payloads: list[dict] = []
+    payloads += pipeline.feed(exec_(t=10, proc=proc, path="/usr/bin/node", argv=["node", "vite.js"]))
+    payloads += pipeline.feed(open_(t=11, proc=proc, path="/home/dev/work/customers.csv"))
+    payloads += pipeline.feed(connect(t=12, proc=proc, addr="127.0.0.1", port=5173))
+
+    assert _taint_payloads(payloads) == []
