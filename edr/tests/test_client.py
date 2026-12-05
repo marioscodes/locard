@@ -136,12 +136,15 @@ def fake_server():
 
 def _reg_info() -> dict[str, Any]:
     return {
+        "schema_version": 2,
         "kind": "edr",
         "hostname": "dev-laptop-03",
         "os": "linux",
         "os_version": "Ubuntu 24.04 (6.8.0)",
         "agent_version": "0.1.0",
         "os_user": "alice",
+        "collector": {"source": "tracee", "name": "tracee", "version": "unknown"},
+        "kernel": "6.8.0",
     }
 
 
