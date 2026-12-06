@@ -599,7 +599,7 @@ class LocardApp(App[None]):
             self._timer = self.set_interval(POLL_S, self._advance, pause=self._paused)
 
     def _advance(self) -> None:
-        if not self.is_running or self._seeking:
+        if not self.is_running or self._seeking or self.finished:
             return
         recording = self._recorded_events
         assert recording is not None
@@ -617,9 +617,9 @@ class LocardApp(App[None]):
                     break
             if not self._replay_step():
                 self.finished = True
-                assert self._timer is not None
-                self._timer.stop()
-                self._timer = None
+                if self._timer is not None:
+                    self._timer.stop()
+                    self._timer = None
                 break
         if self.finished or now >= self._next_snapshot:
             self._take_snapshot()
