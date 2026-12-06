@@ -10,6 +10,10 @@ import socket
 import tempfile
 import threading
 import time
+import atexit
+import functools
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -300,7 +304,7 @@ def _reference_at(path: Path, now_ns: int):
 
 def _p9_root(total: float, threshold: float = 20.0, *, loop=None, evidence=None) -> RootSnapshot:
     if evidence is None:
-        evidence = (Evidence("taint", total, "customer export"),) if total > 0 else ()
+        evidence = (Evidence("sensitive_files", total, "customer export"),) if total > 0 else ()
     return RootSnapshot(
         key=ProcKey(100, 1),
         identity="claude",
@@ -343,7 +347,26 @@ def _p9_render(fn) -> str:
     return out[0]
 
 
+@functools.cache
+def _freeze_customer_export_config() -> Path:
+    """Copy of shipped config with freeze = true on customer export for replay-freeze UI tests."""
+    tmp = tempfile.TemporaryDirectory(prefix="locard-tui-freeze-cfg-")
+    atexit.register(tmp.cleanup)
+    cfg = Path(tmp.name) / "config"
+    shutil.copytree(EDR_ROOT / "config", cfg)
+    sens = cfg / "sensitive.toml"
+    text = sens.read_text(encoding="utf-8")
+    target = '[sensitive."customer export"]\npaths = ["**/customers*.csv"]\ntier = 2\nfreeze = false'
+    assert target in text
+    sens.write_text(
+        text.replace(target, target.replace("freeze = false", "freeze = true"), 1),
+        encoding="utf-8",
+    )
+    return cfg
+
+
 def _p10_freeze_app(App, **kwargs):
+    kwargs.setdefault("config_dir", _freeze_customer_export_config())
     return App(GIF_SAMPLE, speed=None, freeze=True, **kwargs)
 
 
@@ -356,6 +379,8 @@ def _normalised(parts: dict[str, str]) -> str:
 
 
 def _replay(**kwargs):
+    if kwargs.get("freeze") and "config_dir" not in kwargs:
+        kwargs["config_dir"] = _freeze_customer_export_config()
     return _app_class()(GIF_SAMPLE, speed=kwargs.pop("speed", FROZEN), **kwargs)
 
 
@@ -421,7 +446,7 @@ def _fill_root(
         ai_tool=ai_tool,
         total_bits=total,
         threshold_bits=10.0,
-        evidence=(Evidence("taint", total, "customer export"),) if total else (),
+        evidence=(Evidence("sensitive_files", total, "customer export"),) if total else (),
         loop=LoopState(s=loop_s, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
         nodes=_tree(key, nodes),
     )
@@ -461,7 +486,7 @@ def _lroot(
 ) -> RootSnapshot:
     key = ProcKey(pid, T0 - 5 * NS + pid)
     if evidence is None:
-        evidence = (Evidence("taint", total, "customer export"),) if total else ()
+        evidence = (Evidence("sensitive_files", total, "customer export"),) if total else ()
     return RootSnapshot(
         key=key,
         identity=identity,
@@ -494,7 +519,7 @@ def _payload(
         "process": process,
         "domain": domain,
         "action_taken": action,
-        "evidence": [{"detector": "taint", "bits": 4.5, "detail": detail}],
+        "evidence": [{"detector": "sensitive_files", "bits": 4.5, "detail": detail}],
     }
 
 
@@ -570,7 +595,7 @@ def codec_root(pid: int = 12616, activity=None, **over) -> RootSnapshot:
         ai_tool="Claude Code",
         total_bits=7.5,
         threshold_bits=10.0,
-        evidence=(Evidence("taint", 4.5, "customer export"),),
+        evidence=(Evidence("sensitive_files", 4.5, "customer export"),),
         loop=LoopState(s=1.2, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
         nodes=(NodeSnapshot(key, None, "claude"),),
     )

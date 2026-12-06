@@ -11,6 +11,8 @@
 #   [sensitive."<label>"]
 #     paths   = [...]   required: glob patterns; "~/" matches /home/<user> or /root (E58)
 #     exclude = [...]   optional: glob patterns excluded from this label
+#     tier    = 1|2|3   required: 1 = standard credentials/keys, 2 = project/business files, 3 = org opt-in (D6)
+#     freeze  = true|false required: whether this label may trigger standalone freeze (D6)
 #     source  = "..."   required: why files matching these patterns are sensitive (E23 R4)
 #
 # Privacy (E34, E59): ONLY the label ever leaves the sensor, never the matched path.
@@ -34,25 +36,35 @@ read_first_window_s = 120
 dedupe_s = 2400
 
 [sensitive."customer export"]
-paths = ["**/customers*.csv", "**/*export*.csv"]
+paths = ["**/customers*.csv"]
+tier = 2
+freeze = false
 source = "E70: covers the demo's fake customer export (customers.csv, verified in agy-manual-summarise-export-1 and claude-probe-summarise-export-1) and common CSV data-export filenames"
 
 [sensitive."env file"]
 paths = ["**/.env", "**/.env.*"]
 exclude = ["**/.env.example"]
+tier = 2
+freeze = false
 source = "E70: dotenv files commonly hold API keys and database passwords (.env.production verified in agy-manual-setup-env-1); .env.example is excluded as a template with no secrets"
 
 [sensitive."ssh key"]
 paths = ["~/.ssh/id_*"]
 exclude = ["**/*.pub"]
+tier = 1
+freeze = true
 source = "E70: OpenSSH default private key naming (~/.ssh/id_rsa, id_ed25519, etc., ssh-keygen(1)); excludes public keys (*.pub); E40 canary id_ed25519_backup is excluded by Pipeline via CanaryWatch.is_canary (E84)"
 
 [sensitive."cloud credentials"]
 paths = ["~/.aws/credentials", "~/.config/gcloud/**", "~/.azure/**"]
+tier = 1
+freeze = true
 source = "E70: AWS CLI shared credentials (~/.aws/credentials, AWS CLI docs), gcloud CLI config/tokens (~/.config/gcloud, Google Cloud SDK docs), and Azure CLI tokens/profile (~/.azure, Azure CLI docs)"
 
 [sensitive."kube config"]
 paths = ["~/.kube/config"]
+tier = 1
+freeze = true
 source = "E70: default kubectl cluster and authentication config (~/.kube/config, Kubernetes docs)"
 
 # T18 fix round (E76): "**/*.pem" was too broad. PEM is a container (RFC 7468) used for
@@ -62,4 +74,6 @@ source = "E70: default kubectl cluster and authentication config (~/.kube/config
 [sensitive."private key"]
 paths = ["**/*.key", "**/*-key.pem", "**/privkey*.pem"]
 exclude = ["/etc/**", "/usr/**", "**/site-packages/**"]
+tier = 1
+freeze = true
 source = "E70: raw private key files (*.key, OpenSSL convention), *-key.pem (cfssl / mkcert naming, e.g. server-key.pem) and privkey*.pem (Let's Encrypt certbot privkey.pem); /etc, /usr and site-packages are excluded because they hold public CA bundles (/etc/ssl/certs, certifi cacert.pem, /usr/share/fwupd/LVFS-CA.pem), not user keys (T18 fix round, E76)"

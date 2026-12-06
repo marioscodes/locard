@@ -725,7 +725,7 @@ def test_env_key_name_enrolls(tmp_path: Path) -> None:
     emitted.extend(taint_payloads)
 
     assert len(taint_payloads) == 1
-    assert taint_payloads[0]["event_type"] == "taint_flow"
+    assert taint_payloads[0]["event_type"] == "sensitive_exposure"
     assert secret not in json.dumps(emitted)
 
 
@@ -1894,7 +1894,7 @@ def test_same_poll_enroll_then_hit_attributes_to_agent(tmp_path: Path) -> None:
     assert agent_key is not None and pid1_key is not None
     assert [_key(e) for e in opens] == [agent_key]  # not PID 1
     assert pipeline.live_agent_root() == agent_key
-    assert [p["event_type"] for p in payloads if p["event_type"] == "taint_flow"] == ["taint_flow"]
+    assert [p["event_type"] for p in payloads if p["event_type"] == "sensitive_exposure"] == ["sensitive_exposure"]
 
 
 # --- T74 (Astra #6, option A): sensitive files raise a hit on read, canaries on any open -------

@@ -65,7 +65,7 @@ def test_zero_jump_idle_to_enrolled_and_breakdown_slot_transitions(sensors) -> N
             # 2. Enrolled with 1 detector (taint) + idle agent_loop row = 2 breakdown rows (< 3 slot).
             r1 = _lroot(
                 "claude", 10, 4.0,
-                evidence=(Evidence("taint", 4.0, "customer export"),),
+                evidence=(Evidence("sensitive_files", 4.0, "customer export"),),
             )
             await _send_snapshot(pilot, app, sensor, [r1], 4.0, 700)
             await _wait_until(pilot, lambda: "Over time" in _view(app, "#evidence"), "1 detector")
@@ -78,7 +78,7 @@ def test_zero_jump_idle_to_enrolled_and_breakdown_slot_transitions(sensors) -> N
                 "claude", 10, 9.0,
                 evidence=(
                     Evidence("agent_loop", 5.0, "12 commands in 10 s"),
-                    Evidence("taint", 4.0, "customer export"),
+                    Evidence("sensitive_files", 4.0, "customer export"),
                 ),
             )
             await _send_snapshot(pilot, app, sensor, [r2], 5.0, 800)
@@ -92,7 +92,7 @@ def test_zero_jump_idle_to_enrolled_and_breakdown_slot_transitions(sensors) -> N
                 "claude", 10, 14.0,
                 evidence=(
                     Evidence("agent_loop", 5.0, "12 commands in 10 s"),
-                    Evidence("taint", 4.0, "customer export"),
+                    Evidence("sensitive_files", 4.0, "customer export"),
                     Evidence("canary", 5.0, ".env decoy"),
                 ),
             )
@@ -113,14 +113,14 @@ def test_multi_agent_scores_selected_header_and_sent_identities(sensors) -> None
     sensor = sensors.start()
     alpha = _lroot(
         "claude", 10, 7.5,
-        evidence=(Evidence("taint", 7.5, "customer export"),),
+        evidence=(Evidence("sensitive_files", 7.5, "customer export"),),
     )
     beta = _lroot(
         "codex", 20, 3.2,
         evidence=(Evidence("canary", 3.2, ".env decoy"),),
     )
     payloads = [
-        _payload("taint_flow", "customer export", "claude", domain="api.example.com"),
+        _payload("sensitive_exposure", "customer export", "claude", domain="api.example.com"),
         _payload("canary_touch", ".env decoy", "codex"),
     ]
 
@@ -140,7 +140,7 @@ def test_multi_agent_scores_selected_header_and_sent_identities(sensors) -> None
             # Sent rows carry agent/process identity on both taint_flow and canary_touch.
             await _wait_until(pilot, lambda: len(app.payloads) == 2, "sent rows")
             events = _view(app, "#events")
-            assert re.search(r"→ taint flow\s+claude\s+customer export", events), events
+            assert re.search(r"→ sensitive exposure\s+claude\s+customer export", events), events
             assert re.search(r"◇ canary touch\s+codex\s+\.env decoy", events), events
 
             # Switching selection updates the Evidence so far header.

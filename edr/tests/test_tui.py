@@ -133,7 +133,7 @@ def _assert_no_leaks(text: str) -> None:
 def test_15_events_view_ends_with_taint_flow_then_agent_detected_without_path():
     App = _app_class()
     expected = [p["event_type"] for p in _all_payloads(GIF_SAMPLE)]
-    assert expected == ["taint_flow", "agent_detected"]  # the sample's story, from the card
+    assert expected == ["sensitive_exposure", "agent_detected"]  # the sample's story, from the card
 
     async def scenario():
         app = App(GIF_SAMPLE, speed=None)
@@ -141,19 +141,20 @@ def test_15_events_view_ends_with_taint_flow_then_agent_detected_without_path():
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
             await _wait_for(
                 pilot,
-                lambda: "taint_flow" in _view(app, "#events")
+                lambda: "sensitive_exposure" in _view(app, "#events")
                 and "agent_detected" in _view(app, "#events"),
                 "events rendered",
             )
             assert [p["event_type"] for p in app.payloads] == expected
             text = _view(app, "#events")
-            assert text.count("taint_flow") == 1
+            assert text.count("sensitive_exposure") == 1
             assert text.count("agent_detected") == 1
-            assert text.index("taint_flow") < text.index("agent_detected")
+            assert text.index("sensitive_exposure") < text.index("agent_detected")
             assert "canary_touch" not in text and "local_model" not in text
-            taint_line = next(line for line in text.splitlines() if "taint_flow" in line)
+            taint_line = next(line for line in text.splitlines() if "sensitive_exposure" in line)
             assert "customer export" in taint_line  # the label
-            assert "api.anthropic.com" in taint_line  # the domain
+            assert "api.anthr" in taint_line  # the domain (clipped to the 100x30 Sent pane width)
+            assert app.payloads[0]["domain"] == "api.anthropic.com"
             _assert_no_leaks(text)
 
     _run(scenario)
@@ -226,7 +227,7 @@ def test_17_evidence_view_shows_total_and_threshold_matching_the_snapshot():
             assert f"{ref_root.total_bits:.1f}" in text
             assert f"{ref_root.threshold_bits:.1f}" in text
             for item in ref_root.evidence:
-                assert item.detector in text
+                assert item.detector.replace("_", " ") in text
                 assert item.detail in text
             _assert_no_leaks(text)
 
@@ -360,7 +361,7 @@ def test_21_no_view_shows_severity_or_a_path_at_any_point_of_the_replay():
         for text in seen_texts:
             _assert_no_leaks(text)
         # The check is only meaningful if the interesting content was on screen at some point.
-        assert any("taint_flow" in t for t in seen_texts)
+        assert any("sensitive_exposure" in t for t in seen_texts)
         assert any("agent_detected" in t for t in seen_texts)
         assert len(seen_texts) >= 3
 
@@ -653,6 +654,14 @@ def _p10_config_with_protect(tmp_path: Path, name: str) -> Path:
     marker = "[protect]\nvalue = [\n"
     assert marker in text
     path.write_text(text.replace(marker, marker + f'    "{name}",\n', 1), encoding="utf-8")
+    sens = config / "sensitive.toml"
+    stext = sens.read_text(encoding="utf-8")
+    starget = '[sensitive."customer export"]\npaths = ["**/customers*.csv"]\ntier = 2\nfreeze = false'
+    assert starget in stext
+    sens.write_text(
+        stext.replace(starget, starget.replace("freeze = false", "freeze = true"), 1),
+        encoding="utf-8",
+    )
     return config
 
 
@@ -666,16 +675,16 @@ def test_p10_item_3_freeze_line_follows_the_taint_flow_line_and_payload_is_block
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
             await _wait_for(
                 pilot,
-                lambda: "taint_flow" in _view(app, "#events") and "⏸" in _view(app, "#events"),
+                lambda: "sensitive_exposure" in _view(app, "#events") and "⏸" in _view(app, "#events"),
                 "freeze line rendered",
             )
             lines = _view(app, "#events").splitlines()
-            taint = next(i for i, line in enumerate(lines) if "taint_flow" in line)
+            taint = next(i for i, line in enumerate(lines) if "sensitive_exposure" in line)
             assert "⏸" in lines[taint + 1] and "freeze" in lines[taint + 1]
             assert "claude" in lines[taint + 1]
             assert "simulated" in lines[taint + 1]
             actions = {p["event_type"]: p["action_taken"] for p in app.payloads}
-            assert actions["taint_flow"] == "blocked"
+            assert actions["sensitive_exposure"] == "blocked"
             assert actions["agent_detected"] == "logged"
 
     _run(scenario)
@@ -764,7 +773,7 @@ def test_p10_item_7_protected_target_is_refused_and_stays_logged(tmp_path):
             assert "freeze refused" in lines[0] and "claude" in lines[0]
             assert "protected" in lines[0]
             # Freeze triggers report the refusal; agent_detected never freezes (E106 (b)).
-            triggers = {"taint_flow", "canary_touch"}
+            triggers = {"sensitive_exposure", "canary_touch"}
             assert {p["action_taken"] for p in app.payloads if p["event_type"] in triggers} == {"block_refused"}
             assert {p["action_taken"] for p in app.payloads if p["event_type"] not in triggers} <= {"logged"}
             assert "claude ⏸" not in _view(app, "#agents")
@@ -897,7 +906,7 @@ def test_p10_item_11_restart_after_finish_replays_once_and_keeps_one_freeze_line
             )
             assert [p["event_type"] for p in app.payloads] == first
             text = _view(app, "#events")
-            assert text.count("taint_flow") == 1 and text.count("agent_detected") == 1
+            assert text.count("sensitive_exposure") == 1 and text.count("agent_detected") == 1
             assert len(_p10_freeze_lines(app)) == 1
             assert "freeze on (simulated)" in _view(app, "#status")
 

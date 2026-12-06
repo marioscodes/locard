@@ -646,7 +646,11 @@ class LocardApp(App[None]):
             elapsed = (ts_ns - self._first_ns) / NS_PER_S
             for payload in payloads:
                 self._append_payload(log, elapsed, payload)
-                if self._freeze_notes and payload["event_type"] in FREEZE_TRIGGERS:
+                if (
+                    self._freeze_notes
+                    and payload["event_type"] in FREEZE_TRIGGERS
+                    and payload.get("action_taken") != "logged"
+                ):
                     note = self._freeze_notes.popleft()
                     if note is not None:
                         identity, protected, root_key = note

@@ -351,7 +351,7 @@ def _gate(
         if run_name.startswith("codex-") and int(run_name[6:]) < detected:
             counts["agent_detected"] = 1
         if run_name.startswith("t60-") and int(run_name[4:]) < alarms:
-            counts["taint_flow"] = 1
+            counts["sensitive_exposure"] = 1
         return replace(result, payloads_by_type=counts)
 
     with monkeypatch.context() as patch:
@@ -547,7 +547,7 @@ def test_e157_codex_gate_counts_agent_detected_only(
             assert _run(argv) == 0
         return capsys.readouterr().out
 
-    for other in ("canary_touch", "taint_flow"):
+    for other in ("canary_touch", "sensitive_exposure"):
         line = _line(run_with(other), "E157")
         assert re.search(r"B25y: off\b", line), (other, line)
         assert "codex" in line.lower(), (other, line)

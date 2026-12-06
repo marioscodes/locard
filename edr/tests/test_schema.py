@@ -90,10 +90,10 @@ def _build(event_type: str = "agent_detected", **overrides: Any) -> dict:
         "policy_version": 1,
         "new_id": lambda: EVENT_ID,
     }
-    if event_type == "taint_flow":
+    if event_type == "sensitive_exposure":
         params["ai_tool"] = "claude"
         params["domain"] = "api.anthropic.com"
-        params["evidence"] = [Evidence(detector="taint", bits=9.0, detail="customer-file -> ai")]
+        params["evidence"] = [Evidence(detector="sensitive_files", bits=9.0, detail="customer-file -> ai")]
     if event_type == "canary_touch":
         params["evidence"] = [Evidence(detector="canary", bits=20.0, detail="canary opened")]
     if event_type == "local_model":
@@ -159,10 +159,22 @@ def test_every_example_belongs_to_a_schema() -> None:
 
 
 @pytest.mark.parametrize(
-    "event_type", ["agent_detected", "taint_flow", "canary_touch", "local_model"]
+    "event_type", ["agent_detected", "sensitive_exposure", "canary_touch", "local_model"]
 )
 def test_built_events_validate(event_type: str) -> None:
     _validator("event.schema.json").validate(_build(event_type))
+
+
+def test_schema_accepts_sensitive_exposure_and_rejects_taint_flow() -> None:
+    """D6: event.schema.json accepts sensitive_exposure + sensitive_files and rejects legacy taint_flow."""
+    event = _build("sensitive_exposure")
+    assert _valid("event.schema.json", event)
+    legacy = dict(event)
+    legacy["event_type"] = "taint_flow"
+    assert not _valid("event.schema.json", legacy)
+    legacy_det = dict(event)
+    legacy_det["evidence"] = [{"detector": "taint", "bits": 8.0, "detail": "customer export"}]
+    assert not _valid("event.schema.json", legacy_det)
 
 
 def test_built_event_with_blocked_action_validates() -> None:

@@ -5,7 +5,7 @@ What a bit is:
     ``log2(P(signal | agent) / P(signal | not agent))``. Each +1 bit doubles the
     likelihood ratio, and 10 bits multiplies the prior odds that a process tree is
     an agent by about 1000 (2^10 = 1024). Only ``agent_loop`` bits come from a
-    statistical model (E91); ``taint`` and ``canary`` bits in ``config/fusion.toml``
+    statistical model (E91); ``sensitive_files`` and ``canary`` bits in ``config/fusion.toml``
     and detector configs are configured scores in bit units (judgement, E73, E105),
     and summing them assumes independent evidence across findings.
 
@@ -19,15 +19,15 @@ Half-life decay:
 
 Why 10 bits:
     With the v1 defaults (E93, E105), a single ``agent_loop`` alarm (>= 11.5 bits,
-    E91) crosses 10 bits on its own; ``taint`` alone (8 bits) or ``canary`` alone
-    (fusion weight 4 bits) does not, while ``taint`` + ``canary`` (8 + 4 = 12 bits
+    E91) crosses 10 bits on its own; ``sensitive_files`` alone (8 bits) or ``canary`` alone
+    (fusion weight 4 bits) does not, while ``sensitive_files`` + ``canary`` (8 + 4 = 12 bits
     within the decay window) crosses 10 bits.
 
 Why once per root:
     ``agent_detected`` answers "this process tree is an AI agent", so the ledger
     emits it at most once per enrolled root (E93). On that finding, ``bits`` is the
     decayed total while ``detector`` and ``detail`` come from the strongest item at
-    detection time. Individual detectors (``taint``, ``canary``) still emit their own
+    detection time. Individual detectors (``sensitive_files``, ``canary``) still emit their own
     events, and ``local_model`` is emitted separately because loading a local model
     is not agentic behaviour.
 """

@@ -106,7 +106,7 @@ def test_taint_sample_gives_one_root_matching_the_payload_identity() -> None:
     assert snap.live_roots == 1
     assert snap.enrolled_roots == 1
 
-    assert [p["event_type"] for p in payloads] == ["taint_flow"]
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure"]
     payload_chain = payloads[0]["process_chain"]  # root ... connector (the taint reader)
     assert root.identity == "claude"
     assert tuple(root.chain) == tuple(payload_chain[: len(root.chain)])
@@ -144,7 +144,7 @@ def test_evidence_items_equal_the_ledger_evidence_in_order() -> None:
     assert seen_evidence
     # The GIF's story: the agent loop and the taint flow are both in the evidence.
     detectors = {e.detector for root in snap.roots for e in root.evidence}
-    assert {"agent_loop", "taint"} <= detectors
+    assert {"agent_loop", "sensitive_files"} <= detectors
 
 
 # 11
@@ -153,7 +153,7 @@ def test_snapshot_after_every_event_does_not_change_the_payloads() -> None:
     watched_pipeline, watched, _, snaps = _replay_all(GIF_SAMPLE, snapshots=True)
 
     assert len(snaps) > 1000  # a snapshot really was taken after every driver item
-    assert [p["event_type"] for p in plain] == ["taint_flow", "agent_detected"]
+    assert [p["event_type"] for p in plain] == ["sensitive_exposure", "agent_detected"]
     assert _stable(watched) == _stable(plain)
     assert dataclasses.asdict(watched_pipeline.stats) == dataclasses.asdict(plain_pipeline.stats)
 
@@ -231,7 +231,7 @@ def test_gif_sample_loop_score_rises_then_alarm_s_bits_and_decay_line_up() -> No
     alarm snapshot and at the last one. ``delta`` and ``half_life_s`` come from the configs.
     """
     _pipeline, payloads, _last, snaps = _replay_all(GIF_SAMPLE, snapshots=True)
-    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure", "agent_detected"]
 
     detect_idx = next(
         i for i, _ts, out, _snap in snaps if any(p["event_type"] == "agent_detected" for p in out)

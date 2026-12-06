@@ -115,6 +115,22 @@ POST_FREEZE_KEYS: dict[str, tuple[str, ...]] = {
         "interpreter.bun.long_value_flags",
         "interpreter.deno.long_value_flags",
     ),
+    # D6 / E184: per-rule tier (1/2/3) and freeze (bool) flags on sensitive.toml rules.
+    # Affects only freeze eligibility (never evaluated in log-only scored recordings).
+    "sensitive.toml": (
+        "sensitive.customer export.tier",
+        "sensitive.customer export.freeze",
+        "sensitive.env file.tier",
+        "sensitive.env file.freeze",
+        "sensitive.ssh key.tier",
+        "sensitive.ssh key.freeze",
+        "sensitive.cloud credentials.tier",
+        "sensitive.cloud credentials.freeze",
+        "sensitive.kube config.tier",
+        "sensitive.kube config.freeze",
+        "sensitive.private key.tier",
+        "sensitive.private key.freeze",
+    ),
 }
 
 # Keys removed from shipped configs after the evaluation freeze (P13, audit A4-2, decision D4,
@@ -123,6 +139,25 @@ POST_FREEZE_REMOVED: dict[str, tuple[str, ...]] = {
     # Unverified LM Studio port 1234: any local client of any service there was enrolled.
     # Port 1234 appears in 0 lines of every recording archive (fit/tune, held-out 1 and 2, desktop).
     "ai_signals.toml": ("local_ai.lm-studio",),
+}
+
+# Keys modified in shipped configs after the evaluation freeze (D6 / E184, Marios, 6 Dec 2026).
+# Each entry maps dotted key -> (frozen_value, shipped_value); both sides are checked exactly.
+POST_FREEZE_MODIFIED: dict[str, dict[str, tuple[object, object]]] = {
+    # D6 / audit A6-2: drop over-broad **/*export*.csv while keeping **/customers*.csv.
+    "sensitive.toml": {
+        "sensitive.customer export.paths": (
+            ["**/customers*.csv", "**/*export*.csv"],
+            ["**/customers*.csv"],
+        ),
+    },
+    # D6 / E184: rename detector label "taint" -> "sensitive_files" in fusion counts.
+    "fusion.toml": {
+        "counts.value": (
+            ["agent_loop", "taint", "canary"],
+            ["agent_loop", "sensitive_files", "canary"],
+        ),
+    },
 }
 
 
@@ -136,9 +171,22 @@ def _pop_key(data: dict, dotted: str) -> bool:
     return data.pop(last, None) is not None
 
 
+def _pop_value(data: dict, dotted: str) -> tuple[bool, object]:
+    """Remove ``a.b.c`` from nested ``data``; return ``(found, value)``."""
+    *parents, last = dotted.split(".")
+    for part in parents:
+        data = data.get(part)
+        if not isinstance(data, dict):
+            return False, None
+    if last not in data:
+        return False, None
+    return True, data.pop(last)
+
+
 def test_shipped_config_matches_frozen_copies() -> None:
     """P8 item 4: each edr/config/*.toml with a frozen m0 copy parses to the same data
-    (sensor.toml excepted), apart from the declared POST_FREEZE_KEYS (added) and POST_FREEZE_REMOVED (removed)."""
+    (sensor.toml excepted), apart from the declared POST_FREEZE_KEYS, POST_FREEZE_REMOVED,
+    and POST_FREEZE_MODIFIED entries."""
     pairs = [
         (p, FROZEN_M0 / p.name)
         for p in sorted((EDR_ROOT / "config").glob("*.toml"))
@@ -157,6 +205,15 @@ def test_shipped_config_matches_frozen_copies() -> None:
             # A declared removal must really be gone: absent from shipped, present in frozen.
             assert not _pop_key(shipped_data, key), f"{p.name}: removed key {key} is still in the shipped file"
             assert _pop_key(frozen_data, key), f"{p.name}: removed key {key} is not in the frozen copy"
+        for key, (expected_frozen, expected_shipped) in POST_FREEZE_MODIFIED.get(p.name, {}).items():
+            found_f, val_f = _pop_value(frozen_data, key)
+            found_s, val_s = _pop_value(shipped_data, key)
+            assert found_f and val_f == expected_frozen, (
+                f"{p.name}: frozen {key} was {val_f!r}, expected {expected_frozen!r}"
+            )
+            assert found_s and val_s == expected_shipped, (
+                f"{p.name}: shipped {key} was {val_s!r}, expected {expected_shipped!r}"
+            )
         if shipped_data != frozen_data:
             mismatched.append(p.name)
     assert not mismatched, f"config data differs from the frozen copy: {mismatched}"

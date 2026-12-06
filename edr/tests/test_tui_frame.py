@@ -128,7 +128,7 @@ def test_none_fields_round_trip() -> None:
 # 5
 def test_encoded_frame_is_one_line() -> None:
     """Card item 5: newlines in identities and payload strings are escaped."""
-    root = _root(identity="a\nb", chain=("x\ny",), evidence=(Evidence("taint", 1.0, "l1\nl2"),))
+    root = _root(identity="a\nb", chain=("x\ny",), evidence=(Evidence("sensitive_files", 1.0, "l1\nl2"),))
     line = encode_frame(T, _snap(root), [{"msg": "p\nq\r\n"}])
     assert line.endswith(b"\n")
     assert line.count(b"\n") == 1

@@ -87,13 +87,13 @@ IDLE_THRESHOLD_BITS = 10.0  # Default meter scale when no enrolled root supplies
 IDLE_HEADLINE = "Watching — no AI agent yet"
 NOTHING_SENT = "nothing sent yet"
 EVENT_MARKS = {
-    "taint_flow": "→",
+    "sensitive_exposure": "→",
     "agent_detected": "◆",
     "canary_touch": "◇",
     "local_model": "▪",
     "freeze": "⏸",
 }
-EVENT_FILTERS = ("all", "agent_detected", "taint_flow", "canary_touch", "local_model")
+EVENT_FILTERS = ("all", "agent_detected", "sensitive_exposure", "canary_touch", "local_model")
 def display_safe(text: str) -> str:
     """Keep terminal controls and surrogate code points visible on one line."""
     return escape_unsafe_text(text)
@@ -1693,7 +1693,7 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     kind = payload["event_type"]
     text = _sent_prefix(widget, elapsed, kind, kind)
     detail = _sent_detail(payload)
-    if kind in ("taint_flow", "canary_touch"):
+    if kind in ("sensitive_exposure", "canary_touch"):
         text.append(detail)
     else:
         text.append(display_safe(payload["process"]), widget.get_component_rich_style("trace"))
@@ -1704,7 +1704,7 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
 
 def _sent_detail(payload: dict) -> str:
     kind = payload["event_type"]
-    if kind == "taint_flow":
+    if kind == "sensitive_exposure":
         detail = payload["evidence"][0]["detail"]
         domain = payload["domain"]
         return display_safe(detail if detail.endswith(domain) else f"{detail} → {domain}")
@@ -1744,7 +1744,7 @@ def sent_story_row(widget: Widget, elapsed: float, payload: dict, width: int) ->
     text.append(f"{EVENT_MARKS[kind]} ", signal)
     text.append(f"{display_kind:<14}", signal)
     text.append("  ")
-    if kind in ("taint_flow", "canary_touch"):
+    if kind in ("sensitive_exposure", "canary_touch"):
         process = payload.get("process")
         if process:
             text.append(display_safe(process), trace)

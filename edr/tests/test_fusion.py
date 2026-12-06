@@ -24,7 +24,7 @@ def _default_cfg() -> FusionConfig:
     return FusionConfig(
         threshold_bits=THRESHOLD_BITS,
         half_life_s=HALF_LIFE_S,
-        counts=frozenset({"agent_loop", "taint", "canary"}),
+        counts=frozenset({"agent_loop", "sensitive_files", "canary"}),
     )
 
 
@@ -88,13 +88,13 @@ def test_taint_alone_does_not_detect() -> None:
 
     res = ledger.add(
         Finding(
-            detector="taint",
+            detector="sensitive_files",
             root=root,
             subject=root,
             ts_ns=t0,
             bits=8.0,
             detail="customer export -> python3 -> api.openai.com",
-            event_type="taint_flow",
+            event_type="sensitive_exposure",
             domain="api.openai.com",
             ai_tool="OpenAI",
         )
@@ -111,7 +111,7 @@ def test_canary_alone_does_not_detect() -> None:
     cfg = FusionConfig(
         threshold_bits=THRESHOLD_BITS,
         half_life_s=HALF_LIFE_S,
-        counts=frozenset({"agent_loop", "taint", "canary"}),
+        counts=frozenset({"agent_loop", "sensitive_files", "canary"}),
         weights={"canary": 4.0},
     )
     ledger = Ledger(cfg)
@@ -140,7 +140,7 @@ def test_taint_plus_canary_detects() -> None:
     cfg = FusionConfig(
         threshold_bits=THRESHOLD_BITS,
         half_life_s=HALF_LIFE_S,
-        counts=frozenset({"agent_loop", "taint", "canary"}),
+        counts=frozenset({"agent_loop", "sensitive_files", "canary"}),
         weights={"canary": 4.0},
     )
     ledger = Ledger(cfg)
@@ -148,13 +148,13 @@ def test_taint_plus_canary_detects() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root,
                 subject=root,
                 ts_ns=t0,
                 bits=8.0,
                 detail="customer export -> cat -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -181,14 +181,14 @@ def test_taint_plus_canary_detects() -> None:
     assert res.event_type == "agent_detected"
     assert res.root == root
     assert res.subject == root
-    assert res.detector == "taint"
+    assert res.detector == "sensitive_files"
     assert res.ts_ns == t1
     assert res.bits == pytest.approx(expected_total)
     assert ledger.total(root, t1) == pytest.approx(expected_total)
 
     ev = ledger.evidence(root, t1)
     assert len(ev) == 2
-    assert ev[0].detector == "taint"
+    assert ev[0].detector == "sensitive_files"
     assert ev[0].bits == pytest.approx(expected_taint_bits)
     assert ev[1].detector == "canary"
     assert ev[1].bits == pytest.approx(4.0)
@@ -203,13 +203,13 @@ def test_decayed_evidence_does_not_add_up() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root,
                 subject=root,
                 ts_ns=t0,
                 bits=8.0,
                 detail="env file -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -219,13 +219,13 @@ def test_decayed_evidence_does_not_add_up() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root,
                 subject=root,
                 ts_ns=t1,
                 bits=8.0,
                 detail="ssh key -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -297,13 +297,13 @@ def test_roots_independent() -> None:
     )
     res_b = ledger.add(
         Finding(
-            detector="taint",
+            detector="sensitive_files",
             root=root_b,
             subject=root_b,
             ts_ns=t0,
             bits=8.0,
             detail="env file -> curl -> api.openai.com",
-            event_type="taint_flow",
+            event_type="sensitive_exposure",
             domain="api.openai.com",
             ai_tool="OpenAI",
         )
@@ -428,13 +428,13 @@ def test_forget_clears_root() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root_a,
                 subject=root_a,
                 ts_ns=t0,
                 bits=8.0,
                 detail="env file -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -449,13 +449,13 @@ def test_forget_clears_root() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root_a,
                 subject=root_a,
                 ts_ns=t0 + 10 * SEC,
                 bits=8.0,
                 detail="ssh key -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -474,13 +474,13 @@ def test_merge_moves_ledger_evidence() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=lower,
                 subject=lower,
                 ts_ns=t0,
                 bits=8.0,
                 detail="env file -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -493,13 +493,13 @@ def test_merge_moves_ledger_evidence() -> None:
 
     res = ledger.add(
         Finding(
-            detector="taint",
+            detector="sensitive_files",
             root=higher,
             subject=higher,
             ts_ns=t1,
             bits=8.0,
             detail="ssh key -> python3 -> api.openai.com",
-            event_type="taint_flow",
+            event_type="sensitive_exposure",
             domain="api.openai.com",
             ai_tool="OpenAI",
         )
@@ -559,13 +559,13 @@ def test_old_items_dropped() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root,
                 subject=root,
                 ts_ns=t0,
                 bits=8.0,
                 detail="env file -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -579,13 +579,13 @@ def test_old_items_dropped() -> None:
     assert (
         ledger.add(
             Finding(
-                detector="taint",
+                detector="sensitive_files",
                 root=root,
                 subject=root,
                 ts_ns=t_old,
                 bits=5.0,
                 detail="ssh key -> python3 -> api.openai.com",
-                event_type="taint_flow",
+                event_type="sensitive_exposure",
                 domain="api.openai.com",
                 ai_tool="OpenAI",
             )
@@ -604,7 +604,7 @@ def test_config_values_have_sources() -> None:
     assert load_fusion_config() == cfg
     assert cfg.threshold_bits == pytest.approx(THRESHOLD_BITS)
     assert cfg.half_life_s == pytest.approx(HALF_LIFE_S)
-    assert cfg.counts == frozenset({"agent_loop", "taint", "canary"})
+    assert cfg.counts == frozenset({"agent_loop", "sensitive_files", "canary"})
 
     raw = tomllib.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     assert {"threshold_bits", "half_life_s", "counts"} <= set(raw)

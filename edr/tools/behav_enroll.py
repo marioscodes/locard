@@ -62,13 +62,13 @@ NS = 10**9
 HTTPS_PORT = 443
 
 # E121: these three payload types are false alarms on a benign run; local_model is inventory.
-ALARM_TYPES: frozenset[str] = frozenset({"agent_detected", "taint_flow", "canary_touch"})
+ALARM_TYPES: frozenset[str] = frozenset({"agent_detected", "sensitive_exposure", "canary_touch"})
 
 # Classes whose runs count as "benign machines" for false alarms (no agent was running).
 # ai-no-agent runs (python calling a model, ollama) are benign for this question. Source: E121.
 BENIGN_CLASSES: frozenset[str] = frozenset({"benign", "ai-no-agent"})
 
-# E138 (advisor): the ai_tool name every candidate host gets, because a taint_flow payload
+# E138 (advisor): the ai_tool name every candidate host gets, because a sensitive_exposure payload
 # needs an ai_tool and the vendor is the fallback for it (E70).
 EXPERIMENT_VENDOR = "unknown agent (behavioural)"
 
@@ -256,7 +256,7 @@ def experiment_domains(candidates: Mapping[ProcKey, Collection[str]]) -> str:
     lines = ["# T49 experiment: candidate hosts only, no vendor entries."]
     for host in hosts:
         lines.append(f"[domains.{json.dumps(host)}]")
-        # E138: a vendor string is needed, or taint_flow payloads are dropped (no ai_tool).
+        # E138: a vendor string is needed, or sensitive_exposure payloads are dropped (no ai_tool).
         lines.append(f'vendor = "{EXPERIMENT_VENDOR}"')
         lines.append('source = "behavioural candidate (T49)"')
         lines.append("enroll = true")

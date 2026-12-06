@@ -91,6 +91,7 @@ from tests._tui_support import (
     _app_class,
     _main_code,
     _meter_line as _meter,
+    _freeze_customer_export_config,
     _normalised,
     _p9_loop,
     _p9_root,
@@ -156,7 +157,7 @@ def _two_detector_root(loop_bits: float, taint_bits: float, threshold: float = 1
         total_bits=loop_bits + taint_bits, threshold_bits=threshold,
         evidence=(
             Evidence("agent_loop", loop_bits, "turns per window"),
-            Evidence("taint", taint_bits, "customer export"),
+            Evidence("sensitive_files", taint_bits, "customer export"),
         ),
         loop=root.loop, nodes=(),
     )
@@ -327,12 +328,12 @@ def test_l6_item_2_new_root_fades_in_and_a_root_at_the_first_frame_does_not() ->
 def test_l6_item_3_new_detector_segment_grows_monotonically_without_overshoot() -> None:
     from locard.tui.views import ease_segments
 
-    target = {"agent_loop": 8.0, "taint": 6.0}
+    target = {"agent_loop": 8.0, "sensitive_files": 6.0}
     shown = {"agent_loop": 8.0}  # the loop detector was already there; taint is new
     history = []
     for _ in range(30):  # 30 frames of 1/30 s = 1 s
         shown = ease_segments(shown, target, 1 / 30)
-        history.append(shown["taint"])
+        history.append(shown["sensitive_files"])
         assert shown["agent_loop"] == 8.0  # an old segment does not move
         assert set(shown) == set(target)
     assert history[0] > 0.0  # it starts growing at once, from 0
@@ -344,15 +345,15 @@ def test_l6_item_3_new_detector_segment_grows_monotonically_without_overshoot() 
 def test_l6_item_3_new_segment_starts_from_zero_and_removed_ones_are_dropped() -> None:
     from locard.tui.views import ease_segments
 
-    assert ease_segments({}, {"taint": 6.0}, 0.0) == {"taint": 0.0}
-    assert ease_segments({"old": 3.0}, {"taint": 6.0}, 0.0) == {"taint": 0.0}
+    assert ease_segments({}, {"sensitive_files": 6.0}, 0.0) == {"sensitive_files": 0.0}
+    assert ease_segments({"old": 3.0}, {"sensitive_files": 6.0}, 0.0) == {"sensitive_files": 0.0}
     # A segment that shrinks eases down and never undershoots.
-    shown = {"taint": 6.0}
+    shown = {"sensitive_files": 6.0}
     for _ in range(40):
-        new = ease_segments(shown, {"taint": 2.0}, 1 / 30)
-        assert 2.0 <= new["taint"] <= shown["taint"]
+        new = ease_segments(shown, {"sensitive_files": 2.0}, 1 / 30)
+        assert 2.0 <= new["sensitive_files"] <= shown["sensitive_files"]
         shown = new
-    assert shown["taint"] == 2.0
+    assert shown["sensitive_files"] == 2.0
 
 
 def test_l6_item_3_bar_draws_each_segment_from_its_shown_bits() -> None:
@@ -360,10 +361,10 @@ def test_l6_item_3_bar_draws_each_segment_from_its_shown_bits() -> None:
 
     root = _two_detector_root(8.0, 6.0)  # total 14 over a threshold of 10: crossed
     full, default, zero, half = _render(
-        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "taint": 6.0}),
+        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "sensitive_files": 6.0}),
         lambda w: evidence_text(w, root, [], 0),
-        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "taint": 0.0}),
-        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "taint": 3.0}),
+        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "sensitive_files": 0.0}),
+        lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "sensitive_files": 3.0}),
     )
     assert full == default  # at the target the bar is today's bar
     bar_chars = (METER_FULL, METER_HALF)
@@ -616,7 +617,7 @@ def test_l6_item_7_app_timer_stops_once_every_animation_has_finished() -> None:
     App = _app_class()
 
     async def scenario():
-        app = App(GIF_SAMPLE, speed=None, freeze=True)
+        app = App(GIF_SAMPLE, speed=None, freeze=True, config_dir=_freeze_customer_export_config())
         async with app.run_test(size=SIZE) as pilot:
             started: list[bool] = []
             await _wait_until(pilot, lambda: app.finished, "replay to finish")

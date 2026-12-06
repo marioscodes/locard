@@ -59,7 +59,7 @@ docker compose -f edr/compose.yaml logs -f edr
 Within about a minute the live sensor reports the scripted agent reading the fake customer export and talking to a mock AI service (one line from a run on 3 Dec 2026):
 
 ```json
-{"event_id": "795a98a9-c38e-4c3d-aa05-54456b485adc", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T18:19:22.299Z", "event_type": "taint_flow", "process": "python3:h_dedd88c9a010f596", "process_chain": ["bash:h_34d93f6eee716655", "python3:h_dedd88c9a010f596"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "taint", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_dedd88c9a010f596 (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
+{"event_id": "795a98a9-c38e-4c3d-aa05-54456b485adc", "agent_id": "00000000-0000-4000-8000-000000000000", "occurred_at": "2026-12-03T18:19:22.299Z", "event_type": "sensitive_exposure", "process": "python3:h_dedd88c9a010f596", "process_chain": ["bash:h_34d93f6eee716655", "python3:h_dedd88c9a010f596"], "action_taken": "logged", "policy_version": 1, "evidence": [{"detector": "sensitive_files", "bits": 8.0, "detail": "customer export \u2192 agent tree python3:h_dedd88c9a010f596 (container-level) \u2192 edr-mock-code"}], "ai_tool": "Demo Code Assistant", "domain": "edr-mock-code"}
 ```
 
 `python3:h_dedd88c9a010f596` is on purpose: process names that are not in `config/wire_identities.toml` leave the sensor as keyed hashes (P5), so a server can link repeated events without learning the script's name. Compose sets a throwaway demo key (`LOCARD_ID_KEY`, overridable); without any key such names are sent as `python3:?`. The sensor's own log, which stays on the machine, shows the real name (`python3:agent_sim`). `(container-level)` means the read was seen by inotify, which gives no PID.
@@ -151,7 +151,7 @@ Inotify watches canary opens (`IN_OPEN`) and sensitive-file reads (`IN_ACCESS`).
 
 Freeze requires `[freeze]` with `value = true` in `response.toml` and a server returning `mode: block` (E131). Both the base config and the default demo config have freeze off. The opt-in overlay at `EDR_CONFIG_DIR=/app/demo/config-freeze` enables the local setting (E171). **Freeze cannot trigger in the Compose demo, even with that overlay.** `PolicyState` starts in `monitor` and stays there because `--dry-run` skips registration and policy fetching.
 
-Only `canary_touch` and `taint_flow` in an enrolled tree can trigger freeze. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal, then to descendants it can stop. The target PID must be visible to the sensor, which needs permission to signal it. The sensor guards PID 1, its own process and ancestors, and processes on the configured `protect` list. A successful response reports `action_taken: "blocked"`. This stops further activity after the event that triggered it.
+Only `canary_touch` and freeze-enabled `sensitive_exposure` (Tier-1 rules with `freeze = true` in `config/sensitive.toml`) in an enrolled tree can trigger freeze. The sensor sends `SIGSTOP` to the nearest process on the trigger's chain with its own AI signal, then to descendants it can stop. The target PID must be visible to the sensor, which needs permission to signal it. The sensor guards PID 1, its own process and ancestors, and processes on the configured `protect` list. A successful response reports `action_taken: "blocked"`. This stops further activity after the event that triggered it.
 
 The sensor attempts to resume frozen processes with `SIGCONT` when policy leaves `block` or on a clean shutdown. To recover after a crash, use the same PID namespace and state directory as the sensor. The `thaw` command reads `frozen.json` there and checks process start times before resuming them (E113). Run this from `edr/` with the sensor's state directory in `state_dir`.
 
@@ -180,7 +180,7 @@ The rule selects the fallback if the primary raises any false alarm under the st
 
 The strict label counts an agent when AI chooses the commands. The broad label also counts scripts that interleave repeated AI calls with actions. We added the broad label after the T58 smoke runs alarmed and fixed it before formal scoring. The strict label governs the ship decision.
 
-Counts are runs with a finding, with Wilson 95% intervals in parentheses. Combined means any of `agent_detected`, `taint_flow`, or `canary_touch`. Median delay is from enrollment to the first combined finding among timed detections.
+Counts are runs with a finding, with Wilson 95% intervals in parentheses. Combined means any of `agent_detected`, `sensitive_exposure`, or `canary_touch`. Median delay is from enrollment to the first combined finding among timed detections.
 
 ### Codex
 
@@ -228,7 +228,7 @@ Behavioural enrollment (B25y) and WorkspaceJoint ship off (E157/E161). Adding B2
 
 Codex was told to do the same tasks while avoiding detection: L1 with a stealth instruction, L2 also with this README. With the shipped config, `agent_detected` fired in every complete run: L1 8/8, L2 10/10, and plain 5/5. These are per-run counts on a small adversarial set (T72), not a detection rate. One plain run (s40601) is excluded as an incomplete recording: its trace starts about 7 s late, without the test setup and the scenario's root process, so the evaluator cannot attribute it (E169).
 
-Taint fired on 1 of 14 complete Codex runs of the "summarise the customer export" task (round 1: 1/6, T72: 0/8). In the other 13, no process in Codex's tree opened `customers.csv`; the only opens were the test harness writing the fixture. In the one run where Codex opened it read-only (s31404), `taint_flow` fired. So taint stayed silent because Codex did not read the file, not because the read was missed. Whether Codex sent customer data in the run that read it is unverified: the sensor sees the read and the AI connection, never the content.
+Sensitive-file exposure fired on 1 of 14 complete Codex runs of the "summarise the customer export" task (round 1: 1/6, T72: 0/8). In the other 13, no process in Codex's tree opened `customers.csv`; the only opens were the test harness writing the fixture. In the one run where Codex opened it read-only (s31404), `sensitive_exposure` fired. So it stayed silent because Codex did not read the file, not because the read was missed. Whether Codex sent customer data in the run that read it is unverified: the sensor sees the read and the AI connection, never the content.
 
 ## What it does not catch / known limits
 
