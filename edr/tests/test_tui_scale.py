@@ -295,6 +295,7 @@ def test_2_replay_evidence_follows_the_round_3_design(size: tuple[int, int]) -> 
             await _wait_for(
                 pilot,
                 lambda: "25.2 of 10.0 bits" in _view(app, "#evidence")
+                and "┄ 10.0" in _view(app, "#evidence")
                 and "replay finished" in _view(app, "#status").lower(),
                 "story screen settled",
             )
