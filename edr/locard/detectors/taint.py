@@ -66,6 +66,9 @@ MAX_CHAIN_LENGTH = 16
 # E59: longest allowed sensitive label, matching canary.py (chosen limit, unverified).
 MAX_LABEL_CHARS = 40
 
+# D6: valid sensitive-file rule tiers (1 = credentials/keys, 2 = project/business, 3 = org opt-in).
+VALID_TIERS = frozenset({1, 2, 3})
+
 
 @dataclass(frozen=True)
 class SensitiveRule:
@@ -74,6 +77,8 @@ class SensitiveRule:
     label: str
     patterns: tuple[str, ...]
     excludes: tuple[str, ...] = ()
+    tier: int = 1
+    freeze: bool = True
     _matchers: tuple[tuple[bool, re.Pattern[str]], ...] = field(default=(), repr=False, compare=False)
     _excluders: tuple[tuple[bool, re.Pattern[str]], ...] = field(default=(), repr=False, compare=False)
 
@@ -108,6 +113,8 @@ class Flow:
     # The process holding the AI connection: where the freeze starts (E106, T39b). Left out of
     # == so a flow is still compared by what is reported (labels and identities, not PIDs).
     connector_key: ProcKey | None = field(default=None, compare=False)
+    tier: int = field(default=1, compare=False)
+    freeze: bool = field(default=True, compare=False)
 
 
 @dataclass(frozen=True)
@@ -209,10 +216,23 @@ def load_sensitive_rules(path: str | Path | None = None) -> SensitiveRules:
             raise ValueError(f"{cfg_path}: {label!r} 'exclude' must be a list")
         excludes = tuple(_validate_pattern(cfg_path, label, p) for p in raw_excludes)
 
+        tier = entry.get("tier")
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier not in VALID_TIERS:
+            raise ValueError(
+                f"{cfg_path}: {label!r} must define 'tier' as 1, 2, or 3, got {tier!r}"
+            )
+        freeze = entry.get("freeze")
+        if not isinstance(freeze, bool):
+            raise ValueError(
+                f"{cfg_path}: {label!r} must define 'freeze' as a bool, got {freeze!r}"
+            )
+
         labels[label] = SensitiveRule(
             label=label,
             patterns=patterns,
             excludes=excludes,
+            tier=tier,
+            freeze=freeze,
             _matchers=tuple(_compile_pattern(p) for p in patterns),
             _excluders=tuple(_compile_pattern(p) for p in excludes),
         )
@@ -346,7 +366,8 @@ class TaintWatch:
         ts_ns: int,
     ) -> Flow:
         self._last_flow_ns[(root, label, domain)] = ts_ns
-        log.info("taint: %s -> %s -> %s (root %s)", label, reader, domain, root)
+        rule = self._rules.labels[label]
+        log.info("sensitive_files: %s -> %s -> %s (root %s)", label, reader, domain, root)
         return Flow(
             label=label,
             root=root,
@@ -356,6 +377,8 @@ class TaintWatch:
             chain=chain,
             ts_ns=ts_ns,
             connector_key=connector_key,
+            tier=rule.tier,
+            freeze=rule.freeze,
         )
 
     def _live_connector_for(self, root: ProcKey, reader_key: ProcKey) -> tuple[Node, _LiveConn] | None:

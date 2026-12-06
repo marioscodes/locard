@@ -171,18 +171,18 @@ def test_detection_rate_per_family() -> None:
     results = [
         # agent-sim: 2 of 3 detected (canary_touch alone does not count per rule 3)
         _fake_result("sim-1", cls="agent", family="agent-sim", payloads_by_type={"agent_detected": 1}),
-        _fake_result("sim-2", cls="agent", family="agent-sim", payloads_by_type={"taint_flow": 1}),
+        _fake_result("sim-2", cls="agent", family="agent-sim", payloads_by_type={"sensitive_exposure": 1}),
         _fake_result("sim-3", cls="agent", family="agent-sim", payloads_by_type={"canary_touch": 1}),
         # agy: 1 of 2 detected
         _fake_result("agy-1", cls="agent", family="agy", split="tune", payloads_by_type={"agent_detected": 2}),
         _fake_result("agy-2", cls="agent", family="agy", split="tune", payloads_by_type={}),
         # claude: 2 of 2 detected
-        _fake_result("claude-1", cls="agent", family="claude", split="test", payloads_by_type={"taint_flow": 1}),
+        _fake_result("claude-1", cls="agent", family="claude", split="test", payloads_by_type={"sensitive_exposure": 1}),
         _fake_result("claude-2", cls="agent", family="claude", split="test", payloads_by_type={"agent_detected": 1}),
         # human: 0 of 1 detected
         _fake_result("human-1", cls="agent", family="human", split="test", payloads_by_type={}),
         # probe and benign excluded from agent detection rates
-        _fake_result("probe-1", cls="agent", family="claude", split="excluded", payloads_by_type={"taint_flow": 1}),
+        _fake_result("probe-1", cls="agent", family="claude", split="excluded", payloads_by_type={"sensitive_exposure": 1}),
         _fake_result("benign-1", cls="benign", family="git", payloads_by_type={"canary_touch": 1}),
     ]
 
@@ -219,7 +219,7 @@ def test_false_alarms_per_host_hour() -> None:
             cls="ai-no-agent",
             family="python",
             duration_ns=2 * NS_PER_HOUR,
-            payloads_by_type={"taint_flow": 1},
+            payloads_by_type={"sensitive_exposure": 1},
         ),
         # Agent runs and excluded runs must not count toward false alarms.
         _fake_result(
@@ -254,7 +254,7 @@ def test_delay_from_enrollment() -> None:
             cls="agent",
             family="claude",
             split="test",
-            payloads_by_type={"taint_flow": 1},
+            payloads_by_type={"sensitive_exposure": 1},
             enrolled_ns=10 * NS_PER_S,
             first_detection_ns=25 * NS_PER_S,
         ),
@@ -447,7 +447,7 @@ def test_unlabelled_meta_excluded(caplog: pytest.LogCaptureFixture) -> None:
         ),
         _fake_result(
             "rec-template", cls="FILL IN: benign or attack", family="git",
-            split="unlabelled", payloads_by_type={"taint_flow": 1},
+            split="unlabelled", payloads_by_type={"sensitive_exposure": 1},
         ),
     ]
     assert false_alarm_rate(results).alarms == 0
@@ -918,9 +918,9 @@ def test_replay_lineage_follows_root_merges(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     fusion = (config_dir / "fusion.toml").read_text(encoding="utf-8")
-    assert '["agent_loop", "taint", "canary"]' in fusion
+    assert '["agent_loop", "sensitive_files", "canary"]' in fusion
     (config_dir / "fusion.toml").write_text(
-        fusion.replace('["agent_loop", "taint", "canary"]', '["agent_loop", "taint", "canary", "lineage"]'),
+        fusion.replace('["agent_loop", "sensitive_files", "canary"]', '["agent_loop", "sensitive_files", "canary", "lineage"]'),
         encoding="utf-8",
     )
     save_lineage_model(

@@ -26,7 +26,7 @@
       "maxLength": 24
     },
     "event_type": {
-      "enum": ["agent_detected", "taint_flow", "canary_touch", "local_model"]
+      "enum": ["agent_detected", "sensitive_exposure", "canary_touch", "local_model"]
     },
     "process": {
       "$ref": "#/$defs/process_name",
@@ -50,7 +50,7 @@
         "required": ["detector", "bits", "detail"],
         "properties": {
           "detector": {
-            "enum": ["agent_loop", "lineage", "taint", "canary", "model_load"]
+            "enum": ["agent_loop", "lineage", "sensitive_files", "canary", "model_load"]
           },
           "bits": {
             "description": "Contribution to the evidence score in log base 2 units.",
@@ -74,7 +74,7 @@
       "not": { "pattern": "[^a-z0-9.-]" }
     }
   },
-  "if": { "properties": { "event_type": { "const": "taint_flow" } } },
+  "if": { "properties": { "event_type": { "const": "sensitive_exposure" } } },
   "then": { "required": ["ai_tool", "domain"] },
   "$defs": {
     "uuid": {

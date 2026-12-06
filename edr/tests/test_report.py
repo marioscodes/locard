@@ -49,17 +49,17 @@ def test_agent_detected_validates() -> None:
 
 def test_taint_flow_requires_domain() -> None:
     with pytest.raises(ValueError):
-        _build(event_type="taint_flow", ai_tool="Claude Code", domain=None)
+        _build(event_type="sensitive_exposure", ai_tool="Claude Code", domain=None)
 
 
 def test_taint_flow_validates() -> None:
     ev = _build(
-        event_type="taint_flow",
+        event_type="sensitive_exposure",
         ai_tool="Claude Code",
         domain="api.anthropic.com",
         chain=["bash", "node:claude", "python3"],
         evidence=[
-            Evidence(detector="taint", bits=6.3, detail="sensitive label read before AI connect"),
+            Evidence(detector="sensitive_files", bits=6.3, detail="sensitive label read before AI connect"),
         ],
     )
     VALIDATOR.validate(ev)
@@ -148,10 +148,10 @@ def test_bool_bits_rejected() -> None:
 def test_domain_and_ai_tool_checked() -> None:
     for bad_domain in ("API.Anthropic.com", "api.anthropic.com/v1", "", "a" * 250 + ".com"):
         with pytest.raises(ValueError):
-            _build(event_type="taint_flow", ai_tool="Claude Code", domain=bad_domain)
+            _build(event_type="sensitive_exposure", ai_tool="Claude Code", domain=bad_domain)
     for bad_tool in ("", "a" * 65):
         with pytest.raises(ValueError):
-            _build(event_type="taint_flow", ai_tool=bad_tool, domain="api.anthropic.com")
+            _build(event_type="sensitive_exposure", ai_tool=bad_tool, domain="api.anthropic.com")
 
 
 def test_uuid_checked() -> None:
@@ -177,7 +177,7 @@ def test_occurred_at_year_range() -> None:
 
 def test_no_unknown_fields() -> None:
     ev = _build(
-        event_type="taint_flow",
+        event_type="sensitive_exposure",
         ai_tool="Claude Code",
         domain="api.anthropic.com",
     )

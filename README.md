@@ -18,7 +18,7 @@ Locard started as the endpoint sensor of Sentinel, a shadow-AI detection and dat
 | Event | When | How |
 |---|---|---|
 | `agent_detected` | An AI agent works on its own: it thinks, runs a command, thinks again | A robust CUSUM on the new processes in each 5-second window ([`agent_loop.toml`](edr/config/agent_loop.toml)) |
-| `taint_flow` | A process tree reads a sensitive file and talks to an AI service | A tree-wide rule that ignores order: agents keep one HTTPS connection open, so "read, then connect" would miss them |
+| `sensitive_exposure` | A process tree reads a sensitive file and talks to an AI service | A tree-wide rule that ignores order: agents keep one HTTPS connection open, so "read, then connect" would miss them |
 | `canary_touch` | Something opens a decoy file of planted fake secrets | Certain: nobody has a reason to open it |
 | `local_model` | A local model file (GGUF, safetensors) is opened | File-name rules, confirmed by the file's magic bytes when the sensor can read it |
 
@@ -40,7 +40,7 @@ Nothing the sensor sends contains file contents, prompts or environment values. 
 
 **Fusion.** Each finding adds bits to its tree's ledger, which decays with a 10-minute half-life; `agent_detected` fires at 10 bits ([`fusion.toml`](edr/config/fusion.toml)). The agent loop turns its CUSUM score into bits. The other weights are documented judgement calls, to be replaced by `log₂(TPR/FPR)` once there is real data to measure it on. Canaries and taint flows report on their own.
 
-**Freeze.** If freeze is turned on and the server's policy says `block`, a canary touch or taint flow stops the agent's processes with `SIGSTOP`. It is reversible and off by default.
+**Freeze.** If freeze is turned on and the server's policy says `block`, a canary touch or Tier-1 `sensitive_exposure` stops the agent's processes with `SIGSTOP`. It is reversible and off by default.
 
 The module map is in [`edr/docs/CODEMAP.md`](edr/docs/CODEMAP.md); every design decision and its reason is in [`edr/docs/DECISIONS.md`](edr/docs/DECISIONS.md) and [`edr/docs/RATIONALE.md`](edr/docs/RATIONALE.md).
 
@@ -86,7 +86,7 @@ docker compose -f edr/compose.yaml logs -f edr
 
 ## Results
 
-The sensor was evaluated on **held-out recordings, scored once**: the configuration was frozen and the rule for which configuration ships was written down before scoring. Recordings were split by whole session into fit, tune and report sets. The figures below are for the shipped configuration; "combined" counts runs with any of `agent_detected`, `taint_flow` or `canary_touch`. Wilson 95% intervals for the agent runs are in [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below).
+The sensor was evaluated on **held-out recordings, scored once**: the configuration was frozen and the rule for which configuration ships was written down before scoring. Recordings were split by whole session into fit, tune and report sets. The figures below are for the shipped configuration; "combined" counts runs with any of `agent_detected`, `sensitive_exposure` or `canary_touch`. Wilson 95% intervals for the agent runs are in [`edr/README.md`](edr/README.md#results-held-out-scored-once-see-the-e159-exposure-note-below).
 
 | | Result |
 |---|---|

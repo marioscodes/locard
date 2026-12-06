@@ -109,7 +109,7 @@ def test_taint_flow_payload() -> None:
 
     assert len(payloads) == 1
     payload = payloads[0]
-    assert payload["event_type"] == "taint_flow"
+    assert payload["event_type"] == "sensitive_exposure"
     assert payload["domain"] == "api.openai.com"
     assert payload["ai_tool"] == "OpenAI"
     VALIDATOR.validate(payload)
@@ -302,7 +302,7 @@ def test_netmap_protects_non_enrolling_ai_domains() -> None:
     payloads = pipeline.feed(connect(t=6001, proc=root, addr="142.250.1.1", port=443))
 
     assert len(payloads) == 1
-    assert payloads[0]["event_type"] == "taint_flow"
+    assert payloads[0]["event_type"] == "sensitive_exposure"
     assert payloads[0]["domain"] == "aicode.googleapis.com"
     assert payloads[0]["ai_tool"] == "Google"
     VALIDATOR.validate(payloads[0])
@@ -328,7 +328,7 @@ def test_replay_matches_taint_expectations() -> None:
     for stem, expect_flow, ndjson_path in present:
         pipeline = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
         payloads = _replay_through_pipeline(pipeline, ndjson_path)
-        taint_payloads = [p for p in payloads if p["event_type"] == "taint_flow"]
+        taint_payloads = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
         if expect_flow:
             assert len(taint_payloads) >= 1, f"{stem}: expected >= 1 taint_flow, got 0"
         else:
@@ -763,7 +763,7 @@ def test_pipeline_repeated_taint_label_no_agent_detected() -> None:
     payloads.extend(pipeline.feed(open_(t=t1, proc=root, path="/home/dev/work/customers.csv")))
     payloads.extend(pipeline.feed(connect(t=t1, proc=root, addr="1.2.3.4", port=443)))
 
-    taint_payloads = [p for p in payloads if p["event_type"] == "taint_flow"]
+    taint_payloads = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
     detected_payloads = [p for p in payloads if p["event_type"] == "agent_detected"]
     assert len(taint_payloads) == 1
     assert detected_payloads == []
@@ -1037,16 +1037,64 @@ def test_taint_flow_passes_connector_to_responder() -> None:
     pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/python3", argv=["python3", "serve.py"]))
     pipeline.feed(open_(t=11, proc=root, path="/home/dev/models/model.gguf"))  # enrols root
     pipeline.feed(fork(t=20, parent=root, child=child))
-    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "customers.csv"]))
-    pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
+    pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "id_rsa"]))
+    pipeline.feed(open_(t=22, proc=child, path="/home/dev/.ssh/id_rsa"))
     pipeline.feed(dns_answer(23, child, "api.openai.com", "1.2.3.4"))
     payloads = pipeline.feed(connect(t=24, proc=child, addr="1.2.3.4", port=443))
 
-    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    taint = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
     assert len(taint) == 1
     assert taint[0]["action_taken"] == "blocked"
     VALIDATOR.validate(taint[0])
     assert responder.calls == [child]
+
+
+def test_tier1_triggers_freeze_when_enabled() -> None:
+    """D6: reading a Tier-1 secret (~/.ssh/id_rsa) in an enrolled tree with freeze enabled calls responder."""
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    root = ProcKey(100, 1)
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(11, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    payloads = pipeline.feed(open_(t=13, proc=root, path="/home/dev/.ssh/id_rsa"))
+
+    exposures = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
+    assert len(exposures) == 1
+    assert exposures[0]["action_taken"] == "blocked"
+    assert exposures[0]["evidence"][0]["detector"] == "sensitive_files"
+    assert responder.calls == [root]
+
+
+def test_tier2_emits_sensitive_exposure_without_freezing() -> None:
+    """D6: reading a Tier-2 file (.env) emits sensitive_exposure + fusion bits without calling responder."""
+    responder = _FakeResponder(blocked=True)
+    pipeline = _make_pipeline(
+        agent_id=AGENT_ID,
+        policy_version=lambda: 1,
+        responder=responder,
+        freeze_enabled=lambda: True,
+    )
+    root = ProcKey(100, 1)
+    pipeline.feed(exec_(t=10, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
+    pipeline.feed(dns_answer(11, root, "api.anthropic.com", "1.2.3.4"))
+    pipeline.feed(connect(t=12, proc=root, addr="1.2.3.4", port=443))
+    payloads = pipeline.feed(open_(t=13, proc=root, path="/home/dev/work/.env"))
+
+    exposures = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
+    assert len(exposures) == 1
+    assert exposures[0]["action_taken"] == "logged"
+    assert exposures[0]["evidence"][0]["detector"] == "sensitive_files"
+    assert responder.calls == []
+    # Fusion bits were still added to the ledger.
+    snap = pipeline.snapshot(13)
+    assert len(snap.roots) == 1
+    assert snap.roots[0].total_bits >= 8.0
 
 
 def test_agent_detected_never_triggers_freeze() -> None:
@@ -1278,7 +1326,7 @@ def test_container_taint_detail(tmp_path: Path) -> None:
     pipeline.feed(dns_answer(12, root, "mock-ai", "10.0.0.5"))
     payloads = pipeline.feed(connect(t=13, proc=root, addr="10.0.0.5", port=443))
 
-    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    taint = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
     assert len(taint) == 1
     assert taint[0]["evidence"][0]["detail"] == (
         "customer export → agent tree python3:agent_sim (container-level) → mock-ai"
@@ -1371,7 +1419,7 @@ def test_policy_domain_is_taint_destination() -> None:
     payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
 
     # The openai connection that enrolled the agent also yields a taint_flow; pick x.example.
-    taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
+    taint = [p for p in payloads if p["event_type"] == "sensitive_exposure" and p["domain"] == "x.example"]
     assert len(taint) == 1
     VALIDATOR.validate(taint[0])
 
@@ -1423,7 +1471,7 @@ def test_second_destination_gets_own_flow() -> None:
     payloads += pipeline.feed(connect(t=15, proc=root, addr="5.6.7.8", port=443))
     payloads += pipeline.feed(connect(t=16, proc=root, addr="1.2.3.4", port=443))
 
-    taint = [p for p in payloads if p["event_type"] == "taint_flow"]
+    taint = [p for p in payloads if p["event_type"] == "sensitive_exposure"]
     assert sorted(p["domain"] for p in taint) == ["api.openai.com", "x.example"]
 
 
@@ -1467,9 +1515,9 @@ def test_removed_policy_domain_stops_live_flows(monkeypatch: pytest.MonkeyPatch)
     pipeline.feed(exec_(t=21, proc=child, path="/usr/bin/cat", argv=["cat", "customers.csv"]))
     payloads = pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
 
-    assert [p for p in payloads if p["event_type"] == "taint_flow"] == []
+    assert [p for p in payloads if p["event_type"] == "sensitive_exposure"] == []
     assert responder.calls == []
-    assert [f for f in added if f.event_type == "taint_flow"] == []
+    assert [f for f in added if f.event_type == "sensitive_exposure"] == []
 
 
 def test_unbuildable_finding_neither_freezes_nor_counts(
@@ -1500,9 +1548,9 @@ def test_unbuildable_finding_neither_freezes_nor_counts(
     with caplog.at_level(logging.WARNING):
         payloads = pipeline.feed(connect(t=14, proc=root, addr="5.6.7.8", port=443))
 
-    assert [p for p in payloads if p["event_type"] == "taint_flow"] == []
+    assert [p for p in payloads if p["event_type"] == "sensitive_exposure"] == []
     assert responder.calls == []
-    assert [f for f in added if f.event_type == "taint_flow"] == []
+    assert [f for f in added if f.event_type == "sensitive_exposure"] == []
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
 
@@ -1537,7 +1585,7 @@ def test_finding_whose_payload_cannot_be_built_does_not_call_responder(
 
     assert payloads == []
     assert responder.calls == []
-    assert [f for f in added if f.event_type == "taint_flow"] == []
+    assert [f for f in added if f.event_type == "sensitive_exposure"] == []
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
 
 
@@ -1555,7 +1603,7 @@ def test_malformed_policy_entries_skipped(caplog: pytest.LogCaptureFixture) -> N
 
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 3
     payloads = _enrolled_root_reads_then_connects(pipeline, "x.example")
-    taint = [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "x.example"]
+    taint = [p for p in payloads if p["event_type"] == "sensitive_exposure" and p["domain"] == "x.example"]
     assert len(taint) == 1
 
 
@@ -1661,7 +1709,7 @@ def test_pipeline_survives_malformed_stream() -> None:
 
 def _p2_x_example_flows(pipeline: Any) -> list[dict]:
     payloads = _enrolled_root_reads_then_connects(pipeline, "ai.example")
-    return [p for p in payloads if p["event_type"] == "taint_flow" and p["domain"] == "ai.example"]
+    return [p for p in payloads if p["event_type"] == "sensitive_exposure" and p["domain"] == "ai.example"]
 
 
 def test_policy_domains_skip_non_string_host(caplog: pytest.LogCaptureFixture) -> None:
@@ -1691,7 +1739,7 @@ def test_policy_domains_skip_non_string_tool(caplog: pytest.LogCaptureFixture) -
 
 
 def _taint_payloads(payloads: list[dict]) -> list[dict]:
-    return [p for p in payloads if p["event_type"] == "taint_flow"]
+    return [p for p in payloads if p["event_type"] == "sensitive_exposure"]
 
 
 def test_seeded_root_reads_sensitive_file_then_connects_on_443_gives_taint_flow() -> None:

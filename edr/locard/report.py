@@ -22,7 +22,7 @@ Why it is built this way:
     - `policy_version` is an int (not a bool) of at least 1;
     - `ai_tool`, when given, is 1 to 64 characters;
     - `domain`, when given, matches `^[a-z0-9.-]+$` and is at most 253 characters;
-    - `taint_flow` has both `ai_tool` and `domain`.
+    - `sensitive_exposure` has both `ai_tool` and `domain`.
   Anything not on this list is not checked here; only the tests validate the
   result against the full schema.
   Fields left as `None` are omitted, not sent as null.
@@ -43,12 +43,12 @@ from typing import Callable
 
 # Detector names in edr/schema/event.schema.json (evidence items).
 DETECTORS: frozenset[str] = frozenset(
-    {"agent_loop", "lineage", "taint", "canary", "model_load"}
+    {"agent_loop", "lineage", "sensitive_files", "canary", "model_load"}
 )
 
 # Event types in edr/schema/event.schema.json.
 EDR_EVENT_TYPES: frozenset[str] = frozenset(
-    {"agent_detected", "taint_flow", "canary_touch", "local_model"}
+    {"agent_detected", "sensitive_exposure", "canary_touch", "local_model"}
 )
 
 # Actions in edr/schema/event.schema.json (E182).
@@ -197,9 +197,9 @@ def build_event(
         )
     if domain is not None and DOMAIN_PATTERN.fullmatch(domain) is None:
         raise ValueError(f"domain {domain!r} does not match the contract's domain pattern")
-    # edr/schema/event.schema.json requires ai_tool and domain on taint_flow (E38).
-    if event_type == "taint_flow" and (ai_tool is None or domain is None):
-        raise ValueError("taint_flow needs both ai_tool and domain")
+    # edr/schema/event.schema.json requires ai_tool and domain on sensitive_exposure (E38, D6).
+    if event_type == "sensitive_exposure" and (ai_tool is None or domain is None):
+        raise ValueError("sensitive_exposure needs both ai_tool and domain")
 
     occurred_at = format_occurred_at(occurred_ns)
     event_id = new_id()

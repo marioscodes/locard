@@ -250,11 +250,11 @@ def test_13_markup_is_shown_literally_in_every_sink_and_triggers_nothing(sensors
         pid = 10 + i
         roots.append(_lroot(
             text, pid, 9.0 - i, chain=("sudo", text), ai_tool=text,
-            evidence=(Evidence("taint", 9.0 - i, text),),
+            evidence=(Evidence("sensitive_files", 9.0 - i, text),),
             nodes=(NodeSnapshot(_key(pid), None, text), NodeSnapshot(ProcKey(900 + pid, 5), _key(pid), text)),
             activity=[_item(pid, 1, text, "exec", text)],
         ))
-    payloads = [_payload("taint_flow", text, text, domain=text + ".example") for text in MARKUP]
+    payloads = [_payload("sensitive_exposure", text, text, domain=text + ".example") for text in MARKUP]
     payloads += [_payload("agent_detected", "d", text) for text in MARKUP]
 
     async def scenario():
@@ -319,10 +319,10 @@ def test_13_raw_control_characters_and_surrogates_are_escaped_on_one_row(sensors
         pid = 20 + i
         roots.append(_lroot(
             raw, pid, 9.0 - i, chain=("sudo", "c" + raw), ai_tool="t" + raw,
-            evidence=(Evidence("taint", 9.0 - i, "d" + raw),),
+            evidence=(Evidence("sensitive_files", 9.0 - i, "d" + raw),),
             nodes=(NodeSnapshot(_key(pid), None, raw), NodeSnapshot(ProcKey(900 + pid, 5), _key(pid), "n" + raw)),
         ))
-        payloads.append(_payload("taint_flow", "d" + raw, "claude", domain="m" + raw))
+        payloads.append(_payload("sensitive_exposure", "d" + raw, "claude", domain="m" + raw))
         payloads.append(_payload("agent_detected", "d", "p" + raw))
 
     app = None

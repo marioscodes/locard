@@ -13,7 +13,7 @@ value = 600.0
 source = "judgement (E93): 10-minute exponential decay half-life; items older than 4 half-lives (< 1/16 weight) are dropped to bound memory"
 
 [counts]
-value = ["agent_loop", "taint", "canary"]
+value = ["agent_loop", "sensitive_files", "canary"]
 source = "judgement (E93): v1 detectors that count toward agent_detected (model_load is excluded because loading a model is not agentic behaviour)"
 
 [weights]

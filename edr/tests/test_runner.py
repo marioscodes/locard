@@ -153,7 +153,7 @@ def test_events_flow_to_queue_and_flush(tmp_path: Path) -> None:
     )
 
     assert rc == 0
-    assert any(ev.get("event_type") == "taint_flow" for ev in client.sent_events)
+    assert any(ev.get("event_type") == "sensitive_exposure" for ev in client.sent_events)
 
 
 def test_tick_runs_on_idle(tmp_path: Path) -> None:
@@ -404,7 +404,7 @@ def test_run_command_end_to_end() -> None:
     assert proc.returncode == 0, proc.stderr
     objs = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     assert objs
-    assert any(obj.get("event_type") == "taint_flow" for obj in objs)
+    assert any(obj.get("event_type") == "sensitive_exposure" for obj in objs)
 
 
 def test_run_replay_is_rebased_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -724,7 +724,7 @@ def _t50_run(tmp_path: Path, *, heartbeat_versions: list[int], push_domains: boo
     assert rc == 0
     # The openai connection that enrolled the agent also gets a taint_flow; only x.example matters.
     return [
-        e for e in client.sent_events if e["event_type"] == "taint_flow" and e["domain"] == "x.example"
+        e for e in client.sent_events if e["event_type"] == "sensitive_exposure" and e["domain"] == "x.example"
     ]
 
 

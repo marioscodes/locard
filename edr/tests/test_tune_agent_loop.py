@@ -105,7 +105,7 @@ def test_score_grid_positives_filter() -> None:
 
 
 def test_alarm_means_agent_detected_only() -> None:
-    results = {2.0: [_run("agent", ai_agent="claude", alarmed=True), _run("benign", extra={"taint_flow": 1})]}
+    results = {2.0: [_run("agent", ai_agent="claude", alarmed=True), _run("benign", extra={"sensitive_exposure": 1})]}
     (row,) = score_grid(results, is_positive=_real)
     assert (row.fp, row.neg) == (0, 1)
 

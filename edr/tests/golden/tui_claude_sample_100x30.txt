@@ -19,8 +19,8 @@
 == #evidence
 Evidence   25.2 of 10.0 bits   ▸ 2.5×
 ━━━━━━━━━━━━━━━━━━┿━━━━━━━━━━━━━━━━━━━━━━━━━
-● agent loop 17.3 bits 39 commands in 10 s
-● taint       7.9 bits customer export → cat → api.anthropic.com
+● agent loop      17.3 bits 39 commands in 10 s
+● sensitive files  7.9 bits customer export → cat → api.anthropic.com
 
 Evidence  <spark>  ┄ 10.0  crossed at +12.9 s
 Loop      ▁▁▁▁▁▅▅▅▅▅█▁  S 0.0 / h 4.0  alarm 6.0 at +12.5 s
@@ -28,7 +28,7 @@ Loop      ▁▁▁▁▁▅▅▅▅▅█▁  S 0.0 / h 4.0  alarm 6.0 at +12.
 Launched  sudo → timeout → bash:run-task → timeout → claude
 Vendor  Anthropic  started 10.6 s ago
 == #events
-+4.2 s  → taint_flow customer export → cat → api.anthropic.com
++4.2 s  → sensitive_exposure customer export → cat → api.anthr
 +12.9 s ◆ agent_detected claude  25.2 bits
 
 

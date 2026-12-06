@@ -512,7 +512,7 @@ def test_replay_sample_yields_taint() -> None:
     if events:
         payloads.extend(pipeline.tick(events[-1].ts_ns))
 
-    assert [p for p in payloads if p["event_type"] == "taint_flow"], "no taint_flow from the sample"
+    assert [p for p in payloads if p["event_type"] == "sensitive_exposure"], "no taint_flow from the sample"
     for p in payloads:
         validator.validate(p)
 

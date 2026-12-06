@@ -321,7 +321,7 @@ def test_replay_payloads_validate() -> None:
     res = run_recording("unknown-agent-taint", meta, events, Params())
 
     assert res.enrolled is True
-    assert res.payloads_by_type.get("taint_flow", 0) >= 1
+    assert res.payloads_by_type.get("sensitive_exposure", 0) >= 1
     assert res.payloads
     validator = EVENT_VALIDATOR
     for payload in res.payloads:

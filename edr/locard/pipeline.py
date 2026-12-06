@@ -14,8 +14,9 @@ Why it is built this way:
 - **Enrollment as gate (E5, E39).** Canaries still alarm outside enrolled trees
   (E40); taint runs tree-wide inside enrolled trees (E50) while protecting all
   AI destinations in ``NetMap`` via ``rules.ai_destination_for`` (E66).
-- **Freeze hook, still no I/O (E106, E131, E182).** ``responder`` and ``freeze_enabled`` are
-  plain callables handed in by ``__main__``. For ``canary_touch`` and ``taint_flow`` in an
+- **Freeze hook, still no I/O (E106, E131, E182, D6).** ``responder`` and ``freeze_enabled`` are
+  plain callables handed in by ``__main__``. For ``canary_touch`` and freeze-enabled
+  ``sensitive_exposure`` (Tier-1 rules with ``freeze = true``) in an
   enrolled tree, and only when ``freeze_enabled()`` is True, the pipeline calls
   ``responder(trigger_key)`` and uses its outcome as ``action_taken``. When the pipeline
   skips the responder, ``action_taken`` is ``"logged"``. ``agent_detected`` and
@@ -87,8 +88,9 @@ from locard.snapshot import (
 )
 from locard.tree import Node, ProcessTree, load_identity_rules
 
-# E106 (b): only these near-certain detections may freeze an agent.
-FREEZE_TRIGGERS = frozenset({"canary_touch", "taint_flow"})
+# E106 (b), D6: only these near-certain detections may freeze an agent (and for sensitive_exposure,
+# only when the matched rule has freeze = true).
+FREEZE_TRIGGERS = frozenset({"canary_touch", "sensitive_exposure"})
 
 log = logging.getLogger(__name__)
 
@@ -363,9 +365,13 @@ class Pipeline:
         if canary_label is None:
             for flow in self._taint.observe(ev, node):
                 finding = self._taint_finding(flow)
-                # E106: freeze from the process holding the AI connection (it sends the data).
+                # E106, D6: freeze from the process holding the AI connection only when flow.freeze is True.
                 payloads.extend(
-                    self._record_finding(finding, chain=flow.chain, trigger=flow.connector_key)
+                    self._record_finding(
+                        finding,
+                        chain=flow.chain,
+                        trigger=flow.connector_key if flow.freeze else None,
+                    )
                 )
 
         for detector in self._detectors:
@@ -632,13 +638,13 @@ class Pipeline:
             name = self._wire_name(flow.reader)
             detail = f"{flow.label} → {name} → {flow.domain}"[: report.MAX_DETAIL_CHARS]
         return Finding(
-            detector="taint",
+            detector="sensitive_files",
             root=flow.root,
             subject=flow.root,
             ts_ns=flow.ts_ns,
             bits=self._sensitive_rules.bits,
             detail=detail,
-            event_type="taint_flow",
+            event_type="sensitive_exposure",
             domain=flow.domain,
             # E133: a policy domain has no local vendor; its tool name comes from the policy.
             ai_tool=self._ai_rules.vendor_for(flow.domain) or self._policy_domains.get(flow.domain),

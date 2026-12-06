@@ -26,7 +26,7 @@ Above 100 columns, ``#evidence`` reads (top to bottom):
 
 ``#sent`` above 100 columns is the story strip, not a table (``sent_story_row(widget, elapsed,
 payload, width)``): ``#sent-title`` holds just ``Sent``; a row is ``<+t s>  <mark> <type with
-spaces>  ...``: ``taint flow`` / ``agent detected`` / ``canary touch`` (spaces, not the wire name),
+spaces>  ...``: ``sensitive exposure`` / ``agent detected`` / ``canary touch`` (spaces, not the wire name),
 no tool column, the ``action_taken`` only when it is not ``logged``. A freeze reads
 ``froze  <identity>  on <trigger>, before detection (simulated: replay sends no signals)``
 (option (b) of the card; ``(SIGSTOP sent by the sensor)`` live).
@@ -398,7 +398,7 @@ def test_2_each_detector_label_appears_once_with_its_detail_on_one_line_under_it
             await _wait_for(
                 pilot,
                 lambda: "agent loop" in _view(app, "#evidence")
-                and "taint" in _view(app, "#evidence")
+                and "sensitive files" in _view(app, "#evidence")
                 and "Over time" in _view(app, "#evidence"),
                 "detector breakdown settled",
             )
@@ -406,14 +406,14 @@ def test_2_each_detector_label_appears_once_with_its_detail_on_one_line_under_it
             lines = text.splitlines()
             # Each detector gets its own left-aligned breakdown row with marker, bits, %, and detail.
             assert text.count("agent loop") == 1, text
-            assert text.count("taint") == 1, text
+            assert text.count("sensitive files") == 1, text
             loop_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
-            taint_row = next(i for i, ln in enumerate(lines) if "taint" in ln)
+            taint_row = next(i for i, ln in enumerate(lines) if "sensitive files" in ln)
             assert loop_row != taint_row
             assert lines[loop_row].startswith("● agent loop")
             assert re.search(r"agent loop\s+17\.3 bits\s+\d+%\s+39 commands in 10 s", lines[loop_row])
-            assert lines[taint_row].startswith("● taint")
-            assert re.search(r"taint\s+7\.9 bits\s+\d+%\s+customer export", lines[taint_row])
+            assert lines[taint_row].startswith("● sensitive files")
+            assert re.search(r"sensitive files\s+7\.9 bits\s+\d+%\s+customer export", lines[taint_row])
             label_index = _over_time_label(text)[0]
             assert max(loop_row, taint_row) < label_index
 
@@ -642,15 +642,15 @@ def test_6_agent_column_has_that_width_in_the_app(sensors) -> None:  # noqa: F81
 def _payloads() -> list[dict]:
     return [
         {
-            "event_type": "taint_flow", "process": "claude", "process_chain": ["sudo", "claude"],
+            "event_type": "sensitive_exposure", "process": "claude", "process_chain": ["sudo", "claude"],
             "domain": "api.example.com", "action_taken": "logged", "ai_tool": "Claude Code",
-            "evidence": [{"detector": "taint", "bits": 4.5, "detail": "customer export"}],
+            "evidence": [{"detector": "sensitive_files", "bits": 4.5, "detail": "customer export"}],
         },
         {
             "event_type": "agent_detected", "process": "claude", "process_chain": ["sudo", "claude"],
             "action_taken": "blocked", "ai_tool": "Claude Code",
             "evidence": [{"detector": "loop", "bits": 17.3, "detail": "x"},
-                         {"detector": "taint", "bits": 7.9, "detail": "y"}],
+                         {"detector": "sensitive_files", "bits": 7.9, "detail": "y"}],
         },
         {
             "event_type": "canary_touch", "process": "bash", "process_chain": ["claude", "bash"],
@@ -680,8 +680,8 @@ def test_7_story_row_has_spaced_type_no_tool_and_action_only_when_not_logged(wid
     for line in (taint, detected, canary):
         assert cell_len(line) <= width
         assert "Claude Code" not in line  # no tool column
-        assert "taint_flow" not in line and "agent_detected" not in line and "canary_touch" not in line
-    assert taint.startswith("+0.2 s") and re.search(r"taint flow\s+claude\s+customer export", taint), taint
+        assert "sensitive_exposure" not in line and "agent_detected" not in line and "canary_touch" not in line
+    assert taint.startswith("+0.2 s") and re.search(r"sensitive exposure\s+claude\s+customer export", taint), taint
     assert "logged" not in taint and "logged" not in canary
     assert re.search(r"canary touch\s+bash\s+\.env decoy", canary), canary
     assert re.search(r"agent detected\s+claude\s+blocked\s+25\.2 bits", detected), detected
@@ -707,10 +707,10 @@ def test_7_replay_above_100_columns_uses_the_story_strip(size: tuple[int, int]) 
             assert _view(app, "#sent-title").strip() == "Sent"  # no header line
             text = _view(app, "#events")
             assert not all(n in text for n in ("time", "type", "process", "tool", "action", "detail"))
-            assert "taint_flow" not in text and "agent_detected" not in text
+            assert "sensitive_exposure" not in text and "agent_detected" not in text
             assert "Anthropic" not in text.replace("api.anthropic.com", "")  # no tool column
             assert "logged" not in text
-            assert re.search(r"^\+\d+\.\d s\s+→ taint flow\s+cat\s+customer export", text, re.MULTILINE)
+            assert re.search(r"^\+\d+\.\d s\s+→ sensitive exposure\s+cat\s+customer export", text, re.MULTILINE)
             assert re.search(
                 r"^\+\d+\.\d s\s+◆ agent detected\s+claude\s+25\.2 bits", text, re.MULTILINE
             )
@@ -729,16 +729,16 @@ def test_7_freeze_row_says_it_came_before_detection(size: tuple[int, int]) -> No
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
             await _wait_for(
                 pilot,
-                lambda: "taint flow" in _view(app, "#events")
+                lambda: "sensitive exposure" in _view(app, "#events")
                 and "agent detected" in _view(app, "#events"),
                 "freeze story settled",
             )
             lines = _view(app, "#events").splitlines()
-            taint = next(i for i, ln in enumerate(lines) if "taint flow" in ln)
+            taint = next(i for i, ln in enumerate(lines) if "sensitive exposure" in ln)
             assert "blocked" in lines[taint]  # not logged: the action is shown
             freeze = lines[taint + 1]
             assert re.search(
-                r"\+\d+\.\d s\s+⏸ froze\s+claude\s+on taint flow, before detection "
+                r"\+\d+\.\d s\s+⏸ froze\s+claude\s+on sensitive exposure, before detection "
                 r"\(simulated: replay sends no signals\)",
                 freeze,
             ), freeze
@@ -758,14 +758,14 @@ def test_7_at_100x30_sent_keeps_the_old_lines() -> None:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
             await _wait_for(
                 pilot,
-                lambda: "taint_flow" in _view(app, "#events")
+                lambda: "sensitive_exposure" in _view(app, "#events")
                 and "agent_detected" in _view(app, "#events"),
                 "narrow sent settled",
             )
             assert app.query_one("#sent").size.width < 100
             text = _view(app, "#sent-title") + "\n" + _view(app, "#events")
             assert not all(n in text for n in ("time", "process", "tool", "action", "detail"))
-            assert re.search(r"^\+\d+\.\d s\s+→ taint_flow customer export", text, re.MULTILINE)
+            assert re.search(r"^\+\d+\.\d s\s+→ sensitive_exposure customer export", text, re.MULTILINE)
             assert re.search(r"^\+\d+\.\d s\s+◆ agent_detected claude\s+25\.2 bits", text, re.MULTILINE)
 
     _run_plain(scenario)

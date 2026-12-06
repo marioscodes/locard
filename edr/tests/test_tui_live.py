@@ -78,7 +78,7 @@ def _root(total: float, identity: str = "claude", pid: int = 12616) -> RootSnaps
         ai_tool="Claude Code",
         total_bits=total,
         threshold_bits=10.0,
-        evidence=(Evidence("taint", total, "customer export"),),
+        evidence=(Evidence("sensitive_files", total, "customer export"),),
         loop=LoopState(s=1.0, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
         nodes=(NodeSnapshot(key, None, identity),),
     )
@@ -86,11 +86,11 @@ def _root(total: float, identity: str = "claude", pid: int = 12616) -> RootSnaps
 
 def _payload(detail: str, action: str = "logged") -> dict:
     return {
-        "event_type": "taint_flow",
+        "event_type": "sensitive_exposure",
         "process": "claude",
         "domain": "api.example.com",
         "action_taken": action,
-        "evidence": [{"detector": "taint", "bits": 4.5, "detail": detail}],
+        "evidence": [{"detector": "sensitive_files", "bits": 4.5, "detail": detail}],
     }
 
 

@@ -136,7 +136,7 @@ def _taint(pipeline: Pipeline, *, agent_argv: list[str], child_path: str) -> dic
     pipeline.feed(fork(t=20, parent=root, child=child))
     pipeline.feed(exec_(t=21, proc=child, path=child_path, argv=[child_path]))
     payloads = pipeline.feed(open_(t=22, proc=child, path="/home/dev/work/customers.csv"))
-    assert [p["event_type"] for p in payloads] == ["taint_flow"]
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure"]
     return payloads[0]
 
 
@@ -719,7 +719,7 @@ def test_dry_run_prints_the_wire_form(
     assert cli() == 0
 
     payloads = _stdout_payloads(capsys)
-    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure", "agent_detected"]
     # The CLI uses the shipped allowlist, where `bash` is known (P5b: its prefix is kept) but
     # `bash:run-task` is not, so the script name is tokenised.
     from locard.wire_names import load_known
@@ -815,7 +815,7 @@ def test_gif_sample_replay_with_a_key_changes_only_names() -> None:
     plain = _gif_payloads(None)
     keyed = _gif_payloads(_wire(known=GIF_KNOWN))
 
-    assert [p["event_type"] for p in plain] == ["taint_flow", "agent_detected"]
+    assert [p["event_type"] for p in plain] == ["sensitive_exposure", "agent_detected"]
     assert [p["event_type"] for p in keyed] == [p["event_type"] for p in plain]
     assert [p["occurred_at"] for p in keyed] == [p["occurred_at"] for p in plain]
 

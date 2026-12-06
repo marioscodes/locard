@@ -80,9 +80,9 @@ AGENT_SPLIT_TUNE_BOUND = 50
 RULE_OF_THREE_NUMERATOR = 3.0
 
 # T26 rule 3: payloads that count as detecting an agent.
-DETECTION_EVENT_TYPES = frozenset({"agent_detected", "taint_flow"})
+DETECTION_EVENT_TYPES = frozenset({"agent_detected", "sensitive_exposure"})
 # E121: payload types that count as a false alarm on non-agent recordings (local_model is inventory).
-FALSE_ALARM_EVENT_TYPES = frozenset({"agent_detected", "taint_flow", "canary_touch"})
+FALSE_ALARM_EVENT_TYPES = frozenset({"agent_detected", "sensitive_exposure", "canary_touch"})
 
 # Review finding 6: occurred_at has ms precision while enrolled_ns is ns, so small negative
 # differences (> -1 s) are clamped to 0.0; anything <= -1 s is kept and warned as a bug.
@@ -337,7 +337,7 @@ def _agent_group(result: RecordingResult) -> str:
 
 
 def _is_detected(result: RecordingResult) -> bool:
-    """Return True when the run has at least one ``agent_detected`` or ``taint_flow`` (T26 rule 3)."""
+    """Return True when the run has at least one ``agent_detected`` or ``sensitive_exposure`` (T26 rule 3)."""
     return any(result.payloads_by_type.get(etype, 0) > 0 for etype in DETECTION_EVENT_TYPES)
 
 
@@ -503,7 +503,7 @@ def _attribute_feed_payload(
     if key is not None and pipeline.tree.get(key) is not None and pipeline.root_of(key) is not None:
         return True
 
-    if payload.get("event_type") == "taint_flow":
+    if payload.get("event_type") == "sensitive_exposure":
         # Taint can also fire for a tree whose root matches; fall back to root-chain prefix.
         chain = payload.get("process_chain") or []
         for root in agent_roots:
@@ -890,7 +890,7 @@ def format_report(data: Mapping[str, Any]) -> str:
     lines.append(f"False alarms (report): {fa['text']}")
     if "false_alarms_excluding_idle" in data:  # E144
         lines.append(f"False alarms (report, excluding idle): {data['false_alarms_excluding_idle']['text']}")
-    lines.append("  rule: counts agent_detected, taint_flow, canary_touch only (E121)")
+    lines.append("  rule: counts agent_detected, sensitive_exposure, canary_touch only (E121)")
     for split_name in ("fit", "tune"):
         split_fa = data["false_alarms_by_split"][split_name]
         lines.append(f"  {split_name}: {split_fa['text']}")

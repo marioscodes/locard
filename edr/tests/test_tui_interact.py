@@ -122,6 +122,7 @@ from tests._tui_support import (
     _cell_len,
     _lframe,
     _live_app,
+    _freeze_customer_export_config,
     _lroot,
     _meter_line,
     _moved,
@@ -312,7 +313,7 @@ def test_1_details_list_the_activity_rows_and_a_node_selection_shows_the_node(se
     ]
     nodes = _tree(key, 4)
     root = _lroot("claude", 12616, 8.0, evidence=(  # 4.0 + 2.0 shown: 2.0 is "other"
-        Evidence("taint", 4.0, "customer export"), Evidence("agent_loop", 2.0, "9 commands in 10 s"),
+        Evidence("sensitive_files", 4.0, "customer export"), Evidence("agent_loop", 2.0, "9 commands in 10 s"),
     ), chain=("sudo", "bash", "claude"), nodes=nodes, activity=items)
 
     async def scenario():
@@ -373,7 +374,7 @@ def test_2_replay_why_rows_sum_to_the_total_and_show_the_threshold() -> None:
 def test_2_live_why_has_an_other_row_shares_and_the_threshold(sensors) -> None:  # noqa: F811
     sensor = sensors.start()
     root = _lroot("claude", 12616, 20.0, 12.5, evidence=(
-        Evidence("taint", 5.0, "customer export"), Evidence("agent_loop", 3.0, "loop"),
+        Evidence("sensitive_files", 5.0, "customer export"), Evidence("agent_loop", 3.0, "loop"),
         Evidence("lineage", 2.0, "odd parent"),
     ))
 
@@ -386,7 +387,7 @@ def test_2_live_why_has_an_other_row_shares_and_the_threshold(sensors) -> None: 
             text = _view(app, "#why")
             rows = _bits_rows(text)
             assert rows == {
-                "taint": (5.0, 25), "agent_loop": (3.0, 15), "lineage": (2.0, 10), "other": (10.0, 50),
+                "sensitive_files": (5.0, 25), "agent_loop": (3.0, 15), "lineage": (2.0, 10), "other": (10.0, 50),
             }
             assert sum(bits for bits, _ in rows.values()) == pytest.approx(20.0)
             assert re.search(r"^total\s+20\.0\b", text, re.MULTILINE)
@@ -546,7 +547,7 @@ def test_3_seeking_back_removes_the_freeze_the_crossing_and_the_later_payloads()
             await _wait_until(pilot, lambda: "⏸" in _view(app, "#events"), "the freeze row")
             assert "⏸" in _view(app, "#events") and "⏸" in _view(app, "#agents")
             assert "crossed at" in _view(app, "#evidence")
-            assert [p["event_type"] for p in app.payloads] == ["taint_flow", "agent_detected"]
+            assert [p["event_type"] for p in app.payloads] == ["sensitive_exposure", "agent_detected"]
             end = app.replay_clock_ns
             await pilot.press("left")  # about 2.9 s: before the first finding
             await _moved(pilot, app, end, forward=False)
@@ -555,7 +556,7 @@ def test_3_seeking_back_removes_the_freeze_the_crossing_and_the_later_payloads()
             await _wait_until(pilot, lambda: "⏸" not in _screen_text(app), "freeze gone")
             assert "⏸" not in _screen_text(app)
             assert "crossed at" not in _view(app, "#evidence")
-            assert "taint_flow" not in _view(app, "#events")
+            assert "sensitive_exposure" not in _view(app, "#events")
             assert app.snapshot == _reference_at(GIF_SAMPLE, app.snapshot_ns)
 
     _run(scenario)
@@ -567,7 +568,7 @@ def test_3_seek_keys_do_nothing_in_live_mode(sensors) -> None:  # noqa: F811
     async def scenario():
         app = _live_app(sensors.path)
         async with app.run_test(size=SIZE) as pilot:
-            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("taint_flow", "label-one")])
+            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("sensitive_exposure", "label-one")])
             before = (app.snapshot_ns, _view(app, "#status"), _view(app, "#events"), len(app.payloads))
             await pilot.press("left", "right", "n", "p")
             await pilot.pause(0.3)
@@ -1003,13 +1004,13 @@ def test_6_filter_cycles_shows_only_matching_lines_and_all_restores_the_order() 
                 return _view(app, "#events")
 
             text = await step("agent_detected")
-            assert "agent_detected" in text and "taint_flow" not in text
-            text = await step("taint_flow")
-            assert "taint_flow" in text and "agent_detected" not in text
+            assert "agent_detected" in text and "sensitive_exposure" not in text
+            text = await step("sensitive_exposure")
+            assert "sensitive_exposure" in text and "agent_detected" not in text
             text = await step("canary_touch")
-            assert "taint_flow" not in text and "agent_detected" not in text
+            assert "sensitive_exposure" not in text and "agent_detected" not in text
             text = await step("local_model")
-            assert "taint_flow" not in text and "agent_detected" not in text
+            assert "sensitive_exposure" not in text and "agent_detected" not in text
             await pilot.press("e")
             await _wait_until(pilot, lambda: app.event_filter == "all", "all again")
             await _wait_until(pilot, lambda: _filter_lines(app) == everything, "every line back, in order")
@@ -1024,19 +1025,19 @@ def test_6_new_payloads_that_do_not_match_stay_hidden_and_a_resize_keeps_the_fil
     async def scenario():
         app = _live_app(sensors.path)
         async with app.run_test(size=SIZE) as pilot:
-            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("taint_flow", "TAINT-ONE")])
+            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("sensitive_exposure", "TAINT-ONE")])
             await pilot.press("e", "e")  # all -> agent_detected -> taint_flow
-            await _wait_until(pilot, lambda: app.event_filter == "taint_flow", "taint_flow")
+            await _wait_until(pilot, lambda: app.event_filter == "sensitive_exposure", "sensitive_exposure")
             await _show(pilot, app, sensor, [_lroot()], 1.0, [_payload("agent_detected", "d", "claude")])
             await _wait_until(pilot, lambda: len(app.payloads) == 2, "the second payload")
             await _wait_until(pilot, lambda: "TAINT-ONE" in _view(app, "#events"), "the shown payload")
             assert "agent_detected" not in _view(app, "#events")
             await pilot.resize_terminal(*STORY)  # re-formats every kept row
-            await _wait_until(pilot, lambda: "taint flow" in _view(app, "#events"), "story format")
+            await _wait_until(pilot, lambda: "sensitive exposure" in _view(app, "#events"), "story format")
             assert "TAINT-ONE" in _view(app, "#events")
             assert "agent detected" not in _view(app, "#events") and "agent_detected" not in _view(app, "#events")
             # a blocked payload while filtered: its payload line shows, its freeze row stays hidden
-            blocked = _payload("taint_flow", "TAINT-BLOCKED", action="blocked")
+            blocked = _payload("sensitive_exposure", "TAINT-BLOCKED", action="blocked")
             await _show(pilot, app, sensor, [_lroot()], 2.0, [blocked])
             await _wait_until(pilot, lambda: len(app.payloads) == 3, "the blocked payload")
             await _wait_until(pilot, lambda: "TAINT-BLOCKED" in _view(app, "#events"), "its line")
@@ -1148,7 +1149,7 @@ def _capture(app) -> list[str]:
 def test_9_y_copies_the_newest_shown_payload_as_one_ascii_json_line(sensors) -> None:  # noqa: F811
     sensor = sensors.start()
     # The wire payloads name the process by a pseudonym; the local names must never be copied.
-    first = _payload("taint_flow", "TAINT-ONE", "h_deadbeef")
+    first = _payload("sensitive_exposure", "TAINT-ONE", "h_deadbeef")
     second = _payload("agent_detected", "d", "h_deadbeef")
     activity = [ActivityItem(T0 + NS, "open", ProcKey(12616, T0 - 5 * NS + 12616), "cat",
                              "SECRET-MARKER /srv/customers.csv", "customer export")]
@@ -1166,7 +1167,7 @@ def test_9_y_copies_the_newest_shown_payload_as_one_ascii_json_line(sensors) -> 
             assert copied[0] == json.dumps(second, ensure_ascii=True) and "\n" not in copied[0]
             assert "copied" in (app.last_message or "") and "copied" in _view(app, "#status")
             await pilot.press("e", "e")  # filter taint_flow: the newest *shown* is the first payload
-            await _wait_until(pilot, lambda: app.event_filter == "taint_flow", "filter")
+            await _wait_until(pilot, lambda: app.event_filter == "sensitive_exposure", "filter")
             await pilot.press("y")
             await _wait_until(pilot, lambda: len(copied) == 2, "second copy")
             assert copied[1] == json.dumps(first, ensure_ascii=True)
@@ -1191,7 +1192,7 @@ def test_9_y_copies_the_newest_shown_payload_as_one_ascii_json_line(sensors) -> 
 
 def test_9_y_with_a_freeze_row_as_the_newest_sent_line_copies_the_blocked_payload(sensors) -> None:  # noqa: F811
     sensor = sensors.start()
-    blocked = _payload("taint_flow", "TAINT-BLOCKED", "h_deadbeef", action="blocked")
+    blocked = _payload("sensitive_exposure", "TAINT-BLOCKED", "h_deadbeef", action="blocked")
 
     async def scenario():
         app = _live_app(sensors.path)
@@ -1209,7 +1210,7 @@ def test_9_y_with_a_freeze_row_as_the_newest_sent_line_copies_the_blocked_payloa
 
 def test_9_a_payload_with_control_characters_and_a_lone_surrogate_copies_as_escaped_ascii(sensors) -> None:  # noqa: F811
     sensor = sensors.start()
-    nasty = _payload("taint_flow", "a\nb\x1bc\x9bd\udcffe")
+    nasty = _payload("sensitive_exposure", "a\nb\x1bc\x9bd\udcffe")
 
     async def scenario():
         app = _live_app(sensors.path)
@@ -1253,7 +1254,7 @@ def test_9_a_clipboard_failure_says_copy_not_supported_and_the_app_keeps_running
 
         app.copy_to_clipboard = broken
         async with app.run_test(size=SIZE) as pilot:
-            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("taint_flow", "x")])
+            await _show(pilot, app, sensor, [_lroot()], 0.0, [_payload("sensitive_exposure", "x")])
             await pilot.press("y")
             await _wait_until(pilot, lambda: "copy not supported" in (app.last_message or ""), "message")
             assert "copy not supported" in _view(app, "#status")
@@ -1281,7 +1282,7 @@ def test_10_f_turns_the_simulated_freeze_on_and_off_without_signals_or_state(tmp
     state_before = simulated_state.stat().st_mtime_ns if simulated_state.exists() else None
 
     async def scenario():
-        app = _replay()  # started without freeze
+        app = _replay(config_dir=_freeze_customer_export_config())  # started without freeze
         async with app.run_test(size=SIZE) as pilot:
             await _started(pilot, app)
             assert app.freeze_simulated is False and "freeze" not in _view(app, "#status")

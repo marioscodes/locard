@@ -854,3 +854,53 @@ def test_pending_reads_stay_bounded():
     # (Reads the private list: there is no public size accessor.)
     in_window = sum(1 for t in times if t >= times[-1] - READ_FIRST_WINDOW_NS)
     assert len(watch._reads) <= in_window
+
+
+def test_sensitive_toml_parses_tiers_and_freeze_flags(tmp_path):
+    """D6: every [sensitive.<label>] requires tier in {1, 2, 3} and bool freeze."""
+    rules = load_sensitive_rules(SENSITIVE_PATH)
+    for label in ("ssh key", "cloud credentials", "kube config", "private key"):
+        assert rules.labels[label].tier == 1
+        assert rules.labels[label].freeze is True
+    for label in ("env file", "customer export"):
+        assert rules.labels[label].tier == 2
+        assert rules.labels[label].freeze is False
+
+    # Missing tier is rejected
+    bad_tier_missing = tmp_path / "missing_tier.toml"
+    bad_tier_missing.write_text(
+        '[sensitive."secret"]\npaths = ["**/.secret"]\nfreeze = false\nsource = "test"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tier"):
+        load_sensitive_rules(bad_tier_missing)
+
+    # Out-of-range or bool tier is rejected
+    for raw_tier in ("0", "4", "true"):
+        bad = tmp_path / f"tier_{raw_tier}.toml"
+        bad.write_text(
+            f'[sensitive."secret"]\npaths = ["**/.secret"]\ntier = {raw_tier}\nfreeze = false\nsource = "test"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="tier"):
+            load_sensitive_rules(bad)
+
+    # Missing or non-bool freeze is rejected
+    for extra in ("", 'freeze = "yes"\n', "freeze = 1\n"):
+        bad = tmp_path / f"freeze_{hash(extra)}.toml"
+        bad.write_text(
+            f'[sensitive."secret"]\npaths = ["**/.secret"]\ntier = 2\n{extra}source = "test"\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="freeze"):
+            load_sensitive_rules(bad)
+
+
+def test_shipped_sensitive_toml_excludes_export_csv():
+    """D6 / A6-2: shipped sensitive.toml drops **/*export*.csv while keeping **/customers*.csv."""
+    rules = load_sensitive_rules(SENSITIVE_PATH)
+    rule = rules.labels["customer export"]
+    assert rule.matches("/home/dev/work/customers.csv", "~/work/customers.csv")
+    assert rule.matches("/home/dev/work/customers_2026.csv", "~/work/customers_2026.csv")
+    assert not rule.matches("/home/dev/work/report_export.csv", "~/work/report_export.csv")
+    assert not rule.matches("/home/dev/work/export_metrics.csv", "~/work/export_metrics.csv")

@@ -74,7 +74,7 @@ def test_gif_sample_gives_taint_flow_then_agent_detected_once_each():
     assert GIF_SAMPLE.is_file(), f"missing committed sample {GIF_SAMPLE}"
     assert GIF_SAMPLE.with_suffix(".meta.json").is_file()
     types = [p["event_type"] for p in _payloads(GIF_SAMPLE)]
-    assert types == ["taint_flow", "agent_detected"]
+    assert types == ["sensitive_exposure", "agent_detected"]
 
 
 @pytest.mark.parametrize("sample", [TAINT_SAMPLE, GIF_SAMPLE], ids=lambda p: p.name)
@@ -115,23 +115,36 @@ def _p10_payloads(pipeline) -> list[dict]:
 def test_p10_item_1_defaults_keep_every_payload_logged():
     """P10 item 1"""
     payloads = _p10_payloads(replay_pipeline())
-    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure", "agent_detected"]
     assert [p["action_taken"] for p in payloads] == ["logged", "logged"]
     assert _stable(payloads) == _stable(_reference_payloads(GIF_SAMPLE))
 
 
-def test_p10_item_2_responder_is_called_only_for_the_taint_flow_trigger():
+def test_p10_item_2_responder_is_called_only_for_the_taint_flow_trigger(tmp_path):
     """P10 item 2"""
+    import shutil
+
+    cfg = tmp_path / "config"
+    shutil.copytree(EDR_ROOT / "config", cfg)
+    sens = cfg / "sensitive.toml"
+    stext = sens.read_text(encoding="utf-8")
+    starget = '[sensitive."customer export"]\npaths = ["**/customers*.csv"]\ntier = 2\nfreeze = false'
+    assert starget in stext
+    sens.write_text(
+        stext.replace(starget, starget.replace("freeze = false", "freeze = true"), 1),
+        encoding="utf-8",
+    )
+
     calls: list = []
 
     def responder(key) -> str:
         calls.append(key)
         return "blocked"
 
-    pipeline = replay_pipeline(responder=responder, freeze_enabled=lambda: True)
+    pipeline = replay_pipeline(config_dir=cfg, responder=responder, freeze_enabled=lambda: True)
     payloads = _p10_payloads(pipeline)
-    assert [p["event_type"] for p in payloads] == ["taint_flow", "agent_detected"]
-    assert len(calls) == 1  # once, for taint_flow; agent_detected is not a freeze trigger
+    assert [p["event_type"] for p in payloads] == ["sensitive_exposure", "agent_detected"]
+    assert len(calls) == 1  # once, for freeze-enabled sensitive_exposure; agent_detected is not a freeze trigger
     by_type = {p["event_type"]: p for p in payloads}
-    assert by_type["taint_flow"]["action_taken"] == "blocked"
+    assert by_type["sensitive_exposure"]["action_taken"] == "blocked"
     assert by_type["agent_detected"]["action_taken"] == "logged"

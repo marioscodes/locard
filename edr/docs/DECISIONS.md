@@ -177,6 +177,7 @@ This is the curated record of sensor decisions. The dated originals from the hac
 | E181 | Wire schema v2 (W0): register request carries schema_version 2, collector and kernel; policy modes monitor and block only. | Registration versions the wire format and lets the server identify a degraded proc collector. The policy modes describe the two actions the sensor supports. Decided by Marios Sat 5 Dec 2026. |
 | E182 | Wire schema v2 (W0/W3): action_taken reports the freeze outcome. | A single field tells the receiver whether the sensor skipped the freeze, stopped the subtree fully or partially, refused, or failed. Decided by Marios Sat 5 Dec 2026. The advisor mapped the unnamed paths. |
 | E183 | Wire schema v2 (W0/W2): the heartbeat carries cumulative loss counters. | The server can track queue overflow, server refusals, and source errors across missed heartbeats. Decided by Marios Sat 5 Dec 2026. |
+| E184 | D6: rename `taint_flow` -> `sensitive_exposure` and detector `taint` -> `sensitive_files`, add `tier` (1/2/3) and `freeze` (`true`/`false`) to `config/sensitive.toml` (Tier-1 credentials freeze, Tier-2 `.env`/`customers*.csv` log + contribute fusion bits without standalone freeze), and drop `**/*export*.csv` (A6-2). | Tree-wide co-occurrence is not byte-level taint analysis, and context-dependent project files should not trigger standalone freeze. Post-freeze diffs in `sensitive.toml` and `fusion.toml` are declared in `test_rename.py` (E178). Decided by Marios Sun 6 Dec 2026. |
 
 ## Evaluation
 

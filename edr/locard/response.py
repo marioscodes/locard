@@ -1,7 +1,7 @@
 """Freeze responder: pause a misbehaving AI agent's processes with SIGSTOP (T39a, E106, E113).
 
 What it stops, and why the target is the nearest process with its own AI signal:
-    On a near-certain trigger (``canary_touch`` or ``taint_flow``), ``Freezer.target`` walks up
+    On a near-certain trigger (``canary_touch`` or freeze-enabled ``sensitive_exposure``), ``Freezer.target`` walks up
     from the triggering process to the nearest process (itself or an ancestor) that exhibited
     its own AI enrollment signal (a ``Signal.key`` in ``enroll.signals(root)``, e.g.
     ``node:claude``). It stops that target first so it cannot fork further, then stops its live

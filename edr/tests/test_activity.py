@@ -538,7 +538,7 @@ def test_sensitive_read_is_recorded_in_a_tree_enrolled_without_an_ai_connection(
     w.feed(open_(3 * SEC, ROOT, SENSITIVE))
     assert w.p.root_of(ROOT) == ROOT
     assert [(i.text, i.label) for i in opens(w)] == [(SENSITIVE, "customer export")]
-    assert not any(p["event_type"] == "taint_flow" for p in w.payloads)  # no flow, still recorded
+    assert not any(p["event_type"] == "sensitive_exposure" for p in w.payloads)  # no flow, still recorded
 
 
 def test_canary_opened_twice_a_second_apart_is_recorded_twice() -> None:
@@ -813,7 +813,7 @@ def test_control_characters_in_a_configured_label_are_shown_escaped(tmp_path: Pa
     """Labels come from TOML files that nothing validates for control characters."""
     cfg = config_copy(tmp_path)
     append(cfg / "canaries.toml", '\n[[canary]]\nlabel = "bad\\u001b[2Jcanary"\npath = "~/zqlabel/notes.txt"\nsource = "t"\n')
-    append(cfg / "sensitive.toml", '\n[sensitive."bad\\u009bsens"]\npaths = ["**/zqlabel.csv"]\nsource = "t"\n')
+    append(cfg / "sensitive.toml", '\n[sensitive."bad\\u009bsens"]\npaths = ["**/zqlabel.csv"]\ntier = 2\nfreeze = false\nsource = "t"\n')
     w = World(Pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=cfg))
     enroll(w)
     w.feed(open_(10 * SEC, ROOT, "/home/dev/zqlabel/notes.txt"), open_(11 * SEC, ROOT, "/home/dev/zqlabel.csv"))
@@ -1150,7 +1150,7 @@ def privacy_events() -> list[AnyEvent]:
     ]
 
 
-ALL_TYPES = {"local_model", "taint_flow", "canary_touch", "agent_detected"}
+ALL_TYPES = {"local_model", "sensitive_exposure", "canary_touch", "agent_detected"}
 
 
 def test_sentinels_are_in_the_activity_and_nowhere_else(
@@ -1270,9 +1270,9 @@ def test_events_sent_to_the_server_and_the_logs_of_a_real_run_have_no_sentinel(
 
 
 EXPECTED_SAMPLE_PAYLOAD_DIGESTS = {
-    # sha256 of json.dumps(payloads without event_id, sort_keys=True) from today's code (before L5).
-    "claude-gif-sample": "fa8090a2537772e317723da3414a45bfa947af927ac024d1007865b34524c554",
-    "claude-taint-sample": "8f58a200c39bc66e98cd9246d2b1e72d512cd4391c8dd688ad1987be49eae832",
+    # sha256 of json.dumps(payloads without event_id, sort_keys=True) after D6 (sensitive_exposure / sensitive_files).
+    "claude-gif-sample": "a2be3635b2cbd13e0a1ec4f0389a91cef0a02dce6d1da0c9b8d846537fc22cb6",
+    "claude-taint-sample": "191cebcaa150e2a4a6413da51e94f822c23fec0092784197838a393b909423b9",
 }
 
 
