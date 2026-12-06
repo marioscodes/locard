@@ -36,7 +36,7 @@ Screen {
     width: 1fr;
 }
 
-#agents, #root-drops, #evidence, #sent-title, #sensor {
+#agents, #root-drops, #evidence, #feed, #details, #why, #sent-title, #sensor {
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
@@ -93,6 +93,27 @@ VerticalScroll, #events {
 
 #keys {
     display: none;
+    height: auto;
+}
+
+#feed, #inspection, #details, #why, #search {
+    display: none;
+}
+
+#inspection {
+    dock: bottom;
+    overlay: screen;
+    width: 100%;
+    height: 55%;
+    offset: 0 -1;
+    background: ansi_default;
+    border-top: solid $rule;
+}
+
+#search {
+    dock: top;
+    overlay: screen;
+    height: 3;
 }
 
 .quiet { color: $quiet; }

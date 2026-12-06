@@ -30,7 +30,9 @@ pip install -e '.[tui]'
 python -m locard tui ../eval/edr/samples/claude-gif-sample.ndjson
 ```
 
-Press Space to pause or resume and `q` to quit. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
+Press `?` for keys. Space pauses or resumes and `q` quits. Use Up/Down or click to select a root. Click a node and press `c` to collapse or expand its descendants. Enter opens details, `w` opens the score breakdown and Escape closes the pane. Use `/` to search identities and Ctrl+N to cycle matches. Press `e` to filter Sent and `y` to copy its newest visible payload as JSON.
+
+The selected root's activity is available in details and appears below the evidence panel above 100 columns. In replay, Left/Right seek by 10 seconds, `n`/`p` jump between emitted events, `[`/`]` adjust the display threshold by half a bit, `0` resets it and `f` toggles simulated freezing. Use `python -m locard tui --help` for replay options. An installed package also provides `locard tui RECORDING`.
 Use `--no-anim` or set `LOCARD_TUI_NO_ANIM=1` to disable animations in replay or attach mode.
 
 Use `locard tui --attach PATH` to watch a running sensor's Unix socket as the same UID. Space holds the display while the TUI continues reading, and `r` reconnects after a disconnect. `+N not shown` counts roots omitted from the displayed frame. Sensor shows the payloads dropped since attach. Sent also shows that total for five seconds after the latest drop.

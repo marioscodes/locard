@@ -50,7 +50,7 @@ Paths in this table are relative to `edr/locard/`.
 | `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state, local activity and counters. Escape and bound activity strings for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot`, `ActivityItem`, `sanitise_activity_text()` |
 | `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots with local activity, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
 | `tui_socket.py` | Serve live frames to same-UID Unix socket clients with non-blocking sends and bounded backlogs. | `TuiServer`, `TuiServer.publish()`, `TuiSocketError` |
-| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace playback or read live frames on a worker thread. Scale the agent tree, evidence meter scale, charts, Sensor panel and Sent story strip to terminal size. Track display animation in the views and redraw at up to 30 frames/s while it runs. | `LocardApp`, `RowAnimations`, `agents_text()`, `evidence_text()`, `chart_rows()`, `sensor_text()`, `sent_text()`, `sent_story_row()` |
+| `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace and seek replay or read live frames on a worker thread. Render the agent tree, evidence, activity and Sent log with display-safe text. Handle selection, search, details, filtering, clipboard export and replay-only simulation controls. Scale and animate the display. | `LocardApp`, `RowAnimations`, `agents_text()`, `evidence_text()`, `feed_row()`, `display_safe()` |
 
 ## Configuration and tools
 
