@@ -1,6 +1,7 @@
 # Locard
 
 [![tests](https://github.com/marioscodes/locard/actions/workflows/tests.yml/badge.svg)](https://github.com/marioscodes/locard/actions/workflows/tests.yml)
+[![license](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **A Linux sensor that spots autonomous AI agents (Claude Code, Codex, Copilot CLI, aider) by what their processes do, not by what they type.**
 
@@ -61,6 +62,13 @@ python -m locard replay eval/edr/samples/claude-taint-sample.ndjson
 ```text
 lineage model not found: running without the lineage detector
 eval/edr/samples/claude-taint-sample.ndjson: events=97 enrolled_roots=1 findings=[taint=1] payloads=1 tree_health(entity_mismatches=0, late_events=0, midstream_orphans=0, reuses=0)
+```
+
+**Watch the terminal UI** (reproduces the GIF above; also supports `--attach PATH` for a live sensor):
+
+```bash
+pip install -e 'edr[tui]'
+python -m locard tui eval/edr/samples/claude-gif-sample.ndjson
 ```
 
 **Watch a scripted agent live** with Docker Compose, from the repository root. No container runs as root, privileged, in the host PID namespace or with added capabilities. Follow the sensor's output in a second terminal:
@@ -131,14 +139,14 @@ dev/record/          a kit for recording a real desktop session
 
 ## Status and future work
 
-The hackathon is over, and Locard continues as a portfolio project. The terminal UI in the GIF above replays a recording and shows the process tree, the evidence and the events as they happen; [`edr/README.md`](edr/README.md#watch-a-replay-in-the-terminal) shows how to run it (`python -m locard tui`).
+The hackathon is over, and Locard continues as an open-source project. The terminal UI in the GIF above replays recordings and can attach to a live sensor over a local Unix socket (`--attach`); [`edr/README.md`](edr/README.md#watch-locard-in-the-terminal) covers every mode and keybinding.
 
-Next come the audit fixes, then a third round of the vendor-blind research. Known limits and ideas are in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
+The high-priority audit fixes and codebase cleanup have landed. Next up are a minimal custom eBPF collector (replacing Tracee's overhead and missing failure return codes) and streaming anomaly detection for vendor-blind agent detection. Known limits and ideas are in [`edr/docs/BACKLOG.md`](edr/docs/BACKLOG.md).
 
 <br>
 
 ## Credits and license
 
-Sentinel was a five-person team effort: the team built its server, dashboard, browser extension and desktop agent. The sensor, its evaluation and this repository are by Marios Fragakis, and the sensor now has its own wire schemas in [`edr/schema/`](edr/schema/).
+Sentinel was a five-person team effort: the team built its server, dashboard, browser extension and desktop agent. The sensor, its evaluation and this repository are by Marios Fragakis, and the sensor has its own wire schemas in [`edr/schema/`](edr/schema/).
 
-© 2026 Marios Fragakis. All rights reserved. The code is published for reading; please get in touch if you'd like to use it.
+Licensed under the [Apache License 2.0](LICENSE). Contributions require signing the [Individual Contributor License Agreement](CLA.md).

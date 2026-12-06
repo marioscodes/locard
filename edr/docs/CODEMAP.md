@@ -21,7 +21,8 @@ Paths in this table are relative to `edr/locard/`.
 |---|---|---|
 | `__main__.py` | Dispatch run, replay, tui, canaries and thaw. Wire the source and pipeline for the run command. | `main()` |
 | `settings.py` | Resolve sensor settings from flags, environment, TOML and defaults. | `resolve_settings()`, `load_settings()` |
-| `config.py` | Locate rule files in the configured directory or bundled config. | `config_path()` |
+| `config.py` | Locate rule files in the configured directory or bundled config and validate sourced TOML tables. | `config_path()`, `read_sourced_table()`, `read_sourced_number()` |
+| `_io.py`, `_paths.py`, `_procfs.py` | Internal helpers for atomic file writes, path/label normalisation, and `/proc` parsing shared across modules. | `write_atomic()`, `normalize_path()`, `parse_stat_text()` |
 | `events.py` | Define the records shared by event sources and the pipeline. | `ProcKey`, `Fork`, `Exec`, `Exit`, `FileOpen`, `Connect`, `Dns`, `EnvKey` |
 | `reader.py` | Parse Tracee lines, count malformed input and sort offline recordings. | `parse_event()`, `parse_lines()`, `replay()` |
 | `sources.py` | Select a source, stream Tracee or paced replay input, reorder events and filter PIDs. | `pick_source()`, `tracee_source()`, `replay_source()`, `reorder()`, `drop_pids()` |
@@ -45,7 +46,7 @@ Paths in this table are relative to `edr/locard/`.
 | `client.py` | Register, read policy, send heartbeats and flush queued event batches with backoff after failures. | `registration_info()`, `ServerClient`, `EventQueue.flush()` |
 | `response.py` | Freeze eligible processes when the live policy and local config allow it. Track them for thaw. | `Freezer.freeze()`, `Freezer.thaw_all()` |
 | `replaying.py` | Build the offline pipeline and turn sorted input into event and tick steps. | `replay_pipeline()`, `iter_replay()` |
-| `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state, local activity and counters. Escape and bound activity strings for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot`, `ActivityItem`, `sanitise_activity_text()` |
+| `snapshot.py` | Hold read-only copies of enrolled trees, evidence, loop state, local activity and counters. Escape and bound activity strings for display. | `Snapshot`, `RootSnapshot`, `NodeSnapshot`, `ActivityItem`, `escape_unsafe_text()`, `sanitise_activity_text()` |
 | `tui_frame.py` | Encode and validate JSON lines carrying live TUI snapshots with local activity, payloads and drop counts. | `Frame`, `FrameError`, `encode_frame()`, `decode_frame()` |
 | `tui_socket.py` | Serve live frames to same-UID Unix socket clients with non-blocking sends and bounded backlogs. | `TuiServer`, `TuiServer.publish()`, `TuiSocketError` |
 | `tui/app.py`, `tui/views.py`, `tui/tui.tcss` | Pace and seek replay or read live frames on a worker thread. Render the agent tree, evidence, activity and Sent log with display-safe text. Handle selection, search, details, filtering, clipboard export and replay-only simulation controls. Scale and animate the display. | `LocardApp`, `RowAnimations`, `agents_text()`, `evidence_text()`, `feed_row()`, `display_safe()` |
