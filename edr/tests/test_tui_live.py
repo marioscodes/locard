@@ -47,122 +47,23 @@ from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import FRAME_VERSION, encode_frame
-from tests.test_tui import SIZE, _screen_text, _view, _wait_until
-
-T0 = 1_794_999_099_033_048_604
-NS = 1_000_000_000
-SCENARIO_TIMEOUT_S = 60.0
-WAIT_S = 10.0
-
-
-# ---------------------------------------------------------------- fake sensor
-
-
-class FakeSensor:
-    """A Unix socket server in a thread that sends queued bytes to its newest client."""
-
-    _CLOSE = object()
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        if path.exists():
-            path.unlink()
-        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._listener.bind(str(path))
-        self._listener.listen(4)
-        self._listener.settimeout(0.02)
-        self.connections = 0
-        self._out: queue.Queue = queue.Queue()
-        self._stop = threading.Event()
-        self._conn: socket.socket | None = None
-        self._thread = threading.Thread(target=self._serve, name="fake-sensor", daemon=True)
-        self._thread.start()
-
-    def _serve(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self._listener.accept()
-            except (TimeoutError, socket.timeout):
-                pass
-            except OSError:
-                return
-            else:
-                self._drop_conn()
-                conn.settimeout(2.0)
-                self._conn = conn
-                self.connections += 1
-            if self._conn is None:
-                time.sleep(0.01)
-                continue
-            try:
-                item = self._out.get(timeout=0.02)
-            except queue.Empty:
-                continue
-            if item is self._CLOSE:
-                self._drop_conn()
-                continue
-            try:
-                self._conn.sendall(item)
-            except OSError:
-                self._drop_conn()
-
-    def _drop_conn(self) -> None:
-        if self._conn is not None:
-            try:
-                self._conn.close()
-            except OSError:
-                pass
-            self._conn = None
-
-    def send(self, line: bytes) -> None:
-        self._out.put(line)
-
-    def close_connection(self) -> None:
-        """End of stream for the current client; the listener keeps running."""
-        self._out.put(self._CLOSE)
-
-    def shutdown(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=3.0)
-        self._drop_conn()
-        try:
-            self._listener.close()
-        except OSError:
-            pass
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
-
-
-class Sensors:
-    """Makes sensors on short paths (AF_UNIX allows 107 bytes) and stops them all in teardown."""
-
-    def __init__(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="locard-l3-", dir="/tmp"))
-        self.path = self.dir / "sensor.sock"
-        self._made: list[FakeSensor] = []
-
-    def start(self) -> FakeSensor:
-        sensor = FakeSensor(self.path)
-        self._made.append(sensor)
-        return sensor
-
-    def cleanup(self) -> None:
-        for sensor in self._made:
-            sensor.shutdown()
-        for leftover in self.dir.iterdir():
-            leftover.unlink()
-        self.dir.rmdir()
-
-
-@pytest.fixture
-def sensors():
-    made = Sensors()
-    try:
-        yield made
-    finally:
-        made.cleanup()
+from tests._tui_support import (
+    NS,
+    SCENARIO_TIMEOUT_S,
+    SIZE,
+    T0,
+    WAIT_S,
+    FakeSensor,
+    Sensors,
+    _FakeApp,
+    _live_app as _app,
+    _main_code,
+    _run_live as _run,
+    _screen_text,
+    _view,
+    _wait_until,
+    sensors,  # noqa: F401
+)
 
 
 # ---------------------------------------------------------------- frame helpers
@@ -212,17 +113,6 @@ def _frame(
     )
 
 
-def _app(path: Path):
-    pytest.importorskip("textual")
-    from locard.tui.app import LocardApp
-
-    return LocardApp(attach=path)
-
-
-def _run(coro_fn) -> None:
-    asyncio.run(asyncio.wait_for(coro_fn(), SCENARIO_TIMEOUT_S))
-
-
 def _status(app) -> str:
     return _view(app, "#status")
 
@@ -232,30 +122,6 @@ def _lines_with(text: str, needle: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- 1: CLI
-
-
-class _FakeApp:
-    created: list[tuple[tuple, dict]] = []
-
-    def __init__(self, *args, **kwargs) -> None:
-        type(self).created.append((args, kwargs))
-        self.return_code = None
-
-    def run(self) -> None:
-        return None
-
-
-def _main_code(argv: list[str], monkeypatch) -> int:
-    pytest.importorskip("textual")
-    import locard.tui.app as tui_app
-    from locard.__main__ import main
-
-    _FakeApp.created = []
-    monkeypatch.setattr(tui_app, "LocardApp", _FakeApp)
-    try:
-        return main(argv)
-    except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 1
 
 
 def test_1_cli_attach_alone_builds_a_live_app(monkeypatch) -> None:

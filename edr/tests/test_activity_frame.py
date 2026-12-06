@@ -62,48 +62,19 @@ from locard.tui_frame import (
     encode_frame,
 )
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
+from tests._tui_support import (
+    EDR_ROOT,
+    GIF_SAMPLE,
+    T0 as T,
+    activity_item as _item,
+    activity_line as _line,
+    codec_root as _root,
+    codec_snap as _snap,
+    edited_frame as _edited,
+    set_activity_item as _set_item,
+)
 
-T = 1_794_999_099_033_048_604
 KEY = ProcKey(12616, 1_794_999_099_023_958_655)
-
-
-def _item(i: int = 0, **over) -> ActivityItem:
-    fields = dict(
-        ts_ns=T + i, kind="exec", key=ProcKey(300 + i, T - 5), identity="git",
-        text=f"git status {i}", label=None,
-    )
-    fields.update(over)
-    return ActivityItem(**fields)
-
-
-def _root(pid: int = 12616, activity=None, **over) -> RootSnapshot:
-    key = ProcKey(pid, 1_794_999_099_023_958_655)
-    fields = dict(
-        key=key, identity="claude", chain=("bash", "claude"), ai_tool="Claude Code",
-        total_bits=7.5, threshold_bits=10.0, evidence=(Evidence("taint", 4.5, "customer export"),),
-        loop=LoopState(s=1.2, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
-        nodes=(NodeSnapshot(key, None, "claude"),),
-    )
-    if activity is not None:
-        fields["activity"] = tuple(activity)
-    fields.update(over)
-    return RootSnapshot(**fields)
-
-
-def _snap(*roots: RootSnapshot) -> Snapshot:
-    return Snapshot(roots=tuple(roots), events=1987, enrolled_roots=len(roots), live_roots=len(roots))
-
-
-def _line(*roots: RootSnapshot) -> bytes:
-    return encode_frame(T, _snap(*(roots or (_root(activity=[_item(0), _item(1, label="AI")]),))), [])
-
-
-def _edited(edit, line: bytes | None = None) -> bytes:
-    obj = json.loads(line or _line())
-    edit(obj)
-    return json.dumps(obj).encode()
 
 
 def _first_root(obj: dict) -> dict:
@@ -229,13 +200,6 @@ def _grow_to(n: int):
         items = _activity(obj)
         while len(items) < n:
             items.append(copy.deepcopy(items[0]))
-
-    return edit
-
-
-def _set_item(index: int, field: str, value):
-    def edit(obj: dict) -> None:
-        _activity(obj)[index][field] = value
 
     return edit
 

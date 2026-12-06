@@ -60,14 +60,33 @@ import pytest
 from locard.events import ProcKey
 from locard.snapshot import NodeSnapshot, Snapshot
 from locard.tui_frame import encode_frame
-from tests.test_tui import _app_class, _view, _wait_until
-from tests.test_tui_fill import _root
-from tests.test_tui_interact import _moved, _replay, _run, _started, _to_the_end
-from tests.test_tui_live import NS, T0, WAIT_S, sensors  # noqa: F401
-from tests.test_tui_live import _run as _run_live
-from tests.test_tui_scale import (
-    OVER_TIME_ROWS, SPARK, STORY, WIDE, _levels, _over_time_block, _plot_width,
-    _rendered_lines_fit, _threshold_row,
+from tests._tui_support import (
+    NS,
+    OVER_TIME_ROWS,
+    SPARK,
+    STORY,
+    T0,
+    WAIT_S,
+    WIDE,
+    _app_class,
+    _fill_root as _root,
+    _levels,
+    _lroot,
+    _moved,
+    _over_time_block,
+    _plot_width,
+    _rendered_lines_fit,
+    _replay,
+    _run_live,
+    _run_live as _run,
+    _shown,
+    _started,
+    _threshold_row,
+    _to_the_end,
+    _view,
+    _views,
+    _wait_until,
+    sensors,  # noqa: F401
 )
 
 HEADLINE = "Watching — no AI agent yet"
@@ -77,13 +96,6 @@ BRAILLE_ONLY = re.compile(r"^[\u2800-\u28ff ]*[\u2801-\u28ff][\u2800-\u28ff ]*$"
 COUNTS = re.compile(r"events/s\s+\d+")
 CHILD = re.compile(r"\bchild(\d+)\b")
 OLD = (100, 30)
-
-
-def _views():
-    pytest.importorskip("textual")
-    from locard.tui import views
-
-    return views
 
 
 # ================================================================ 1: the pure chart scale
@@ -518,7 +530,6 @@ def test_8_idle_counts_line_shows_events_and_roots_from_snapshot(sensors) -> Non
 
 def test_8_feed_has_a_blank_row_above_its_header(sensors) -> None:  # noqa: F811
     from locard.snapshot import ActivityItem
-    from tests.test_tui_interact import _lroot, _shown
 
     sensor = sensors.start()
     item = ActivityItem(T0 + NS, "exec", ProcKey(1, T0), "git", "git status", None)

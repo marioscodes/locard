@@ -10,10 +10,20 @@ from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import NodeSnapshot, Snapshot
 from locard.tui_frame import encode_frame
-from tests.test_tui import _view, _wait_until
-from tests.test_tui_interact import STORY, _live_app, _lroot, _payload, _show
-from tests.test_tui_live import NS, T0, WAIT_S, sensors  # noqa: F401
-from tests.test_tui_live import _run as _run_live
+from tests._tui_support import (
+    NS,
+    STORY,
+    T0,
+    WAIT_S,
+    _live_app,
+    _lroot,
+    _payload,
+    _run_live,
+    _show,
+    _view,
+    _wait_until,
+    sensors,  # noqa: F401
+)
 
 
 async def _send_snapshot(pilot, app, sensor, roots, elapsed_s: float, events: int) -> None:

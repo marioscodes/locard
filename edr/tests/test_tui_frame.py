@@ -38,31 +38,13 @@ from locard.tui_frame import (
     encode_frame,
 )
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
-
-T = 1_794_999_099_033_048_604
-
-
-def _root(pid: int = 12616, **over) -> RootSnapshot:
-    key = ProcKey(pid, 1_794_999_099_023_958_655)
-    fields = dict(
-        key=key,
-        identity="claude",
-        chain=("bash", "claude"),
-        ai_tool="Claude Code",
-        total_bits=7.5,
-        threshold_bits=10.0,
-        evidence=(Evidence("taint", 4.5, "customer export"),),
-        loop=LoopState(s=1.2, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
-        nodes=(NodeSnapshot(key, None, "claude"),),
-    )
-    fields.update(over)
-    return RootSnapshot(**fields)
-
-
-def _snap(*roots: RootSnapshot, events: int = 1987) -> Snapshot:
-    return Snapshot(roots=tuple(roots), events=events, enrolled_roots=len(roots), live_roots=len(roots))
+from tests._tui_support import (
+    EDR_ROOT,
+    GIF_SAMPLE,
+    T0 as T,
+    codec_root as _root,
+    codec_snap as _snap,
+)
 
 
 def _line(snapshot: Snapshot | None = None, payloads=(), **kw) -> bytes:

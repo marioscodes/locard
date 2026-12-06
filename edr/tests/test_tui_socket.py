@@ -50,7 +50,15 @@ from locard.pipeline import Pipeline
 from locard.snapshot import RootSnapshot, Snapshot
 from locard.tui_frame import MAX_PAYLOADS, MAX_ROOTS, Frame, decode_frame
 from tests.factories import exec_, open_
-from tests.test_runner import CANARY_PATH, EDR_ROOT, SAMPLE, FakeClient, FakeClock, _make_settings, _timed_source
+from tests._support import (
+    CANARY_PATH,
+    EDR_ROOT,
+    SAMPLE,
+    FakeClient,
+    FakeClock,
+    make_settings as _make_settings,
+    timed_source as _timed_source,
+)
 
 NOW = 5_000_000_000
 RECV_TIMEOUT_S = 2.0
