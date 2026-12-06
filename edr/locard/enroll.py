@@ -41,20 +41,18 @@ root's signals into the new top root. Lists live in data files with a source per
 from __future__ import annotations
 
 import fnmatch
-import ipaddress
 import logging
 import os
-import posixpath
-import re
 import stat
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from locard._paths import as_home_path, normalize_path, validate_label
 from locard.config import config_path
 from locard.events import AnyEvent, Connect, EnvKey, FileOpen, ProcKey
-from locard.netmap import NetMap
+from locard.netmap import NetMap, is_valid_port, match_domain, normalize_domain, parse_ip
 from locard.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
@@ -65,11 +63,6 @@ MODEL_FILE = "model_file"
 AI_CONFIG = "ai_config"
 ENV_KEY = "env_key"
 LOCAL_AI = "local_ai"
-
-# A home directory in a FileOpen path: /root or /home/<user>. This is the Linux default layout
-# (useradd's HOME=/home, FHS 3.0 for /root); a user with a home elsewhere is missed (unverified
-# whether the demo machines have any).
-_HOME_PREFIX = re.compile(r"^(?:/root|/home/[^/]+)/")
 
 # E126 (T40b card): live magic checks read at most 8 bytes so they never read file contents.
 MAX_MAGIC_READ_BYTES = 8
@@ -158,11 +151,7 @@ class AiSignalRules:
         Same matching as ``ai_domain_for`` (E39). Taint uses this one (E66), so a domain that
         does not enroll (E61) is still a destination.
         """
-        name = name.rstrip(".").lower()
-        for domain, _vendor in sorted(self.destinations):  # sorted: the same answer on every run
-            if name == domain or name.endswith("." + domain):
-                return domain
-        return None
+        return match_domain(name, (domain for domain, _vendor in self.destinations))
 
     def vendor_for(self, name: str) -> str | None:
         """The vendor ("OpenAI", "Anthropic", "Google") of the listed domain matching ``name``."""
@@ -177,11 +166,7 @@ class AiSignalRules:
         ``api.openai.com.evil.net`` and ``notapi.openai.com`` don't match: a subdomain must end
         in "." + the listed domain.
         """
-        name = name.rstrip(".").lower()
-        for domain in sorted(self.ai_domains):  # sorted: the same answer on every run
-            if name == domain or name.endswith("." + domain):
-                return domain
-        return None
+        return match_domain(name, self.ai_domains)
 
     def is_ai_domain(self, name: str) -> bool:
         """For ``NetMap(protect=...)``: the same check as the ``ai_domain`` signal (T9 card)."""
@@ -204,8 +189,7 @@ class AiSignalRules:
 
 def _check_label(kind: str, label: str) -> None:
     # E34: labels are what leaves the sensor, so they can't carry a path.
-    if not label or "/" in label:
-        raise ValueError(f"{kind}: bad label {label!r} (must be non-empty, without '/')")
+    validate_label(label, context=f"{kind}: bad label")
 
 
 def _check_source(kind: str, label: str, entry: dict) -> None:
@@ -256,7 +240,7 @@ def _local_ai_rule(label: str, entry: dict) -> LocalAiRule:
     _check_source(LOCAL_AI, label, entry)
     raw_ports = entry.get("ports", [])
     if not isinstance(raw_ports, list) or not raw_ports or not all(
-        isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in raw_ports
+        is_valid_port(p) for p in raw_ports
     ):
         raise ValueError(f"{LOCAL_AI}.{label}: 'ports' must be a non-empty list of TCP ports (1..65535)")
     vendor = entry.get("vendor", "")
@@ -275,7 +259,7 @@ def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str],
     enrolling: set[str] = set()
     destinations: list[tuple[str, str]] = []
     for name, entry in data.get("domains", {}).items():
-        domain = name.rstrip(".").lower()
+        domain = normalize_domain(name)
         flag = entry.get("enroll", True)
         if not isinstance(flag, bool):
             raise ValueError(f"{path}: {name}: 'enroll' must be true or false")
@@ -321,15 +305,15 @@ def load_ai_signal_rules(path: Path | None = None, domains_path: Path | None = N
 def _config_pattern_matches(pattern: str, path: str) -> bool:
     """Does a FileOpen path match one ai_config pattern? See ai_signals.toml for the rules."""
     if pattern.startswith("~/"):
-        home = _HOME_PREFIX.match(path)
-        if home is None:
+        home_path = as_home_path(path)
+        if home_path is None:
             return False
-        return fnmatch.fnmatchcase(path[home.end():], pattern[2:])
+        return fnmatch.fnmatchcase(home_path, pattern)
     return fnmatch.fnmatchcase(path, pattern)
 
 
 def _ai_config_label(rules: AiSignalRules, path: str) -> str | None:
-    path = posixpath.normpath(path)  # "/home/dev/./.claude//x" -> "/home/dev/.claude/x"
+    path = normalize_path(path)  # "//home/dev/./.claude//x" -> "/home/dev/.claude/x"
     for rule in rules.ai_configs:
         if any(_config_pattern_matches(p, path) for p in rule.patterns):
             return rule.label
@@ -357,7 +341,7 @@ def _model_file_label(
     than the magic needs (E60, E126), we trust the path rule (a missed AI tree is worse than
     scoring one extra tree, E5) and notify ``on_unreadable`` so the sensor logs once.
     """
-    norm_path = posixpath.normpath(path)
+    norm_path = normalize_path(path)
     for rule in rules.model_files:
         if not _model_file_matches(rule, norm_path):
             continue
@@ -382,13 +366,8 @@ def _model_file_label(
 
 def is_loopback(addr: str) -> bool:
     """True for IPv4 127.0.0.0/8 and IPv6 ::1 (including IPv4-mapped ::ffff:127.0.0.0/8)."""
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped.is_loopback
-    return ip.is_loopback
+    ip = parse_ip(addr)
+    return ip is not None and ip.is_loopback
 
 
 # --- enrollment ------------------------------------------------------------------------------
@@ -519,13 +498,9 @@ class Enrollment:
 
     def _ancestors(self, key: ProcKey) -> list[ProcKey]:
         """``key`` and its ancestors, nearest first, through the tree's parent links."""
-        chain: list[ProcKey] = []
-        current: ProcKey | None = key
-        while current is not None and current not in chain:  # "not in chain": guard against a loop
-            chain.append(current)
-            node = self._tree.get(current)
-            current = node.parent if node is not None else None
-        return chain
+        if self._tree.get(key) is None:
+            return [key]
+        return [key, *(node.key for node in self._tree.ancestors(key))]
 
     def _enroll(self, sig: Signal) -> None:
         """Add a signal to its tree, making its process a new root if it is in no tree yet."""

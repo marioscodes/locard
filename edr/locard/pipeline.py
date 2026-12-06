@@ -45,8 +45,9 @@ from pathlib import Path
 from typing import Literal
 
 from locard import report
-from locard.behaviour import Behaviour, load_behaviour
+from locard.behaviour import Behaviour, LoopContext, load_behaviour
 from locard.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
+from locard.config import config_path
 from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from locard.detectors.base import Detector, Finding
 from locard.detectors.lineage import (
@@ -73,8 +74,7 @@ from locard.enroll import (
 )
 from locard.events import AnyEvent, Connect, Dns, Exec, FileOpen, ProcKey
 from locard.fusion import FusionConfig, Ledger, load_fusion_config
-from locard.loop_context import LoopContext
-from locard.netmap import NetMap
+from locard.netmap import NetMap, match_domain, normalize_domain
 from locard.snapshot import (
     MAX_ACTIVITY_CHARS,
     MAX_ACTIVITY_ITEMS,
@@ -128,26 +128,20 @@ def default_detectors(
     without lineage rather than refuse to start. ``root_of`` lets lineage follow root merges.
     ``wire_name`` gives lineage evidence the same reporting identities as process chains.
     """
-    if config_dir is not None:
-        agent_loop_cfg = load_agent_loop_config(config_dir / "agent_loop.toml")
-        lineage_cfg_path: Path | None = config_dir / "lineage.toml"
-        model_path: Path | None = config_dir / "lineage_model.json"
-    else:
-        agent_loop_cfg = load_agent_loop_config()
-        lineage_cfg_path = None
-        model_path = None
+    agent_loop_cfg = load_agent_loop_config(config_path("agent_loop.toml", config_dir))
     detectors: list[Detector] = [AgentLoopDetector(agent_loop_cfg)]
-    # None -> load_lineage_model()'s own default location (the shipped config/ directory).
-    if model_path is not None and not model_path.exists():
-        log.warning("lineage model %s not found: running without the lineage detector", model_path)
-        return tuple(detectors)
     try:
-        model = load_lineage_model(model_path)
+        model = load_lineage_model(config_path("lineage_model.json", config_dir))
     except FileNotFoundError:
         log.warning("lineage model not found: running without the lineage detector")
         return tuple(detectors)
     detectors.append(
-        LineageDetector(load_lineage_config(lineage_cfg_path), model, root_of=root_of, wire_name=wire_name)
+        LineageDetector(
+            load_lineage_config(config_path("lineage.toml", config_dir)),
+            model,
+            root_of=root_of,
+            wire_name=wire_name,
+        )
     )
     return tuple(detectors)
 
@@ -204,24 +198,22 @@ class Pipeline:
         self._prune_grace_ns = prune_grace_ns
         self._wire_name = wire_name if wire_name is not None else lambda name: name
 
-        if config_dir is not None:
-            ai_rules = load_ai_signal_rules(
-                path=config_dir / "ai_signals.toml",
-                domains_path=config_dir / "ai_domains.toml",
-            )
-            canary_rules = load_canary_rules(
-                path=config_dir / "canaries.toml",
-                manifest_path=manifest_path,
-            )
-            sensitive_rules = load_sensitive_rules(path=config_dir / "sensitive.toml")
-            fusion_cfg = load_fusion_config(path=config_dir / "fusion.toml")
-            identity_rules = load_identity_rules(config_dir / "identity.toml")
-        else:
-            ai_rules = load_ai_signal_rules()
-            canary_rules = load_canary_rules(manifest_path=manifest_path)
-            sensitive_rules = load_sensitive_rules()
-            fusion_cfg = load_fusion_config()
-            identity_rules = None
+        ai_rules = load_ai_signal_rules(
+            path=config_path("ai_signals.toml", config_dir),
+            domains_path=config_path("ai_domains.toml", config_dir),
+        )
+        canary_rules = load_canary_rules(
+            path=config_path("canaries.toml", config_dir),
+            manifest_path=manifest_path,
+        )
+        sensitive_rules = load_sensitive_rules(path=config_path("sensitive.toml", config_dir))
+        fusion_cfg = load_fusion_config(path=config_path("fusion.toml", config_dir))
+        # Keep None when config_dir is None so ProcessTree uses tree._default_rules()'s cache.
+        identity_rules = (
+            load_identity_rules(config_path("identity.toml", config_dir))
+            if config_dir is not None
+            else None
+        )
 
         self._ai_rules: AiSignalRules = ai_rules
         self._canary_rules: CanaryRules = canary_rules
@@ -281,7 +273,7 @@ class Pipeline:
                 if not isinstance(host, str):
                     log.warning("pipeline: skipping non-string policy domain for %r", tool)
                     continue
-                name = host.strip().rstrip(".").lower()
+                name = normalize_domain(host.strip())
                 # E145: the tool that comes first in sorted order owns a shared domain.
                 if name and (name not in found or tool < found[name]):
                     found[name] = tool
@@ -292,11 +284,7 @@ class Pipeline:
         local = self._ai_rules.ai_destination_for(name)
         if local is not None:
             return local
-        name = name.rstrip(".").lower()
-        for domain in sorted(self._policy_domains):  # sorted: same answer on every run
-            if name == domain or name.endswith("." + domain):
-                return domain
-        return None
+        return match_domain(name, self._policy_domains)
 
     @property
     def netmap(self) -> NetMap:
@@ -407,26 +395,18 @@ class Pipeline:
             or now_ns - self._last_prune_ns >= self._prune_every_ns
         ):
             self._last_prune_ns = now_ns
-            if hasattr(self.tree, "prune"):  # T4 lands separately
-                pruned = self.tree.prune(now_ns, self._prune_grace_ns)
-                for key in pruned:
-                    if key in self._enrolled_roots:
-                        # E95: forget detectors (incl. taint/canary/ledger) before enrollment.
-                        for detector in self._detectors:
-                            detector.forget(key)
-                        self._taint.forget(key)
-                        self._canary.forget(key)
-                        self._ledger.forget(key)
-                        self._activity.pop(key, None)
-                        self._local_model_sent.discard(key)
-                        self._enrolled_roots.discard(key)
-                    # Forget every pruned process in enrollment so _roots and _seen stay bounded.
-                    self._enroll.forget(key)
-                    if self._behaviour is not None:
-                        self._behaviour.forget(key)
-                    if self._loop_context is not None:
-                        self._loop_context.forget(key)
-                self.stats.live_roots = len(self._enrolled_roots)
+            pruned = self.tree.prune(now_ns, self._prune_grace_ns)
+            for key in pruned:
+                if key in self._enrolled_roots:
+                    # E95: forget detectors (incl. taint/canary/ledger) before enrollment.
+                    self._forget_root(key)
+                # Forget every pruned process in enrollment so _roots and _seen stay bounded.
+                self._enroll.forget(key)
+                if self._behaviour is not None:
+                    self._behaviour.forget(key)
+                if self._loop_context is not None:
+                    self._loop_context.forget(key)
+            self.stats.live_roots = len(self._enrolled_roots)
 
         return payloads
 
@@ -545,6 +525,30 @@ class Pipeline:
                         payloads.extend(self._record_finding(finding, emit_ns=ev.ts_ns))
         return payloads
 
+    def _forget_root(self, root: ProcKey, *, merged_into: ProcKey | None = None) -> None:
+        """Tear down or merge per-root state across detectors, taint, canary, ledger, and activity."""
+        for detector in self._detectors:
+            detector.forget(root)
+        self._taint.forget(root)
+        self._canary.forget(root)
+        items_out = self._activity.pop(root, ())
+        if merged_into is not None:
+            self._ledger.merge(root, merged_into)
+            if items_out:
+                items = self._activity.setdefault(merged_into, [])
+                items.extend(items_out)
+                items.sort(key=lambda item: item.ts_ns)
+                del items[:-MAX_ACTIVITY_ITEMS]
+            if root in self._local_model_sent:
+                self._local_model_sent.discard(root)
+                self._local_model_sent.add(merged_into)
+        else:
+            self._ledger.forget(root)
+            self._local_model_sent.discard(root)
+        self._enrolled_roots.discard(root)
+        if self._loop_context is not None:
+            self._loop_context.forget(root)
+
     def _sync_enrolled_roots(self, key: ProcKey) -> None:
         """Keep ``self._enrolled_roots`` aligned with ``Enrollment`` top roots after a signal."""
         root = self._enroll.root_of(key)
@@ -552,27 +556,7 @@ class Pipeline:
             # E39, E84, E95: if an ancestor enrolled, lower roots merged into it; forget them.
             absorbed = [r for r in self._enrolled_roots if self._enroll.root_of(r) != r]
             for lower in absorbed:
-                for detector in self._detectors:
-                    detector.forget(lower)
-                self._taint.forget(lower)
-                self._canary.forget(lower)
-                merged_into = self._enroll.root_of(lower)
-                lower_items = self._activity.pop(lower, ())
-                if merged_into is not None:
-                    self._ledger.merge(lower, merged_into)
-                    if lower_items:
-                        items = self._activity.setdefault(merged_into, [])
-                        items.extend(lower_items)
-                        items.sort(key=lambda item: item.ts_ns)
-                        del items[:-MAX_ACTIVITY_ITEMS]
-                else:
-                    self._ledger.forget(lower)
-                if lower in self._local_model_sent:
-                    self._local_model_sent.discard(lower)
-                    self._local_model_sent.add(root)
-                self._enrolled_roots.discard(lower)
-                if self._loop_context is not None:
-                    self._loop_context.forget(lower)
+                self._forget_root(lower, merged_into=self._enroll.root_of(lower))
             self._enrolled_roots.add(root)
             self.stats.enrolled_roots += 1
             self.stats.live_roots = len(self._enrolled_roots)

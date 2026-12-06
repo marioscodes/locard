@@ -19,7 +19,7 @@
 | B23 | Done: add an offline behaviour-only enrollment experiment and compare vendor-aware, vendor-blind and behaviour-assisted replay, see E138 and [behav_enroll.py](../tools/behav_enroll.py). |
 | B24 | Done: use policy AI domains as taint destinations, see E133. |
 | B25 | Done: port optional behaviour-based enrollment with a default-off gate, see E157. |
-| B25v | WorkspaceJoint adds 1.5 configured bits to one eligible loop finding per process image after workspace corroboration in [loop_context.py](../locard/loop_context.py). The E161 gate leaves it off. |
+| B25v | WorkspaceJoint adds 1.5 configured bits to one eligible loop finding per process image after workspace corroboration in [behaviour.py](../locard/behaviour.py). The E161 gate leaves it off. |
 | B25x | Bounded prefix replay restores recent fork and exec history at late enrollment without retaining raw exec fields. [behaviour.py](../locard/behaviour.py) carries the buffer into B25y. E154 reserved private Ubuntu browsing as held-out negatives. |
 | B25y | Workspace behaviour observes source reads and child branches in [behaviour.py](../locard/behaviour.py). The frozen evaluation compared vendor-blind behaviour and vendor-or-behaviour with vendor-only. Vendor-or-behaviour added alarms on 33 negative runs, as reported in the [sensor README](../README.md), so the option remains off (E157). |
 | B25z | Follow-up workspace replay checked whether AI-assisted fixed-command runs qualified under B25y. The original B29 proposal recorded no enrollments on the fit and tune loop runs. This motivated the proposed gate in E158. |

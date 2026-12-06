@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from locard._io import write_atomic
+from locard._paths import validate_home_relative
 from locard.canary import kernel_dev, parse_manifest
 from locard.config import config_path
 from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
@@ -221,10 +222,16 @@ def _plant_for_users(
             label = entry.get("label", "canary")
             if not raw_path.startswith("~/"):
                 continue
-            rel = Path(raw_path.removeprefix("~/"))
-            if not rel.parts or rel.is_absolute() or ".." in rel.parts:
+            raw_rel = Path(raw_path.removeprefix("~/"))
+            try:
+                norm_home = validate_home_relative(raw_path, context="canary path")
+            except ValueError:
                 print(f"canaries plant: unsafe canary path {raw_path!r}", file=sys.stderr)
                 return 1
+            if ".." in raw_rel.parts:
+                print(f"canaries plant: unsafe canary path {raw_path!r}", file=sys.stderr)
+                return 1
+            rel = Path(norm_home.removeprefix("~/"))
             symlink_parent = _has_symlinked_parent(home, rel)
             if symlink_parent is not None:
                 print(

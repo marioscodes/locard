@@ -356,11 +356,6 @@ def identity(pathname: str, argv: tuple[str, ...], rules: IdentityRules | None =
 #   runs; counted so a sudden burst is visible.
 # ---------------------------------------------------------------------------
 
-# E35 (3): an orphan's name must pass R1 (E23), the same check identity()
-# applies in T1 v2: file-name characters only, 1-64 long. Pattern copied from
-# the T1 v2 card in docs/TASKS.md; once T1 v2 is merged, use its constant.
-_SAFE_NAME = re.compile(r"[A-Za-z0-9._+:-]{1,64}")
-
 # E35 (5): an event this long after its process's exit counts as late.
 # Unverified: 10 ms is ~2.5x the worst reordering seen in `smoke` (~4 ms,
 # events.py docstring), chosen as a margin, not measured.
@@ -631,7 +626,7 @@ class ProcessTree:
                 parent=None,  # E13, E14: parent unknown
                 parent_identity_at_spawn=None,
                 # E35 (3): comm (the only name the event carries) if it passes R1.
-                identity=ev.comm if _SAFE_NAME.fullmatch(ev.comm) else "unknown",
+                identity=ev.comm if _SAFE_IDENTITY.fullmatch(ev.comm) else _UNSAFE_BINARY_NAME,
                 ppid_hint=ev.ppid,  # E14: a hint only, it may already be reparented (E4)
             )
             self._nodes[key] = node

@@ -42,7 +42,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from locard import report
-from locard.config import config_path
+from locard.config import config_path, read_sourced_number, read_sourced_table
 from locard.detectors.base import Finding
 from locard.events import ProcKey
 
@@ -76,30 +76,8 @@ class _Item:
     detail: str
 
 
-def _read_table(data: dict, cfg_path: Path, name: str) -> dict:
-    entry = data.get(name)
-    if not isinstance(entry, dict):
-        raise ValueError(f"{cfg_path}: missing [{name}] table")
-    source = entry.get("source")
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source' (E23 R4)")
-    if "value" not in entry:
-        raise ValueError(f"{cfg_path}: [{name}] is missing 'value'")
-    return entry
-
-
-def _read_number(data: dict, cfg_path: Path, name: str) -> float:
-    value = _read_table(data, cfg_path, name)["value"]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{cfg_path}: [{name}].value must be a number, got {value!r}")
-    num = float(value)
-    if not math.isfinite(num):
-        raise ValueError(f"{cfg_path}: [{name}].value must be finite, got {value!r}")
-    return num
-
-
 def _read_counts(data: dict, cfg_path: Path) -> frozenset[str]:
-    value = _read_table(data, cfg_path, "counts")["value"]
+    value = read_sourced_table(data, cfg_path, "counts")["value"]
     if not isinstance(value, list) or not all(
         isinstance(item, str) and item in report.DETECTORS for item in value
     ):
@@ -110,7 +88,7 @@ def _read_counts(data: dict, cfg_path: Path) -> frozenset[str]:
 
 
 def _read_weights(data: dict, cfg_path: Path) -> Mapping[str, float]:
-    value = _read_table(data, cfg_path, "weights")["value"]
+    value = read_sourced_table(data, cfg_path, "weights")["value"]
     if not isinstance(value, dict):
         raise ValueError(f"{cfg_path}: [weights].value must be a table of detector -> bits")
     weights: dict[str, float] = {}
@@ -134,12 +112,12 @@ def load_fusion_config(path: Path | None = None) -> FusionConfig:
     with open(cfg_path, "rb") as f:
         data = tomllib.load(f)
 
-    threshold_bits = _read_number(data, cfg_path, "threshold_bits")
-    half_life_s = _read_number(data, cfg_path, "half_life_s")
+    threshold_bits = float(read_sourced_number(data, cfg_path, "threshold_bits"))
+    half_life_s = float(read_sourced_number(data, cfg_path, "half_life_s"))
     counts = _read_counts(data, cfg_path)
     # E94: FusionConfig keeps working if [local_model_bits] is absent from fusion.toml.
     local_model_bits = (
-        _read_number(data, cfg_path, "local_model_bits")
+        float(read_sourced_number(data, cfg_path, "local_model_bits"))
         if "local_model_bits" in data
         else DEFAULT_LOCAL_MODEL_BITS
     )

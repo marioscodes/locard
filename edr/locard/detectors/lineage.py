@@ -53,7 +53,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from locard.config import config_path
+from locard.config import config_path, read_sourced_number
 from locard.detectors.base import Finding
 from locard.events import AnyEvent, Exec, ProcKey
 from locard.tree import Node
@@ -84,21 +84,6 @@ class LineageConfig:
     weight: float
 
 
-def _read_param(data: dict, cfg_path: Path, name: str) -> float | int:
-    entry = data.get(name)
-    if not isinstance(entry, dict):
-        raise ValueError(f"{cfg_path}: missing [{name}] table")
-    source = entry.get("source")
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source' (E23 R4)")
-    value = entry.get("value")
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{cfg_path}: [{name}].value must be a number, got {value!r}")
-    if not math.isfinite(float(value)):
-        raise ValueError(f"{cfg_path}: [{name}].value must be finite, got {value!r}")
-    return value
-
-
 def _require_int(value: float | int, cfg_path: Path, name: str, *, minimum: int) -> int:
     if not isinstance(value, int):
         raise ValueError(f"{cfg_path}: [{name}].value must be an integer, got {value!r}")
@@ -113,7 +98,7 @@ def load_lineage_config(path: Path | None = None) -> LineageConfig:
     with open(cfg_path, "rb") as f:
         data = tomllib.load(f)
 
-    raw = {name: _read_param(data, cfg_path, name) for name in _PARAM_NAMES}
+    raw = {name: read_sourced_number(data, cfg_path, name) for name in _PARAM_NAMES}
     tau = float(raw["tau"])
     min_edges = _require_int(raw["min_edges"], cfg_path, "min_edges", minimum=1)
     weight = float(raw["weight"])
@@ -337,15 +322,9 @@ class LineageDetector:
                     state = _RootState()
                     self._roots[root] = state
                 if child_bucket == OTHER_BUCKET:
-                    edge = (parent_bucket, child_norm)
-                    if edge not in state.other_edges and len(state.other_edges) < self._cfg.min_edges:
-                        state.other_edges.add(edge)
-                        state.surprising_edges.append(edge)
+                    self._add_edge(state, (parent_bucket, child_norm), is_other=True)
                 else:
-                    edge = (parent_bucket, child_bucket)
-                    if edge not in state.seen_edges:
-                        state.seen_edges.add(edge)
-                        state.surprising_edges.append(edge)
+                    self._add_edge(state, (parent_bucket, child_bucket), is_other=False)
 
         if state is None or len(state.surprising_edges) < self._cfg.min_edges:
             return []
@@ -387,10 +366,14 @@ class LineageDetector:
 
         # Iterate surprising_edges (list) rather than sets so detail order is hash-seed independent.
         for edge in state.surprising_edges:
-            if edge in state.other_edges:
-                if edge not in target.other_edges and len(target.other_edges) < self._cfg.min_edges:
-                    target.other_edges.add(edge)
-                    target.surprising_edges.append(edge)
-            elif edge not in target.seen_edges:
-                target.seen_edges.add(edge)
-                target.surprising_edges.append(edge)
+            self._add_edge(target, edge, is_other=edge in state.other_edges)
+
+    def _add_edge(self, state: _RootState, edge: tuple[str, str], *, is_other: bool) -> None:
+        """Record one surprising edge in ``state``, enforcing the ``other`` cap (E109)."""
+        if is_other:
+            if edge not in state.other_edges and len(state.other_edges) < self._cfg.min_edges:
+                state.other_edges.add(edge)
+                state.surprising_edges.append(edge)
+        elif edge not in state.seen_edges:
+            state.seen_edges.add(edge)
+            state.surprising_edges.append(edge)

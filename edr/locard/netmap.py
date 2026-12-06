@@ -85,20 +85,40 @@ class _Entry:
     protected_until: int | None = None  # set while the entry sits in `_protected`
 
 
-def _norm_name(name: str) -> str:
+def normalize_domain(name: str) -> str:
     """'API.OpenAI.com.' -> 'api.openai.com'."""
-    return name.lower().rstrip(".")
+    return name.rstrip(".").lower()
 
 
-def _norm_addr(addr: str) -> str | None:
-    """Canonical text of an IP; '::ffff:1.2.3.4' -> '1.2.3.4'. None if not an IP."""
+def match_domain(name: str, domains: Iterable[str]) -> str | None:
+    """Return the first (sorted) domain in ``domains`` that ``name`` equals or is a subdomain of."""
+    norm = normalize_domain(name)
+    for domain in sorted(normalize_domain(d) for d in domains):
+        if domain and (norm == domain or norm.endswith("." + domain)):
+            return domain
+    return None
+
+
+def parse_ip(addr: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP string, unwrapping IPv4-mapped IPv6 (``::ffff:a.b.c.d`` -> IPv4); None if invalid."""
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
         return None
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return str(ip.ipv4_mapped)
-    return str(ip)
+        return ip.ipv4_mapped
+    return ip
+
+
+def is_valid_port(port: object) -> bool:
+    """True if ``port`` is a non-bool TCP port integer in ``1..65535``."""
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
+def _norm_addr(addr: str) -> str | None:
+    """Canonical text of an IP; '::ffff:1.2.3.4' -> '1.2.3.4'. None if not an IP."""
+    ip = parse_ip(addr)
+    return str(ip) if ip is not None else None
 
 
 def _walk(start: Iterable[str], edges: dict[str, set[str]]) -> set[str]:
@@ -138,15 +158,15 @@ class NetMap:
         reverse: dict[str, set[str]] = {}  # CNAME target -> names pointing to it
         for ans in ev.answers:
             if ans.type == "CNAME":
-                src, dst = _norm_name(ans.name), _norm_name(ans.value)
+                src, dst = normalize_domain(ans.name), normalize_domain(ans.value)
                 forward.setdefault(src, set()).add(dst)
                 reverse.setdefault(dst, set()).add(src)
-        solicited = _walk((_norm_name(q) for q in ev.questions), forward)
+        solicited = _walk((normalize_domain(q) for q in ev.questions), forward)
 
         for ans in ev.answers:
             if ans.type not in ("A", "AAAA"):
                 continue
-            name = _norm_name(ans.name)
+            name = normalize_domain(ans.name)
             if name not in solicited:
                 log.debug("netmap: ignoring unsolicited record for %s", name)
                 continue
@@ -178,10 +198,9 @@ class NetMap:
         if not resolved_by_sensor:
             raise ValueError("NetMap.seed requires resolved_by_sensor=True")
         ports = tuple(ports)
-        if any(not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535
-               for port in ports):
+        if any(not is_valid_port(port) for port in ports):
             raise ValueError("NetMap.seed ports must be integers from 1 to 65535")
-        norm_domain = _norm_name(domain)
+        norm_domain = normalize_domain(domain)
         if not norm_domain:
             return
         for raw_addr in addrs:

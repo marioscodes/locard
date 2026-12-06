@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from locard._paths import normalize_path
 from locard._procfs import (
     CLK_TCK as _CLK_TCK,
     list_pids as _list_pids,
@@ -82,7 +83,7 @@ from locard.events import (
     Fork,
     ProcKey,
 )
-from locard.netmap import NetMap
+from locard.netmap import NetMap, parse_ip
 from locard.sources import NS_PER_S, Source, SourceStats
 
 log = logging.getLogger(__name__)
@@ -1026,7 +1027,7 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
 
 def _matches_sensitive(rules: SensitiveRules, path: str, home: Path) -> bool:
     """True if ``path`` (found under ``home``) matches any ``sensitive.toml`` rule."""
-    norm = posixpath.normpath(path)
+    norm = normalize_path(path)
     rel = posixpath.relpath(norm, str(home))
     home_path = "~/" + rel  # "~/..." form for the rules' home patterns (E58)
     return any(rule.matches(norm, home_path) for rule in rules.labels.values())
@@ -1173,12 +1174,9 @@ def resolve_sensitive_paths(
 
 def _is_private_or_loopback(addr: str) -> bool:
     """True for RFC 1918, 127.0.0.0/8, ::1, and fc00::/7 (E108)."""
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
+    ip = parse_ip(addr)
+    if ip is None:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
     if isinstance(ip, ipaddress.IPv4Address):
         return ip.is_loopback or any(ip in net for net in _PRIVATE_V4_NETS)
     return ip.is_loopback or ip in _ULA_V6_NET

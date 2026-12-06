@@ -451,3 +451,31 @@ def test_workspace_joint_payloads_private(tmp_path: Path) -> None:
         assert "/home/" not in text and "/usr/bin" not in text and "repo/src" not in text
         assert all("/" not in entry for entry in payload["process_chain"])
         assert all("/" not in e["detail"] for e in payload["evidence"])
+
+
+# --- P16 / S2: folded workspace_signal and loop_context into behaviour.py ---
+
+
+def test_behaviour_folded_workspace_and_loop_context_unchanged(tmp_path: Path) -> None:
+    from locard.behaviour import LoopContext, WorkspaceEvidence, file_key
+
+    ev = open_(t=1, proc=P, path="/home/dev/work/repo/src/app.py")
+    assert file_key(ev, exclude_dependencies=True) is not None
+    dep_ev = open_(t=2, proc=P, path="/home/dev/work/repo/node_modules/pkg/index.js")
+    assert file_key(dep_ev, exclude_dependencies=True) is None
+
+    evidence = WorkspaceEvidence()
+    evidence.update(evidence.branches, ProcKey(1, 1), 10, 2)
+    evidence.update(evidence.branches, ProcKey(2, 2), 20, 2)
+    evidence.update(evidence.branches, ProcKey(3, 3), 30, 2)
+    assert list(evidence.branches) == [ProcKey(2, 2), ProcKey(3, 3)]
+
+    ctx = LoopContext()
+    ctx.observe_workspace(P, 10)
+    assert P in ctx._workspace
+
+    pipeline = _pipeline(_config(tmp_path, "folded", behaviour=JOINT_ON, h=H))
+    detected = _detected(_run(pipeline, _joint_scene()))
+    assert len(detected) == 1
+    assert _loop_bits(detected[0]) == [pytest.approx(BITS_PER_BURST + JOINT, rel=1e-3)]
+
