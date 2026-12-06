@@ -38,7 +38,6 @@ import gc
 import json
 import logging
 import os
-import shutil
 import tracemalloc
 from pathlib import Path
 from typing import Any
@@ -59,11 +58,10 @@ from locard.snapshot import (
     RootSnapshot,
     sanitise_activity_text,
 )
+from tests._support import EDR_ROOT, GIF_SAMPLE, REPO_ROOT, FakeClock, copy_config_dir
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLES = EDR_ROOT.parent / "eval" / "edr" / "samples"
-GIF_SAMPLE = SAMPLES / "claude-gif-sample.ndjson"
+SAMPLES = REPO_ROOT / "eval" / "edr" / "samples"
 TAINT_SAMPLE = SAMPLES / "claude-taint-sample.ndjson"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
@@ -160,9 +158,7 @@ def retained_since(before: tracemalloc.Snapshot) -> int:
 
 def config_copy(tmp_path: Path, name: str = "config") -> Path:
     """A private copy of ``config/``: tests that edit rules never touch the shipped files."""
-    cfg = tmp_path / name
-    shutil.copytree(EDR_ROOT / "config", cfg)
-    return cfg
+    return copy_config_dir(tmp_path / name)
 
 
 def append(path: Path, text: str) -> None:
@@ -940,8 +936,7 @@ def test_two_roots_never_mix_their_items() -> None:
 
 
 def behaviour_pipeline(tmp_path: Path) -> World:
-    cfg = tmp_path / "config"
-    shutil.copytree(EDR_ROOT / "config", cfg)
+    cfg = copy_config_dir(tmp_path / "config")
     (cfg / "behaviour.toml").write_text("enabled = true\n", encoding="utf-8")
     return World(Pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=cfg, detectors=None))
 
@@ -1192,17 +1187,6 @@ def test_sentinels_are_in_the_activity_and_nowhere_else(
     assert caplog.records  # control: DEBUG capture really was on
 
 
-class _Clock:
-    """A clock that moves a millisecond per call, so loops that read it always end."""
-
-    def __init__(self) -> None:
-        self.now = 100.0
-
-    def __call__(self) -> float:
-        self.now += 0.001
-        return self.now
-
-
 def test_dry_run_output_has_no_sentinel(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from locard.client import EventQueue
     from locard.runner import run
@@ -1223,7 +1207,7 @@ def test_dry_run_output_has_no_sentinel(tmp_path: Path, capsys: pytest.CaptureFi
         lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1, config_dir=cfg),
         NoNetwork(),  # type: ignore[arg-type]
         EventQueue(),
-        clock=_Clock(),
+        clock=FakeClock(start=100.0, step=0.001),
         stop=lambda: False,
     )
     out = capsys.readouterr()
@@ -1274,7 +1258,7 @@ def test_events_sent_to_the_server_and_the_logs_of_a_real_run_have_no_sentinel(
         lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1, config_dir=cfg),
         client,  # type: ignore[arg-type]
         EventQueue(),
-        clock=_Clock(),
+        clock=FakeClock(start=100.0, step=0.001),
         stop=lambda: False,
     )
     assert rc == 0

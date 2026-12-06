@@ -36,8 +36,8 @@ from typing import Any
 import pytest
 
 from locard.events import AnyEvent
+from tests._support import BASE_TS, SEC, copy_config_dir, write_tracee_ndjson
 from tests.factories import connect, dns_answer, exec_, exit_, fork
-from tests.test_lineage import BASE_TS, SEC, _to_tracee_line
 
 OPS = "ai-no-agent/ops-helper/sysinfo-summary.sh"
 ONE_SHOT = "ai-no-agent/python/one-shot-call.sh"
@@ -54,10 +54,9 @@ def score_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     private = tmp_path / "private"
     primary = tmp_path / "primary"
     fallback = tmp_path / "fallback"
-    for directory in (recordings, private, primary):
+    for directory in (recordings, private):
         directory.mkdir()
-    for config in (Path(__file__).resolve().parents[1] / "config").glob("*.toml"):
-        shutil.copy2(config, primary / config.name)
+    copy_config_dir(primary, files="*.toml")
     (primary / "ai_loop.toml").write_text(LABELS, encoding="utf-8")
     shutil.copytree(primary, fallback)
     freeze = tmp_path / "frozen.json"
@@ -84,11 +83,7 @@ def _write_run(
     if events is None:
         events = [exec_(BASE_TS, root, "/usr/bin/bash", ["bash", "--run-id", name])]
     end_ns = BASE_TS + int(duration.total_seconds()) * SEC
-    path = directory / f"{name}.ndjson"
-    path.write_text(
-        "\n".join(_to_tracee_line(event) for event in [*events, exit_(end_ns, root)]) + "\n",
-        encoding="utf-8",
-    )
+    path = write_tracee_ndjson(directory / f"{name}.ndjson", [*events, exit_(end_ns, root)])
     meta = {
         "name": name, "run_id": name, "split": split, "class": cls, "family": family,
         "scenario": scenario, "driver": "script", "outcome": "ok", "ai_agent": "none",

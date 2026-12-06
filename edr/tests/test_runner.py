@@ -17,26 +17,12 @@ from locard.client import BatchResult, ClientError, EventQueue, Registration
 from locard.events import AnyEvent, ProcKey
 from locard.pipeline import Pipeline
 from locard.sources import replay_source
+from tests._support import EDR_ROOT, REPO_ROOT, FakeClock
 from tests.factories import exec_, open_
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 CANARY_PATH = "/home/dev/.aws/credentials.old"
-
-
-class FakeClock:
-    """Deterministic clock advanced only by test steps or monkeypatched sleeps."""
-
-    def __init__(self, start: float = 1_000.0) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> float:
-        self.now += seconds
-        return self.now
 
 
 class FakeClient:

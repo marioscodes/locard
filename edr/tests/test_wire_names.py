@@ -66,8 +66,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from locard.detectors.base import Finding
@@ -78,12 +76,8 @@ from locard.reader import replay
 from locard.replaying import iter_replay, replay_pipeline
 from locard.settings import add_settings_arguments, load_settings
 from locard.tree import ProcessTree
+from tests._support import EDR_ROOT, EVENT_VALIDATOR as VALIDATOR, GIF_SAMPLE
 from tests.factories import connect, dns_answer, exec_, fork, open_
-
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://locard.example/schema/"
-GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
@@ -100,22 +94,6 @@ TOKEN_RE = re.compile(r"^(?:[^:]+:)?h_[0-9a-f]{16}$")
 
 # Explicit, so these tests do not depend on the shipped list.
 KNOWN = frozenset({"bash", "cat", "ls", "node:claude", "python3", "python3:agent", "shell", "other"})
-
-
-def _validator() -> Draft202012Validator:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in SCHEMAS.glob("*.schema.json")
-    ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(
-        {"$ref": BASE + "event.schema.json#"},
-        registry=registry,
-        format_checker=FormatChecker(),
-    )
-
-
-VALIDATOR = _validator()
 
 
 def _pseudonymise() -> Any:

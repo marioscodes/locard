@@ -43,12 +43,11 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 import tools.behav_enroll as behav_enroll
 from locard.enroll import load_ai_signal_rules
 from locard.events import AnyEvent, ProcKey
+from tests._support import CONFIG_DIR, EDR_ROOT, EVENT_VALIDATOR
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tools.behav_enroll import (
     Params,
@@ -60,26 +59,10 @@ from tools.behav_enroll import (
     tuning_set,
 )
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-AI_SIGNALS_PATH = EDR_ROOT / "config" / "ai_signals.toml"
-AI_DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
-SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://locard.example/schema/"
+AI_SIGNALS_PATH = CONFIG_DIR / "ai_signals.toml"
+AI_DOMAINS_PATH = CONFIG_DIR / "ai_domains.toml"
 
 SEC = 10**9
-
-
-def _validator() -> Draft202012Validator:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in SCHEMAS.glob("*.schema.json")
-    ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(
-        {"$ref": BASE + "event.schema.json#"},
-        registry=registry,
-        format_checker=FormatChecker(),
-    )
 
 
 def test_repeated_external_https_with_children_is_candidate() -> None:
@@ -340,7 +323,7 @@ def test_replay_payloads_validate() -> None:
     assert res.enrolled is True
     assert res.payloads_by_type.get("taint_flow", 0) >= 1
     assert res.payloads
-    validator = _validator()
+    validator = EVENT_VALIDATOR
     for payload in res.payloads:
         validator.validate(payload)
 

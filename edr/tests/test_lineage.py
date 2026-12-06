@@ -13,7 +13,6 @@ import sys
 import tomllib
 import warnings
 from collections.abc import Callable
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -26,8 +25,9 @@ from locard.detectors.lineage import (
     LineageModel,
     load_lineage_config,
 )
-from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.events import AnyEvent, ProcKey
 from locard.tree import Node, ProcessTree
+from tests._support import BASE_TS, SEC, write_tracee_ndjson
 from tests.factories import connect, dns_answer, exec_, fork
 from tools.fit_lineage import (
     fit_lineage,
@@ -36,9 +36,6 @@ from tools.fit_lineage import (
     wilson_interval,
     wilson_weight,
 )
-
-SEC = 10**9
-BASE_TS = 1_700_000_000 * SEC
 
 
 def _default_cfg(
@@ -109,99 +106,6 @@ def _spawn_exec(
     return findings
 
 
-def _ns_to_iso(ns: int) -> str:
-    secs, rem = divmod(ns, SEC)
-    dt = datetime.fromtimestamp(secs, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{rem:09d}Z"
-
-
-def _to_tracee_line(ev: AnyEvent) -> str:
-    raw: dict[str, object] = {
-        "timestamp": ev.ts_ns,
-        "processId": ev.pid,
-        "threadId": ev.tid,
-        "parentProcessId": ev.ppid,
-        "hostProcessId": ev.pid,
-        "hostThreadId": ev.tid,
-        "hostParentProcessId": ev.ppid,
-        "userId": ev.uid,
-        "processName": ev.comm,
-        "containerId": ev.container_id,
-        "threadStartTime": ev.thread_start_ns,
-        "processEntityId": ev.entity_id,
-        "parentEntityId": ev.parent_entity_id,
-    }
-    if isinstance(ev, Fork):
-        event_name = "sched_process_fork"
-        args: dict[str, object] = {
-            "parent_pid": ev.parent_pid,
-            "parent_tid": ev.parent_tid,
-            "parent_start_time": _ns_to_iso(ev.parent_start_ns),
-            "child_pid": ev.child_pid,
-            "child_tid": ev.child_tid,
-            "start_time": _ns_to_iso(ev.child_start_ns),
-        }
-    elif isinstance(ev, Exec):
-        event_name = "sched_process_exec"
-        args = {
-            "pathname": ev.pathname,
-            "argv": list(ev.argv),
-            "interpreter_pathname": ev.interpreter,
-            "pwd": ev.cwd,
-            "dev": ev.dev,
-            "inode": ev.inode,
-            "ctime": ev.ctime,
-            "sha256": ev.sha256,
-        }
-    elif isinstance(ev, Exit):
-        event_name = "sched_process_exit"
-        args = {
-            "exit_code": ev.exit_code,
-            "signal_code": ev.signal,
-            "process_group_exit": ev.process_exit,
-        }
-    elif isinstance(ev, FileOpen):
-        event_name = "security_file_open"
-        args = {
-            "pathname": ev.pathname,
-            "flags": ev.flags,
-            "dev": ev.dev,
-            "inode": ev.inode,
-        }
-    elif isinstance(ev, Connect):
-        event_name = "security_socket_connect"
-        if ev.family == "AF_UNIX":
-            remote_addr = {"sa_family": ev.family, "sun_path": ev.unix_path}
-        elif ev.family == "AF_INET6":
-            remote_addr = {"sa_family": ev.family, "sin6_addr": ev.addr, "sin6_port": str(ev.port)}
-        else:
-            remote_addr = {"sa_family": ev.family, "sin_addr": ev.addr, "sin_port": str(ev.port)}
-        args = {"sockfd": 3, "type": "SOCK_STREAM", "remote_addr": remote_addr}
-    elif isinstance(ev, Dns):
-        event_name = "net_packet_dns"
-        args = {
-            "proto_dns": {
-                "QR": 1 if ev.is_response else 0,
-                "questions": [{"name": q, "type": "A"} for q in ev.questions],
-                "answers": [
-                    {
-                        "name": a.name,
-                        "type": a.type,
-                        "IP": a.value if a.type in ("A", "AAAA") else "",
-                        "CNAME": a.value if a.type == "CNAME" else "",
-                    }
-                    for a in ev.answers
-                ],
-            }
-        }
-    else:
-        raise TypeError(f"unsupported event type: {type(ev)!r}")
-
-    raw["eventName"] = event_name
-    raw["args"] = [{"name": k, "type": "x", "value": v} for k, v in args.items()]
-    return json.dumps(raw)
-
-
 def _write_recording(
     directory: Path,
     name: str,
@@ -228,10 +132,7 @@ def _write_recording(
         "outcome": "ok",
     }
     (directory / f"{name}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    (directory / f"{name}.ndjson").write_text(
-        "\n".join(_to_tracee_line(ev) for ev in events) + "\n",
-        encoding="utf-8",
-    )
+    write_tracee_ndjson(directory / f"{name}.ndjson", events)
 
 
 def _enrolled_python_events(

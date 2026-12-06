@@ -38,16 +38,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from referencing import Registry, Resource
 
 from locard.report import Evidence, build_event
+from tests._support import (
+    EDR_ROOT,
+    SCHEMA_BASE as BASE,
+    SCHEMA_DIR,
+    get_validator as _validator,
+    load_schema_registry as _registry,
+)
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_DIR = EDR_ROOT / "schema"
 EXAMPLES_DIR = SCHEMA_DIR / "examples"
-BASE = "https://locard.example/schema/"
 
 EXPECTED_SCHEMAS = (
     "event.schema.json",
@@ -71,22 +74,6 @@ def _schema_files() -> list[Path]:
 
 def _load(name: str) -> Any:
     return json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
-
-
-def _registry() -> Registry:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in _schema_files()
-    ]
-    return Registry().with_resources(resources)
-
-
-def _validator(name: str) -> Draft202012Validator:
-    return Draft202012Validator(
-        {"$ref": BASE + name + "#"},
-        registry=_registry(),
-        format_checker=FormatChecker(),
-    )
 
 
 def _valid(name: str, instance: Any) -> bool:
