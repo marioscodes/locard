@@ -39,13 +39,18 @@ Why it is built this way:
 from __future__ import annotations
 
 import logging
-import posixpath
 import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from locard._paths import (
+    as_home_path,
+    normalize_path,
+    validate_home_relative,
+    validate_label,
+)
 from locard.config import config_path
 from locard.events import AnyEvent, Connect, Exit, FileOpen, ProcKey
 from locard.netmap import NetMap
@@ -60,11 +65,6 @@ MAX_CHAIN_LENGTH = 16
 
 # E59: longest allowed sensitive label, matching canary.py (chosen limit, unverified).
 MAX_LABEL_CHARS = 40
-
-# E58: home directories under Linux FHS (/home/<user> and /root). Sure for the dev VM;
-# reading custom homes from /etc/passwd is BACKLOG B16 (unverified elsewhere).
-_HOME_PARENT = "/home/"
-_ROOT_HOME = "/root/"
 
 
 @dataclass(frozen=True)
@@ -129,28 +129,6 @@ class _PendingRead:
     ts_ns: int
 
 
-def _normalize(path: str) -> str:
-    """Clean ``.``, ``..`` and doubled slashes without touching disk (like T10, E39)."""
-    clean = posixpath.normpath(path)
-    # On Linux a leading "//" is equivalent to "/"; posixpath keeps it per POSIX.
-    if clean.startswith("//"):
-        clean = "/" + clean.lstrip("/")
-    return clean
-
-
-def _as_home_path(path: str) -> str | None:
-    """Turn ``/home/<user>/rest`` or ``/root/rest`` into ``~/rest``, else None (E58)."""
-    if path.startswith(_HOME_PARENT):
-        parts = path[len(_HOME_PARENT):].split("/", 1)
-        if len(parts) == 2 and parts[0] and parts[1]:
-            return "~/" + parts[1]
-    elif path.startswith(_ROOT_HOME):
-        rest = path[len(_ROOT_HOME):]
-        if rest:
-            return "~/" + rest
-    return None
-
-
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a path glob (supporting ``**``, ``*``, ``?``) into a full-match regex.
 
@@ -196,10 +174,7 @@ def _validate_pattern(path: Path, label: str, raw: str) -> str:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError(f"{path}: {label!r} has an empty pattern {raw!r}")
     if raw.startswith("~/"):
-        rest = _normalize(raw[2:])
-        if rest == ".." or rest.startswith("../") or rest.startswith("/") or rest == ".":
-            raise ValueError(f"{path}: pattern {raw!r} in {label!r} must stay inside '~/'")
-        return "~/" + rest
+        return validate_home_relative(raw, context=f"{path}: pattern in {label!r}")
     if raw.startswith(("/", "**/")):
         return raw
     raise ValueError(f"{path}: pattern {raw!r} in {label!r} must start with '~/', '/', or '**/'")
@@ -217,17 +192,14 @@ def load_sensitive_rules(path: str | Path | None = None) -> SensitiveRules:
 
     labels: dict[str, SensitiveRule] = {}
     for label, entry in raw_entries.items():
-        if not isinstance(label, str) or not label or "/" in label:
-            raise ValueError(f"{cfg_path}: label {label!r} must be non-empty and contain no '/'")
-        if len(label) > MAX_LABEL_CHARS:
-            raise ValueError(f"{cfg_path}: label {label!r} exceeds {MAX_LABEL_CHARS} characters (E59)")
+        validate_label(label, max_len=MAX_LABEL_CHARS, context=f"{cfg_path}: label")
         if not isinstance(entry, dict):
             raise ValueError(f"{cfg_path}: entry {label!r} must be a table")
         source = entry.get("source")
         if not isinstance(source, str) or not source.strip():
             raise ValueError(f"{cfg_path}: {label!r} is missing a non-empty 'source' (E23 R4)")
 
-        raw_patterns = entry["paths"] if "paths" in entry else entry.get("patterns")
+        raw_patterns = entry.get("paths")
         if not isinstance(raw_patterns, list) or not raw_patterns:
             raise ValueError(f"{cfg_path}: {label!r} must define a non-empty 'paths' list")
         patterns = tuple(_validate_pattern(cfg_path, label, p) for p in raw_patterns)
@@ -343,8 +315,8 @@ class TaintWatch:
         """Match a sensitive read using the file rules, without updating taint state."""
         if not _is_read_open(ev):
             return None
-        norm_path = _normalize(ev.pathname)
-        home_path = _as_home_path(norm_path)
+        norm_path = normalize_path(ev.pathname)
+        home_path = as_home_path(norm_path)
         for rule in self._rules.labels.values():
             if rule.matches(norm_path, home_path):
                 return rule.label

@@ -24,7 +24,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from locard.config import config_path
+from locard.config import config_path, read_sourced_number
 from locard.detectors.base import Finding
 from locard.events import AnyEvent, Fork, ProcKey
 from locard.stats import cusum_step, robust_z
@@ -73,29 +73,13 @@ class _RootState:
     last_alarm_ns: int | None = None
 
 
-def _read_param(data: dict, cfg_path: Path, name: str) -> float:
-    entry = data.get(name)
-    if not isinstance(entry, dict):
-        raise ValueError(f"{cfg_path}: missing [{name}] table")
-    source = entry.get("source")
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source' (E23 R4)")
-    value = entry.get("value")
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise ValueError(f"{cfg_path}: [{name}].value must be a number, got {value!r}")
-    num = float(value)
-    if not math.isfinite(num):
-        raise ValueError(f"{cfg_path}: [{name}].value must be finite, got {value!r}")
-    return num
-
-
 def load_agent_loop_config(path: Path | None = None) -> AgentLoopConfig:
     """Load ``AgentLoopConfig`` from ``agent_loop.toml`` (default: config directory)."""
     cfg_path = Path(path) if path is not None else config_path("agent_loop.toml")
     with open(cfg_path, "rb") as f:
         data = tomllib.load(f)
 
-    params = {name: _read_param(data, cfg_path, name) for name in _PARAM_NAMES}
+    params = {name: float(read_sourced_number(data, cfg_path, name)) for name in _PARAM_NAMES}
     cfg = AgentLoopConfig(**params)
     if cfg.window_s <= 0.0:
         raise ValueError(f"{cfg_path}: window_s must be > 0, got {cfg.window_s}")

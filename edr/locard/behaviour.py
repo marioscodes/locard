@@ -1,19 +1,26 @@
-"""Qualify process images for workspace enrollment and retain recent command history.
+"""Qualify process images for workspace enrollment, retain recent command history, and corroborate loop findings.
 
 The B25y rule tracks reads and dispatch separately from the B25x prefix budget
 so an evicted prefix does not prevent a process from qualifying later.
+Only timestamps and fixed-width path hashes are retained so qualification can
+use a rolling window without keeping raw file paths.
 """
 from __future__ import annotations
 
 from collections import OrderedDict, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from hashlib import blake2b
 from pathlib import Path
 import tomllib
+from typing import TypeVar
 
-from locard.config import config_path
+from locard.config import config_path, read_sourced_table
+from locard.detectors.base import Finding
 from locard.events import AnyEvent, Exec, Exit, FileOpen, Fork, ProcKey
 from locard.tree import Node, ProcessTree
-from locard.workspace_signal import WorkspaceEvidence, file_key
+
+K = TypeVar("K")
+V = TypeVar("V")
 
 # Unit conversion, exact.
 NS = 10**9
@@ -21,6 +28,80 @@ NS = 10**9
 WORKSPACE_DEPTH = 2
 # B25v lock and E161: workspace is the approved context variant.
 WORKSPACE_CONTEXT = "workspace"
+# B25v lock: unfitted judgement, unverified as a likelihood ratio.
+CONTEXT_BITS = 1.5
+
+# B25y lock and descriptive study: unfitted source suffix and location proxies.
+SOURCE = frozenset("c h cpp rs go py js ts tsx jsx java toml md json yaml yml sh".split())
+LOCATIONS = ("/home/", "/workspace/", "/work/")
+# B25y lock: unfitted exclusions based on pip-build matches and analogous dependencies.
+DEPENDENCIES = frozenset(("site-packages", "node_modules", ".venv"))
+# B25y implementation: fixed-width local digest, chosen as a storage budget.
+PATH_KEY_BYTES = 16
+
+
+def _lru_put(entries: OrderedDict[K, V], key: K, value: V, cap: int) -> V:
+    """Insert or refresh ``key`` in ``entries`` and evict oldest items beyond ``cap``."""
+    entries[key] = value
+    entries.move_to_end(key)
+    while len(entries) > cap:
+        entries.popitem(last=False)
+    return value
+
+
+def file_key(event: FileOpen, *, exclude_dependencies: bool) -> bytes | None:
+    path = event.pathname
+    if not path.startswith(LOCATIONS) or path.rpartition(".")[2] not in SOURCE:
+        return None
+    if exclude_dependencies and any(part in DEPENDENCIES for part in path.split("/")[:-1]):
+        return None
+    return blake2b(path.encode("utf-8", errors="surrogatepass"), digest_size=PATH_KEY_BYTES).digest()
+
+
+@dataclass
+class WorkspaceEvidence:
+    reads: OrderedDict[bytes, int] = field(default_factory=OrderedDict)
+    branches: OrderedDict[ProcKey, int] = field(default_factory=OrderedDict)
+    last_ns: int = 0
+
+    @staticmethod
+    def update(entries: OrderedDict[K, int], key: K, now: int, cap: int) -> None:
+        _lru_put(entries, key, now, cap)
+
+    def prune(self, cutoff: int) -> None:
+        for entries in (self.reads, self.branches):
+            while entries and next(iter(entries.values())) < cutoff:
+                entries.popitem(last=False)
+
+
+class LoopContext:
+    """Apply causal workspace corroboration to at most one loop finding per image."""
+
+    def __init__(self) -> None:
+        self._workspace: dict[ProcKey, int] = {}
+        self._used: set[ProcKey] = set()
+
+    def observe_workspace(self, key: ProcKey, ts_ns: int) -> None:
+        self._workspace.setdefault(key, ts_ns)
+
+    def forget(self, key: ProcKey) -> None:
+        self._workspace.pop(key, None)
+        self._used.discard(key)
+
+    def adjust(self, finding: Finding, emit_ns: int | None) -> Finding:
+        root = finding.root
+        if finding.detector != "agent_loop" or root is None or root in self._used:
+            return finding
+        now = finding.ts_ns if emit_ns is None else emit_ns
+        workspace = self._workspace.get(root)
+        if workspace is None or workspace > now:
+            return finding
+        self._used.add(root)
+        return replace(
+            finding,
+            bits=finding.bits + CONTEXT_BITS,
+            detail=f"+{CONTEXT_BITS:g} bits: workspace reader-dispatcher context (unfitted)",
+        )
 
 
 @dataclass(frozen=True)
@@ -49,13 +130,16 @@ class BehaviourConfig:
 
 def load_behaviour(config_dir: Path | None) -> BehaviourConfig:
     try:
-        path = config_dir / "behaviour.toml" if config_dir is not None else config_path("behaviour.toml")
+        path = config_path("behaviour.toml", config_dir)
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
     except FileNotFoundError:
         return BehaviourConfig()
-    # Accept documented scalar assignments and the sensor's sourced value tables (E91).
-    values = {name: entry["value"] if isinstance(entry, dict) else entry for name, entry in raw.items()}
+    # Accept documented scalar assignments (e.g. enabled, loop_context) and E23 R4 sourced tables.
+    values = {
+        name: read_sourced_table(raw, path, name)["value"] if isinstance(entry, dict) else entry
+        for name, entry in raw.items()
+    }
     if "loop_context" in values:
         context = values["loop_context"]
         if not isinstance(context, list):
@@ -83,13 +167,12 @@ class Behaviour:
             return False
         evidence = self._workspace.get(root.key)
         if evidence is None:
-            if len(self._workspace) >= self.cfg.buffer_roots:
-                self._workspace.popitem(last=False)
-            evidence = self._workspace[root.key] = WorkspaceEvidence()
+            evidence = _lru_put(self._workspace, root.key, WorkspaceEvidence(), self.cfg.buffer_roots)
         elif now < evidence.last_ns:
             # B25y drops late workspace observations to preserve event-time order.
             return False
-        self._workspace.move_to_end(root.key)
+        else:
+            self._workspace.move_to_end(root.key)
         evidence.last_ns = now
         evidence.prune(now - self._window_ns)
         if branch is not None:
@@ -133,12 +216,16 @@ class Behaviour:
         for current in (node, *self.tree.ancestors(node.key)):
             if current.key not in self._images or current.exited_ns is not None:
                 continue
-            if current.key not in self._prefixes:
-                if len(self._prefixes) >= self.cfg.buffer_roots:
-                    self._prefixes.popitem(last=False)
-                self._prefixes[current.key] = deque(maxlen=self.cfg.buffer_events)
-            prefix = self._prefixes[current.key]
-            self._prefixes.move_to_end(current.key)
+            prefix = self._prefixes.get(current.key)
+            if prefix is None:
+                prefix = _lru_put(
+                    self._prefixes,
+                    current.key,
+                    deque(maxlen=self.cfg.buffer_events),
+                    self.cfg.buffer_roots,
+                )
+            else:
+                self._prefixes.move_to_end(current.key)
             self._trim(prefix, ev.ts_ns)
             prefix.append((event, snapshot))
 

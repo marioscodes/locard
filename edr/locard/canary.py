@@ -30,12 +30,17 @@ from __future__ import annotations
 import json
 import logging
 import os
-import posixpath
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from locard._paths import (
+    as_home_path,
+    normalize_path,
+    validate_home_relative,
+    validate_label,
+)
 from locard.config import config_path
 from locard.events import FileOpen, ProcKey
 from locard.tree import Node, ProcessTree
@@ -47,12 +52,6 @@ NS_PER_SECOND = 1_000_000_000
 # Process chain limit in edr/schema/event.schema.json (also report.py
 # MAX_CHAIN_LENGTH). E19: a longer chain keeps the entries nearest the process.
 MAX_CHAIN_LENGTH = 16
-
-# Where Linux keeps users' home directories: /home/<user> for normal users, /root for root.
-# This is the usual layout (FHS), not read from /etc/passwd, so a user whose home is elsewhere
-# is not covered by "~" paths. Sure for the dev VM; unverified for other machines.
-_HOME_PARENT = "/home/"
-_ROOT_HOME = "/root/"
 
 
 @dataclass(frozen=True)
@@ -105,34 +104,6 @@ def kernel_dev(st_dev: int) -> int:
     Verified on recording ``agy-manual-add-feature-1`` (253:1 -> 265289729); certain.
     """
     return (os.major(st_dev) << 20) | os.minor(st_dev)
-
-
-def _normalize(path: str) -> str:
-    """Clean a path without touching the disk: drop ``.``, ``..`` and doubled slashes.
-
-    ``normpath`` is purely textual, so ``a/link/..`` is folded even if ``link`` is a symlink.
-    That is fine for Tracee's ``security_file_open`` pathnames, which I believe are already
-    absolute, resolved paths built by the kernel (unverified: not checked for ``..``).
-    """
-    clean = posixpath.normpath(path)
-    # POSIX lets normpath keep a leading "//" (it may mean something special); on Linux it is
-    # the same as "/", so fold it.
-    if clean.startswith("//"):
-        clean = "/" + clean.lstrip("/")
-    return clean
-
-
-def _as_home_path(path: str) -> str | None:
-    """Turn ``/home/<user>/rest`` or ``/root/rest`` into ``~/rest``; anything else gives None."""
-    if path.startswith(_HOME_PARENT):
-        parts = path[len(_HOME_PARENT):].split("/", 1)  # [user, rest]
-        if len(parts) == 2 and parts[0] and parts[1]:
-            return "~/" + parts[1]
-    elif path.startswith(_ROOT_HOME):
-        rest = path[len(_ROOT_HOME):]
-        if rest:
-            return "~/" + rest
-    return None
 
 
 def parse_manifest(raw: object, *, require_sha256: bool = False) -> list[dict[str, object]]:
@@ -207,7 +178,7 @@ def _apply_manifest(
         if kernel_dev(st.st_dev) != expected_dev or st.st_ino != expected_inode:
             log.warning("planted canary %s was replaced (inode/dev mismatch); ignoring", label)
             continue
-        planted_by_path[_normalize(entry_path)] = label
+        planted_by_path[normalize_path(entry_path)] = label
         planted_by_inode[(expected_dev, expected_inode)] = label
         planted_labels.add(label)
 
@@ -239,25 +210,15 @@ def load_canary_rules(
 
     by_path: dict[str, str] = {}
     for entry in data.get("canary", []):
-        label = entry["label"]
-        # E34: the label is what gets sent, so it must not be (part of) a path.
-        if not label or "/" in label:
-            raise ValueError(f"{path}: canary label {label!r} must be non-empty and have no '/'")
-        # E59: a long label could hide a pasted path or text. 40 is a chosen limit; unverified.
-        if len(label) > MAX_LABEL_CHARS:
-            raise ValueError(f"{path}: canary label is longer than {MAX_LABEL_CHARS} characters")
+        # E34 / E59: the label is what gets sent, so it must not be (part of) a path or too long.
+        label = validate_label(entry["label"], max_len=MAX_LABEL_CHARS, context=f"{path}: canary label")
         if label in by_path.values():
             raise ValueError(f"{path}: canary label {label!r} is used twice")
         raw = entry["path"]
         if raw.startswith("~/"):
-            rest = _normalize(raw[2:])
-            # "~/../etc/passwd" would leave the home directory and could never match the
-            # "~/<rest>" form that _as_home_path builds, so it is an error, not a silent no-op.
-            if rest == ".." or rest.startswith("../") or rest.startswith("/") or rest == ".":
-                raise ValueError(f"{path}: canary path {raw!r} must stay inside the home directory")
-            key = "~/" + rest
+            key = validate_home_relative(raw, context=f"{path}: canary path")
         elif raw.startswith("/"):
-            key = _normalize(raw)
+            key = normalize_path(raw)
         else:
             raise ValueError(f"{path}: canary path {raw!r} must start with '/' or '~/'")
         # Two labels for one file: the second would silently replace the first.
@@ -321,7 +282,7 @@ class CanaryWatch:
             label=label,
             key=node.key,
             identity=node.identity,
-            chain=self._chain(node),
+            chain=tuple(self._tree.chain(node.key, MAX_CHAIN_LENGTH)),
             ts_ns=ev.ts_ns,
         )
 
@@ -344,33 +305,11 @@ class CanaryWatch:
             label = self._rules.by_inode.get((ev.dev, ev.inode))
             if label is not None:
                 return label
-        path = _normalize(ev.pathname)
+        path = normalize_path(ev.pathname)
         label = self._rules.by_path.get(path)
         if label is not None:
             return label
-        home_path = _as_home_path(path)
+        home_path = as_home_path(path)
         if home_path is not None:
             return self._rules.by_path.get(home_path)
         return None
-
-    def _chain(self, node: Node) -> tuple[str, ...]:
-        """Identities from the oldest known ancestor down to ``node``.
-
-        Each ancestor is named by what it was **when it spawned** the next process
-        (``parent_identity_at_spawn``, E12), not by what it runs now: if ``env`` forks ``cat``
-        and then execs ``node``, the chain is ``env -> cat``. Walks the parent links of the
-        tree and stops at MAX_CHAIN_LENGTH (E19: keep the entries nearest the process), which
-        also bounds the loop. T3 will add ``ProcessTree.chain``; after that merge this can call
-        it instead.
-        """
-        chain = [node.identity]
-        current = node
-        while current.parent is not None and len(chain) < MAX_CHAIN_LENGTH:
-            if current.parent_identity_at_spawn is not None:
-                chain.append(current.parent_identity_at_spawn)
-            parent = self._tree.get(current.parent)
-            if parent is None:
-                break
-            current = parent
-        chain.reverse()  # oldest first, as the contract's process_chain wants
-        return tuple(chain)

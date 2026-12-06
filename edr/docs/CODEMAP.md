@@ -29,9 +29,7 @@ Paths in this table are relative to `edr/locard/`.
 | `tree.py` | Track processes by PID and start time, keep parent links and derive identities from execs. | `ProcessTree.apply()`, `ProcessTree.chain()`, `ProcessTree.prune()`, `identity()` |
 | `netmap.py` | Attribute observed DNS answers to the process that received them. Include sensor-seeded addresses in lookups. | `NetMap.apply()`, `NetMap.names_for()`, `NetMap.seed()` |
 | `enroll.py` | Match AI signals and track which processes belong to each enrolled tree. | `Enrollment.observe()`, `Enrollment.root_of()`, `AiSignalRules` |
-| `behaviour.py` | Optionally enroll from workspace activity and retain recent events for scoring. | `Behaviour`, `load_behaviour()` |
-| `workspace_signal.py` | Identify candidate workspace reads and maintain recent workspace evidence. | `file_key()`, `WorkspaceEvidence` |
-| `loop_context.py` | Optionally adjust agent-loop evidence using recent workspace activity. | `LoopContext.adjust()` |
+| `behaviour.py` | Optionally enroll from workspace activity, retain recent events for scoring, and corroborate loop findings. | `Behaviour`, `LoopContext`, `WorkspaceEvidence`, `file_key()`, `load_behaviour()` |
 | `canary.py` | Match watched decoy opens and report a label. Apply the allowlist outside enrolled trees. | `load_canary_rules()`, `CanaryWatch.observe()` |
 | `canaries_admin.py` | Plant, list and remove decoys tracked in a manifest. | `plant_canaries()`, `list_canaries()`, `remove_canaries()` |
 | `detectors/base.py` | Define the detector interface and its finding record. | `Detector`, `Finding` |
