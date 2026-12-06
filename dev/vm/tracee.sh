@@ -20,7 +20,7 @@ TRACEE_IMAGE="${TRACEE_IMAGE:-aquasec/tracee:0.24.1}"
 REC_DIR="${REC_DIR:-$HOME/recordings}"
 NAME_CT="panopticon-tracee"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-POLICY_DIR="$(cd "$HERE/../../edr/tracee" && pwd)"
+POLICY_DIR="$(cd "$HERE/../../tracee" && pwd)"
 
 info() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }

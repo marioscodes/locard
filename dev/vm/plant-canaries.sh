@@ -6,8 +6,8 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [[ -d "$REPO/edr/locard" ]]; then
-  export PYTHONPATH="$REPO/edr${PYTHONPATH:+:$PYTHONPATH}"
+if [[ -d "$REPO/locard" ]]; then
+  export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
 fi
 
 exec python3 -m locard canaries plant "$@"

@@ -111,7 +111,7 @@ Scripted sessions have no `label` field (tracee.sh drops it when `META_EXTRA` is
 
 1. Fetches the VM's recordings (if any) and **skips every run whose `edr/recordings/NAME.meta.json` says `outcome: ok`**. Runs that failed, timed out or were interrupted are planned again under the same name (see [Resuming](#resuming-and-leftovers)).
 2. **Restarts the VM** in the network mode of the first group (`NET_RESTRICT=1` for `restricted`), because it can't tell the current mode. Expect one restart at the start and one more each time the mode changes; runs are grouped so there is at most one change per mode.
-3. Runs `vm.sh sync` to copy this checkout to `~/panopticon`, the VM path used by the [scenario runner](../../edr/tools/scenarios.py).
+3. Runs `vm.sh sync` to copy this checkout to `~/panopticon`, the VM path used by the [scenario runner](../../tools/scenarios.py).
 4. Records each run, then fetches everything. At the end it prints one line per run: `ok`, `failed` or `timeout`, and exits non-zero if any run was not `ok`. By default (`--max-consecutive-failures 2`; `0` disables), the batch stops after 2 non-`ok` runs in a row, still runs the final `fetch`, and exits non-zero with the remaining runs marked `not run`.
 
 What happens when something goes wrong:

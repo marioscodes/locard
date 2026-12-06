@@ -9,7 +9,7 @@ Use the VM for the commands on this page. For laptop recordings of normal develo
 | File | What it is |
 |---|---|
 | `dev/vm/tracee.sh` | Start, stop and inspect recordings. Runs **inside the VM**. |
-| [Tracee policy](../../edr/tracee/policy.yaml) | Which events Tracee records. The `tracee` service in [edr/compose.yaml](../../edr/compose.yaml) uses the same file. |
+| [Tracee policy](../../tracee/policy.yaml) | Which events Tracee records. The `tracee` service in [compose.yaml](../../compose.yaml) uses the same file. |
 | `dev/vm/vm.sh fetch` | Copies recordings from the VM to `edr/recordings/` on the laptop. |
 
 Tracee version: `aquasec/tracee:0.24.1`, pinned. Don't change it mid-week: event fields differ between versions, and recordings from two versions may not replay the same way.
@@ -82,7 +82,7 @@ Snapshot the VM before attack sessions (`vm.sh stop && vm.sh snapshot before-att
 
 - **Environment variables are not recorded by default.** Enrollment needs the *names* of AI key variables, but Tracee can only record names together with their values. `EXEC_ENV=1` turns it on with a warning. Use it only with throwaway test keys, and never copy such a recording into git or `eval/`.
 - Recordings contain file paths, command lines and the domains processes connect to. Keep them on your laptop and in the VM, not in shared drives or chats.
-- The sensor emits detection payloads. Raw Tracee recordings stay local. See the [sensor wire schemas](../../edr/schema/README.md).
+- The sensor emits detection payloads. Raw Tracee recordings stay local. See the [sensor wire schemas](../../schema/README.md).
 
 ## What a recording looks like
 
