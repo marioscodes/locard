@@ -584,7 +584,7 @@ def test_p9_item_6_sparkline_label_and_suffix():
     assert re.search(r"^Loop\s+no turns yet", empty_loop, re.MULTILINE)
     assert "Agent loop" not in empty_loop
     no_root = _p9_render(lambda w: evidence_text(w, None, [], 0))
-    assert re.search(r"^Loop\s+no turns yet", no_root, re.MULTILINE)
+    assert "Watching — no AI agent yet" in no_root  # L9 replaced the empty-root Loop line with the idle view
     assert "Agent loop" not in no_root
 
 

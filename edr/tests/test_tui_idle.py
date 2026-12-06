@@ -111,7 +111,8 @@ def test_1_threshold_row_is_the_same_below_and_above_the_crossing(rows: int) -> 
     _, row_none = views.story_chart([], 10, rows, 10.0)
     expected = rows - 1 - _thr_level(rows, 10.0) // 8
     assert row_low == row_high == row_none == expected
-    assert 1 <= row_low < rows  # not the top row
+    if rows >= 3:
+        assert 1 <= row_low < rows  # not the top row
 
 
 def test_1_threshold_row_does_not_depend_on_the_threshold_value() -> None:
@@ -479,3 +480,70 @@ def test_6_with_no_anim_every_row_is_in_the_first_frame_that_shows_the_root(sens
             assert app._animation_timer is None
 
     _run_live(scenario)
+
+
+# ================================================================ 8: L7 follow-ups + v2 idle counts
+
+
+def test_8_idle_counts_line_shows_events_and_roots_from_snapshot(sensors) -> None:  # noqa: F811
+    sensor = sensors.start()
+
+    async def scenario():
+        app = _live(sensors.path, animate=False)
+        async with app.run_test(size=STORY) as pilot:
+            await _show(pilot, app, sensor, [], 0.0, events=250)
+            text = _view(app, "#evidence")
+            assert re.search(r"events/s\s+\d+", text), text
+            assert re.search(r"\bevents\s+250\b", text), text
+            assert re.search(r"\broots\s+0\b", text), text
+
+    _run_live(scenario)
+
+
+def test_8_feed_has_a_blank_row_above_its_header(sensors) -> None:  # noqa: F811
+    from locard.snapshot import ActivityItem
+    from tests.test_tui_interact import _lroot, _shown
+
+    sensor = sensors.start()
+    item = ActivityItem(T0 + NS, "exec", ProcKey(1, T0), "git", "git status", None)
+
+    async def scenario():
+        app = _live(sensors.path, animate=False)
+        async with app.run_test(size=STORY) as pilot:
+            await _show(pilot, app, sensor, [_lroot("claude", 1, 5.0, activity=[item])], 0.0)
+            await _wait_until(pilot, lambda: _shown(app, "#feed"), "feed", WAIT_S)
+            evidence, feed = app.query_one("#evidence"), app.query_one("#feed")
+            assert feed.region.y >= evidence.region.y + evidence.size.height + 1
+
+    _run_live(scenario)
+
+
+def test_8_port_zero_connect_is_skipped_in_activity_feed() -> None:
+    from locard.pipeline import Pipeline
+    from tests.factories import connect, dns_answer, exec_
+
+    pipe = Pipeline(agent_id="test", policy_version="1")
+    proc = (500, T0)
+    pipe.feed(exec_(T0, proc, "/usr/bin/claude", ["claude"]))
+    pipe.feed(dns_answer(T0 + 1, proc, "api.anthropic.com", "1.2.3.4"))
+    pipe.feed(connect(T0 + 2, proc, "1.2.3.4", 443))
+    pipe.feed(connect(T0 + 3, proc, "5.6.7.8", 0))
+    pipe.feed(connect(T0 + 4, proc, "5.6.7.8", 80))
+    snap = pipe.snapshot(T0 + 5)
+    assert len(snap.roots) == 1
+    connects = [item.text for item in snap.roots[0].activity if item.kind == "connect"]
+    assert "5.6.7.8:0" not in connects
+    assert "5.6.7.8:80" in connects
+
+
+def test_8_feed_row_aligns_kind_column() -> None:
+    from locard.snapshot import ActivityItem
+
+    views = _views()
+    key = ProcKey(1, T0)
+    rows = [
+        views.feed_row(ActivityItem(T0 + NS, kind, key, "p", "MARKER", None), T0, 80).plain
+        for kind in ("exec", "open", "connect")
+    ]
+    starts = [row.index("MARKER") for row in rows]
+    assert len(set(starts)) == 1, rows

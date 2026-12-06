@@ -135,9 +135,9 @@ def _over_time_block(text: str) -> list[str]:
     """The plot rows (top first) of the one chart: the rows under the ``Over time`` label row."""
     lines = text.splitlines()
     top = _over_time_label(text)[0] + 1
-    end = top
-    while end < len(lines) and lines[end].strip() and not lines[end].startswith("Launched"):
-        end += 1
+    end = next((i for i in range(top, len(lines)) if lines[i].startswith("Launched")), len(lines))
+    while end > top and not lines[end - 1].strip():
+        end -= 1
     return lines[top:end]
 
 
@@ -219,8 +219,9 @@ def _check_story_evidence(text: str, size: tuple[int, int]) -> None:
     assert width == cell_len(meter)
     # the plot starts in column 0 (chart_rows is left aligned; its baseline glyph is a SPARK char)
     assert block[-1][0] in SPARK, block[-1]
+    clamp = _views().CLAMP_MARK
     for row in block:
-        assert set(row[:width]) <= set(SPARK + "┄ "), row  # glyphs only inside the plot
+        assert set(row[:width]) <= set(SPARK + "┄ " + clamp), row  # glyphs only inside the plot
     # the threshold: its row has the line and, to the right of the plot, the value; nothing else
     # carries the value; "crossed at" is on the label row or right of the plot, never inside it.
     thr = _threshold_row(block, width)
@@ -324,7 +325,7 @@ def test_2_replay_evidence_follows_the_round_3_design(size: tuple[int, int]) -> 
             width = _plot_width(text)
             thr = _threshold_row(block, width)
             assert thr >= 1, block
-            assert any(ch in SPARK for ch in block[0][:width]), block[0]
+            assert any(ch in SPARK + _views().CLAMP_MARK for ch in block[0][:width]), block[0]
             assert block[thr].count("┄", 0, width) >= 1 and "10.0" in block[thr][width:]
 
     _run_plain(scenario)
