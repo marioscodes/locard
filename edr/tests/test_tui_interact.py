@@ -216,7 +216,7 @@ def _shown(app, selector: str) -> bool:
 
 
 def _meter_line(text: str) -> str:
-    return next(ln for ln in text.splitlines() if "│" in ln)
+    return next(ln for ln in text.splitlines() if "│" in ln or "┿" in ln)
 
 
 def _agents_row(app, needle: str) -> int:
@@ -695,13 +695,13 @@ def test_4_lowering_the_threshold_marks_detected_names_the_time_and_leaves_findi
             assert "what-if" not in _screen_text(app) and app.what_if_bits is None
             assert "8.0 of 10.0 bits" in _view(app, "#evidence") and "would detect" not in _view(app, "#evidence")
             meter = _meter_line(_view(app, "#evidence"))
-            assert "░" in meter and "█" not in meter  # not detected: the bar is hollow
+            assert "│" in meter and "┿" not in meter  # not detected: threshold tick uncrossed
             await pilot.press(*[LOWER] * 5)  # 5 x 0.5 bit: 10.0 -> 7.5, below the 8.0 total
             await _wait_until(pilot, lambda: app.what_if_bits == 7.5, "what-if threshold")
             await _wait_until(pilot, lambda: "8.0 of 7.5 bits" in _view(app, "#evidence"), "meter text")
             evidence = _view(app, "#evidence")
-            await _wait_until(pilot, lambda: "█" in _meter_line(_view(app, "#evidence")), "solid meter")
-            assert "░" not in _meter_line(_view(app, "#evidence"))  # detected under the display threshold
+            await _wait_until(pilot, lambda: "┿" in _meter_line(_view(app, "#evidence")), "crossed meter")
+            assert "│" not in _meter_line(_view(app, "#evidence"))  # detected under the display threshold
             assert "what-if" in evidence
             shown = (first - _FIRST_NS) / NS
             assert f"would detect at +{shown:.1f} s" in evidence
@@ -713,7 +713,7 @@ def test_4_lowering_the_threshold_marks_detected_names_the_time_and_leaves_findi
             await _wait_until(pilot, lambda: app.what_if_bits is None, "reset")
             await _wait_until(pilot, lambda: "8.0 of 10.0 bits" in _view(app, "#evidence"), "meter text")
             assert "what-if" not in _screen_text(app) and "would detect" not in _view(app, "#evidence")
-            await _wait_until(pilot, lambda: "█" not in _meter_line(_view(app, "#evidence")), "hollow meter")
+            await _wait_until(pilot, lambda: "│" in _meter_line(_view(app, "#evidence")), "uncrossed meter")
             assert app.payloads == payloads
 
     _run(scenario)

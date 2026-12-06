@@ -60,6 +60,7 @@ DROP_VISIBLE_S = 5.0
 DROP_REFRESH_S = 1.0
 SEEK_NS = 10 * NS_PER_S  # L7's arrow-key replay step.
 WHAT_IF_STEP = 0.5  # L7 uses half-bit steps and floors the display threshold at one step.
+AUTO_SWITCH_HYSTERESIS_BITS = 1.0  # Prevent ping-ponging between closely scored roots.
 
 
 @dataclass
@@ -739,13 +740,27 @@ class LocardApp(App[None]):
         if self._selected_key not in keys:
             self._selection_locked = False
         if not self._selection_locked:
+            current = next((root for root in roots if root.key == self._selected_key), None)
             strongest = max(roots, key=lambda root: root.total_bits, default=None)
-            self._selected_key = strongest.key if strongest is not None else None
+            if strongest is None:
+                self._selected_key = None
+            elif current is None:
+                self._selected_key = strongest.key
+            else:
+                current_crossed = current.total_bits >= current.threshold_bits
+                strongest_crossed = strongest.total_bits >= strongest.threshold_bits
+                if (
+                    (strongest_crossed and not current_crossed)
+                    or strongest.total_bits >= current.total_bits + AUTO_SWITCH_HYSTERESIS_BITS
+                ):
+                    self._selected_key = strongest.key
         self._prune_tree(roots)
         if self._search_open:
             self._update_matches(roots, self._search_query)
 
-        self._row_animations.observe(roots, now, self._frozen)
+        self._row_animations.observe(
+            roots, now, self._frozen, selected_key=self._selected_key, defer_unselected=True,
+        )
         if self.animate:
             target_segments = {root.key: evidence_segments(root) for root in roots}
             if self._animation_timer is None and target_segments != self._target_segments:
@@ -863,6 +878,7 @@ class LocardApp(App[None]):
 
         story = self._is_story()
         selected = next((root for root in roots if root.key == key), None)
+        self._row_animations.mark_selected(selected, now)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
         # L6b measures the evidence pane after the meter and its two spacer rows.
@@ -879,6 +895,11 @@ class LocardApp(App[None]):
         history = traces.get(key, ()) if key is not None else ()
         evidence_history = totals.get(key) if key is not None else None
         flash = self._row_animations.flash(key, now) if key is not None else "none"
+        flash_intensity = self._row_animations.flash_intensity(key, now) if key is not None else 0.0
+        evidence_fade = self._row_animations.fade(key, now) if key is not None else 1.0
+        detector_fades = (
+            self._row_animations.detector_fades(key, now) if key is not None else None
+        )
         what_if = selected is not None and self.what_if_bits is not None
         meter_root = replace(selected, threshold_bits=self.what_if_bits) if what_if else selected
         if self._held_event_rates is None:
@@ -886,10 +907,22 @@ class LocardApp(App[None]):
         else:
             events_s, event_rates = self._held_event_rates
         events_count = self.snapshot.events if self.snapshot is not None else 0
+        raw_totals = evidence_history.totals if evidence_history is not None else ()
+        if self.animate and shown_segments is not None and raw_totals and not what_if:
+            display_totals: tuple[float, ...] | deque[float] = (
+                *list(raw_totals)[:-1],
+                math.fsum(shown_segments.values()),
+            )
+        else:
+            display_totals = raw_totals
         evidence_view = evidence_text(
             evidence, meter_root, history, self._first_ns,
-            shown_segments=shown_segments, scroll=1.0, flash="none" if what_if else flash,
-            totals=evidence_history.totals if evidence_history is not None else (),
+            shown_segments=shown_segments, scroll=1.0,
+            flash="none" if what_if else flash,
+            flash_intensity=0.0 if what_if else flash_intensity,
+            evidence_fade=evidence_fade,
+            detector_fades=detector_fades,
+            totals=display_totals,
             crossed_ns=evidence_history.crossed_ns if evidence_history is not None and not what_if else None,
             snapshot_ns=self.snapshot_ns, pane_rows=pane_rows,
             story=story, terminal_rows=self.size.height,
@@ -1157,7 +1190,8 @@ class LocardApp(App[None]):
     def action_what_if(self, direction: int) -> None:
         if self._attach is not None or self.snapshot is None or not self.snapshot.roots:
             return
-        configured = self.snapshot.roots[0].threshold_bits
+        selected = next((root for root in self.snapshot.roots if root.key == self._selected_key), None)
+        configured = (selected or self.snapshot.roots[0]).threshold_bits
         threshold = self.what_if_bits if self.what_if_bits is not None else configured
         threshold = max(WHAT_IF_STEP, threshold + direction * WHAT_IF_STEP)
         self.what_if_bits = threshold if direction and not math.isclose(threshold, configured) else None
@@ -1229,6 +1263,17 @@ class LocardApp(App[None]):
         keys = [root.key for root in self.snapshot.roots]
         index = keys.index(self._selected_key) if self._selected_key in keys else 0
         row = (index + direction) % len(keys)
-        self.selected_key = keys[row]
+        target_key = keys[row]
+        self.selected_key = target_key
         column = self.query_one("#agent-column", VerticalScroll)
-        column.scroll_to(y=max(0, row - column.size.height + 1), animate=False)
+        first_y = next(
+            (y for y, (rk, nk) in self._agent_rows.items() if rk == target_key and nk is None),
+            row,
+        )
+        last_y = max((y for y, (rk, _) in self._agent_rows.items() if rk == target_key), default=first_y)
+        view_h = column.size.height
+        scroll_y = column.scroll_offset.y
+        if first_y < scroll_y:
+            column.scroll_to(y=first_y, animate=False)
+        elif view_h > 0 and last_y >= scroll_y + view_h:
+            column.scroll_to(y=min(first_y, last_y - view_h + 2), animate=False)

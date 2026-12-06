@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from itertools import pairwise
-from math import exp, fsum
+from math import cos, exp, fsum, pi
 import re
 from typing import Self
 
@@ -18,7 +18,14 @@ from textual.widgets import RichLog, Static
 
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
-from locard.snapshot import ActivityItem, MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import (
+    ActivityItem,
+    MAX_SNAPSHOT_NODES,
+    NodeSnapshot,
+    RootSnapshot,
+    Snapshot,
+    escape_unsafe_text,
+)
 from locard.sources import NS_PER_S
 
 # L6b keeps the T1c minimums and sets the large-terminal breakpoints.
@@ -31,6 +38,7 @@ CHART_TWO_ROW_PANE = 16
 CHART_FOUR_ROW_PANE = 24
 STORY_CHART_ROWS = 3
 STORY_CHART_MIN_TERMINAL_ROWS = 32
+STORY_BREAKDOWN_MIN_ROWS = 3
 TREE_WIDTH_MIN = 26
 TREE_WIDTH_MAX = 40
 SENSOR_WIDTH_MIN = 35
@@ -40,8 +48,23 @@ WIDE_FROM_COLUMNS = 120
 LARGE_FROM_COLUMNS = 160
 WIDE_FULL_COLUMNS = 180
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
-SOLID = "█▓▰▮▥▨"
+SOLID = "●◆▪▸"
+METER_FULL = "━"
+METER_HALF = "╸"
+METER_TRACK = "─"
+METER_TICK_TRACK = "│"
+METER_TICK_BAR = "┿"
+DETECTOR_MARK = "●"
+DETECTOR_IDLE_MARK = "○"
 SPARK = "▁▂▃▄▅▆▇█"
+BRAILLE_BASE = 0x2800
+# Unicode Braille dot bitmasks ordered (row 0..3) x (col 0..1).
+_BRAILLE_BITS = (
+    (0x01, 0x08),
+    (0x02, 0x10),
+    (0x04, 0x20),
+    (0x40, 0x80),
+)
 EVIDENCE_LABEL = "Evidence  "
 OVER_TIME_LABEL = "Over time"
 LOOP_LABEL = "Loop      "
@@ -49,11 +72,11 @@ LOOP_LABEL = "Loop      "
 CHART_SUFFIX_WIDTH = 38
 EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
 EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
-# L6 display timings, chosen by design; APP_FLASH_S lengthens the in-app flash for GIFs.
-CROSS_FLASH_S = 0.6
-APP_FLASH_S = 0.8
-FADE_IN_S = 0.3
-FREEZE_SHIMMER_S = 0.5
+# Calm, purposeful animation durations (no strobing).
+CROSS_FLASH_S = 0.75
+APP_FLASH_S = 0.9
+FADE_IN_S = 0.35
+FREEZE_SHIMMER_S = 0.6
 SPARK_SCROLL_S = 0.25
 # L9 fixed Over time chart scale, idle display defaults, and top-down tree reveal pacing.
 CHART_SCALE_FACTOR = 1.5  # Threshold sits at 2/3 of the plot height; never rescales at crossing.
@@ -71,21 +94,9 @@ EVENT_MARKS = {
     "freeze": "⏸",
 }
 EVENT_FILTERS = ("all", "agent_detected", "taint_flow", "canary_touch", "local_model")
-_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
-
-
 def display_safe(text: str) -> str:
     """Keep terminal controls and surrogate code points visible on one line."""
-    def escape(match: re.Match[str]) -> str:
-        char = match[0]
-        if char in "\n\r\t":
-            return {"\n": r"\n", "\r": r"\r", "\t": r"\t"}[char]
-        code = ord(char)
-        if 0xDC80 <= code <= 0xDCFF:  # Python's surrogateescape byte mapping.
-            code -= 0xDC00
-        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
-
-    return _UNSAFE.sub(escape, text)
+    return escape_unsafe_text(text)
 
 
 def would_detect_at(
@@ -172,25 +183,139 @@ def chart_rows(
     return chart
 
 
+@dataclass(frozen=True)
+class BraillePlot:
+    """Pure Braille line plot geometry and semantic cell metadata."""
+
+    rows: tuple[str, ...]
+    threshold_row: int
+    peak: float
+    clamped: bool
+    data_mask: tuple[tuple[bool, ...], ...]
+    above_mask: tuple[tuple[bool, ...], ...]
+    peak_cell: tuple[int, int] | None
+    crossed_cell: tuple[int, int] | None
+
+
+def braille_chart(
+    values: Sequence[float],
+    width: int,
+    rows: int,
+    scale: float,
+    *,
+    threshold: float | None = None,
+) -> BraillePlot:
+    """Render a crisp 2x4-subpixel Unicode Braille trajectory plot."""
+    if width <= 0 or rows <= 0:
+        return BraillePlot((), 0, 0.0, False, (), (), None, None)
+
+    dot_w = 2 * width
+    dot_h = 4 * rows
+    # Keep a fixed 1-cell (2-dot-column) x-stride per sample so history scrolls smoothly.
+    pts = list(values)[-width:]
+    peak = max(pts, default=0.0)
+    clamped = scale > 0 and peak > scale
+
+    def to_py(val: float) -> int:
+        frac = min(1.0, max(0.0, val / scale)) if scale > 0 else 0.0
+        return (dot_h - 1) - round(frac * (dot_h - 1))
+
+    thr_py: int | None = None
+    thr_row = 0
+    if threshold is not None and scale > 0 and rows > 1:
+        thr_py = to_py(threshold)
+        thr_row = thr_py // 4
+
+    data_grid = [[0] * width for _ in range(rows)]
+    above_grid = [[False] * width for _ in range(rows)]
+
+    def set_dot(px: int, py: int, above: bool) -> None:
+        if 0 <= px < dot_w and 0 <= py < dot_h:
+            col, cx = px // 2, px % 2
+            row, cy = py // 4, py % 4
+            data_grid[row][col] |= _BRAILLE_BITS[cy][cx]
+            if above:
+                above_grid[row][col] = True
+
+    crossed_cell: tuple[int, int] | None = None
+    peak_cell: tuple[int, int] | None = None
+    if pts:
+        peak_idx = max(range(len(pts)), key=lambda i: (pts[i], i)) if peak > 0 else -1
+        seen_below = False
+        prev_y: int | None = None
+        prev_above = False
+
+        for idx, val in enumerate(pts):
+            py = to_py(val)
+            px = 2 * idx
+            above = threshold is not None and scale > 0 and val >= threshold
+            if threshold is not None:
+                if val < threshold:
+                    seen_below = True
+                elif seen_below and crossed_cell is None:
+                    crossed_cell = (py // 4, px // 2)
+
+            set_dot(px, py, above)
+            set_dot(px + 1, py, above)
+            if prev_y is not None and prev_y != py:
+                step_lo, step_hi = min(prev_y, py), max(prev_y, py)
+                for sy in range(step_lo, step_hi + 1):
+                    dot_above = (above or prev_above) and (thr_py is None or sy <= thr_py)
+                    set_dot(px, sy, dot_above)
+            if idx == peak_idx:
+                peak_cell = (0 if clamped else py // 4, px // 2)
+            prev_y = py
+            prev_above = above
+
+    ref_char = ""
+    if thr_py is not None:
+        # Single left dot per cell creates a quiet, whisper-thin threshold reference line.
+        ref_char = chr(BRAILLE_BASE + _BRAILLE_BITS[thr_py % 4][0])
+
+    rendered_rows: list[str] = []
+    for r in range(rows):
+        chars: list[str] = []
+        for c in range(width):
+            mask = data_grid[r][c]
+            if clamped and peak_cell == (r, c):
+                chars.append(CLAMP_MARK)
+            elif mask:
+                chars.append(chr(BRAILLE_BASE + mask))
+            elif thr_py is not None and r == thr_row:
+                chars.append(ref_char)
+            else:
+                chars.append(" ")
+        rendered_rows.append("".join(chars))
+
+    return BraillePlot(
+        rows=tuple(rendered_rows),
+        threshold_row=thr_row,
+        peak=peak,
+        clamped=clamped,
+        data_mask=tuple(tuple(bool(cell) for cell in row) for row in data_grid),
+        above_mask=tuple(tuple(row) for row in above_grid),
+        peak_cell=peak_cell,
+        crossed_cell=crossed_cell,
+    )
+
+
 def story_chart(
     values: Sequence[float], width: int, rows: int, threshold: float,
 ) -> tuple[list[str], int]:
-    """Draw the fixed-scale Over time chart (top = 1.5 x threshold) and return its threshold row."""
+    """Draw the fixed-scale Over time Braille chart (top = 1.5 x threshold) and return its threshold row."""
     scale = CHART_SCALE_FACTOR * threshold
-    window = list(values)[-width:] if width > 0 else []
-    chart = chart_rows(window, width, rows, scale, mark=threshold)
-    if rows > 0 and scale > 0 and window:
-        top = list(chart[0])
-        for index, value in enumerate(window):
-            if value > scale:
-                top[index] = CLAMP_MARK
-        chart[0] = "".join(top)
-    if rows > 1 and scale > 0:
-        mark_level = round(min(1.0, max(0.0, threshold / scale)) * (rows * len(SPARK) - 1))
-        thr_row = rows - 1 - mark_level // len(SPARK)
-    else:
-        thr_row = 0
-    return chart, thr_row
+    plot = braille_chart(values, width, rows, scale, threshold=threshold)
+    return list(plot.rows), plot.threshold_row
+
+
+def _smoothstep(t: float) -> float:
+    t = min(1.0, max(0.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = min(1.0, max(0.0, t))
+    return 1.0 - (1.0 - t) ** 3
 
 
 def reveal_duration(rows: int) -> float:
@@ -206,38 +331,50 @@ def reveal_rows(total: int, elapsed_s: float) -> int:
     duration = reveal_duration(total)
     if elapsed_s >= duration:
         return total
-    return 1 + int((elapsed_s / duration) * (total - 1))
+    t = elapsed_s / duration
+    eased = 1.0 - (1.0 - t) ** 2
+    return 1 + int(eased * (total - 1))
+
+
+def crossing_pulse(elapsed_s: float, duration_s: float = CROSS_FLASH_S) -> float:
+    """Return a smooth raised-cosine crossing accent in [0.0, 1.0] (1.0 at t=0, settling to 0.0)."""
+    if duration_s <= 0 or elapsed_s < 0 or elapsed_s >= duration_s:
+        return 0.0
+    t = elapsed_s / duration_s
+    return 0.5 * (1.0 + cos(pi * t))
 
 
 def flash_phase(elapsed_s: float) -> str:
-    """Return one of the two L6 flash pulses or the settled phase."""
+    """Return 'active' during the smooth crossing bloom, then 'steady'."""
     return _flash_phase(elapsed_s, 0.0)
 
 
 def _flash_phase(now_s: float, start_s: float, duration_s: float = CROSS_FLASH_S) -> str:
-    # Compare clock deadlines directly to keep pulse boundaries exact after adding a start time.
     if now_s >= start_s + duration_s:
         return "steady"
-    quarter = duration_s / 4
-    if now_s < start_s + quarter or start_s + 2 * quarter <= now_s < start_s + 3 * quarter:
-        return "on"
-    return "off"
+    return "active"
 
 
 def fade_progress(elapsed_s: float) -> float:
-    return min(1.0, max(0.0, elapsed_s / FADE_IN_S))
+    return _ease_out_cubic(elapsed_s / FADE_IN_S)
 
 
 def shimmer_column(elapsed_s: float, width: int) -> int | None:
     if width <= 0 or elapsed_s >= FREEZE_SHIMMER_S:
         return None
-    return min(width - 1, int(width * max(0.0, elapsed_s) / FREEZE_SHIMMER_S))
+    progress = _smoothstep(max(0.0, elapsed_s) / FREEZE_SHIMMER_S)
+    return min(width - 1, int(width * progress))
+
+
+def shimmer_position(elapsed_s: float, width: int) -> float | None:
+    """Return the continuous eased shimmer center in [0, width - 1], or None when done."""
+    if width <= 0 or elapsed_s >= FREEZE_SHIMMER_S:
+        return None
+    return _smoothstep(max(0.0, elapsed_s) / FREEZE_SHIMMER_S) * max(0, width - 1)
 
 
 def spark_scroll(elapsed_s: float) -> float:
-    progress = min(1.0, max(0.0, elapsed_s / SPARK_SCROLL_S))
-    # Smoothstep starts and ends the cell shift at rest.
-    return progress * progress * (3.0 - 2.0 * progress)
+    return _smoothstep(elapsed_s / SPARK_SCROLL_S)
 
 
 class RowAnimations:
@@ -259,16 +396,28 @@ class RowAnimations:
         self._baseline = True
         self._seen: set[ProcKey] = set()
         self._detected: set[ProcKey] = set()
+        self._seen_detectors: dict[ProcKey, set[str]] = {}
+        self._pending_reveal: set[ProcKey] = set()
         self._fading: dict[ProcKey, float] = {}
+        self._fading_detectors: dict[tuple[ProcKey, str], float] = {}
         self._flashing: dict[ProcKey, float] = {}
         self._frozen: dict[ProcKey, float] = {}
         self._revealing: dict[ProcKey, tuple[float, float]] = {}
 
     def observe(
-        self, roots: Iterable[RootSnapshot], now_s: float, frozen: Iterable[ProcKey] = (),
+        self,
+        roots: Iterable[RootSnapshot],
+        now_s: float,
+        frozen: Iterable[ProcKey] = (),
+        *,
+        selected_key: ProcKey | None = None,
+        defer_unselected: bool = False,
     ) -> None:
         self._fading = {
             key: start for key, start in self._fading.items() if now_s < start + FADE_IN_S
+        }
+        self._fading_detectors = {
+            item: start for item, start in self._fading_detectors.items() if now_s < start + FADE_IN_S
         }
         self._flashing = {
             key: start for key, start in self._flashing.items() if now_s < start + self._flash_s
@@ -278,7 +427,13 @@ class RowAnimations:
             for key, (start, dur) in self._revealing.items()
             if now_s < start + dur
         }
-        for root in roots:
+        root_list = list(roots)
+        active_keys = {root.key for root in root_list}
+        self._seen_detectors = {
+            key: dets for key, dets in self._seen_detectors.items() if key in active_keys
+        }
+        self._pending_reveal.intersection_update(active_keys)
+        for root in root_list:
             key = root.key
             if key not in self._seen:
                 first_root = not self._seen
@@ -286,9 +441,26 @@ class RowAnimations:
                 if self._animate and not self._baseline:
                     if not self._fade_first_only or first_root:
                         self._fading[key] = now_s
-                    child_count = max(0, len(root.nodes) - 1)
-                    if child_count > 1:
-                        self._revealing[key] = (now_s, reveal_duration(child_count))
+                    if defer_unselected and key != selected_key:
+                        self._pending_reveal.add(key)
+                    else:
+                        child_count = max(0, len(root.nodes) - 1)
+                        if child_count > 1:
+                            self._revealing[key] = (now_s, reveal_duration(child_count))
+            dets = set(evidence_segments(root))
+            seen_dets = self._seen_detectors.get(key)
+            if seen_dets is None:
+                self._seen_detectors[key] = dets
+                if self._animate and not self._baseline:
+                    for det in dets:
+                        self._fading_detectors[(key, det)] = now_s
+            else:
+                new_dets = dets - seen_dets
+                if new_dets:
+                    seen_dets.update(new_dets)
+                    if self._animate and not self._baseline:
+                        for det in new_dets:
+                            self._fading_detectors[(key, det)] = now_s
             if root.total_bits >= root.threshold_bits and key not in self._detected:
                 self._detected.add(key)
                 if self._animate and not self._baseline:
@@ -296,17 +468,43 @@ class RowAnimations:
         self._baseline = False
         self._frozen = {key: self._frozen.get(key, now_s) for key in frozen}
 
+    def mark_selected(self, root: RootSnapshot | None, now_s: float) -> None:
+        """Start a deferred tree reveal when an unselected non-baseline root is first selected."""
+        if not self._animate or root is None or root.key not in self._pending_reveal:
+            return
+        self._pending_reveal.discard(root.key)
+        child_count = max(0, len(root.nodes) - 1)
+        if child_count > 1:
+            self._revealing[root.key] = (now_s, reveal_duration(child_count))
+
     def flash(self, key: ProcKey, now_s: float) -> str:
         start = self._flashing.get(key)
         if start is not None:
             return _flash_phase(now_s, start, self._flash_s)
         return "steady" if key in self._detected else "none"
 
+    def flash_intensity(self, key: ProcKey, now_s: float) -> float:
+        """Return smooth crossing-accent intensity in [0.0, 1.0], or 0.0 when settled."""
+        start = self._flashing.get(key)
+        if not self._animate or start is None:
+            return 0.0
+        return crossing_pulse(now_s - start, self._flash_s)
+
     def fade(self, key: ProcKey, now_s: float) -> float:
         start = self._fading.get(key)
         if start is None or now_s >= start + FADE_IN_S:
             return 1.0
         return fade_progress(now_s - start)
+
+    def detector_fades(self, key: ProcKey, now_s: float) -> dict[str, float]:
+        """Return per-detector fade progress in [0.0, 1.0] for newly appeared detectors."""
+        if not self._animate:
+            return {}
+        return {
+            det: fade_progress(now_s - start)
+            for (root_key, det), start in self._fading_detectors.items()
+            if root_key == key and now_s < start + FADE_IN_S
+        }
 
     def icy(self, key: ProcKey) -> bool:
         return key in self._frozen
@@ -316,6 +514,13 @@ class RowAnimations:
         if not self._animate or start is None or now_s >= start + FREEZE_SHIMMER_S:
             return None
         return shimmer_column(now_s - start, width)
+
+    def shimmer_pos(self, key: ProcKey, now_s: float, width: int) -> float | None:
+        """Return the continuous shimmer position in [0, width - 1], or None when done."""
+        start = self._frozen.get(key)
+        if not self._animate or start is None or now_s >= start + FREEZE_SHIMMER_S:
+            return None
+        return shimmer_position(now_s - start, width)
 
     def reveal_limit(self, key: ProcKey, total: int, now_s: float) -> int | None:
         entry = self._revealing.get(key)
@@ -330,6 +535,7 @@ class RowAnimations:
     def active(self, now_s: float) -> bool:
         return self._animate and (
             any(now_s < start + FADE_IN_S for start in self._fading.values())
+            or any(now_s < start + FADE_IN_S for start in self._fading_detectors.values())
             or any(now_s < start + self._flash_s for start in self._flashing.values())
             or any(now_s < start + FREEZE_SHIMMER_S for start in self._frozen.values())
             or any(now_s < start + dur for start, dur in self._revealing.values())
@@ -339,7 +545,16 @@ class RowAnimations:
 class Palette(Static):
     """Expose TCSS colors for styled spans in text renderables."""
 
-    COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
+    COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal", "steel", "slate", "frost"}
+
+
+def _palette_style(widget: Widget, name: str, fallback: Style) -> Style:
+    """Resolve a component class style from a Palette/Widget with a safe fallback."""
+    try:
+        style = widget.get_component_rich_style(name)
+    except Exception:
+        return fallback
+    return style if style.color is not None else fallback
 
 
 def sent_title_text(widget: Palette, dropped: int, event_filter: str = "all") -> Text:
@@ -371,20 +586,25 @@ def agents_text(
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
+    frost = _palette_style(widget, "frost", trace)
     ink = Style(color=widget.rich_style.color)
     text = Text(no_wrap=True, overflow="ellipsis")
     freeze_mark = f" {EVENT_MARKS['freeze']}"
     row = 0
     if row_keys is not None:
         row_keys.clear()
+    show_scores = collapse_siblings or demote_unselected
+    row_width = widget.size.width
     for root in roots:
         if row_keys is not None:
             row_keys[row] = (root.key, None)
         selected = root.key == selected_key
-        detected = anim is not None and anim.flash(root.key, now_s) == "steady"
+        flash_state = anim.flash(root.key, now_s) if anim is not None else "none"
+        detected = flash_state in ("active", "steady")
+        pulse = anim.flash_intensity(root.key, now_s) if anim is not None else 0.0
         progress = anim.fade(root.key, now_s) if anim is not None else 1.0
         if detected:
-            base_root = signal + Style(bold=True)
+            base_root = _blend_style(signal + Style(bold=True), frost, 0.55 * pulse)
         elif selected:
             base_root = ink + Style(bold=True)
         else:
@@ -393,17 +613,47 @@ def agents_text(
         prefix = "› " if selected else "  "
         suffix = freeze_mark if root.key in frozen else ""
         is_icy = anim is not None and anim.icy(root.key)
+        identity = display_safe(root.identity)
+        score_str = f"{root.total_bits:.1f}" if show_scores else ""
+        gap = ""
+        if show_scores:
+            if row_width > 0:
+                fixed_cells = cell_len(prefix) + cell_len(suffix) + 1 + len(score_str)
+                if row_width >= fixed_cells + 1:
+                    max_id_w = row_width - fixed_cells
+                    if cell_len(identity) > max_id_w:
+                        id_txt = Text(identity)
+                        id_txt.truncate(max_id_w, overflow="ellipsis")
+                        identity = id_txt.plain
+                    gap = " " * max(
+                        1,
+                        row_width - cell_len(prefix) - cell_len(identity) - cell_len(suffix) - len(score_str),
+                    )
+                else:
+                    gap = " "
+            else:
+                gap = "  "
+
         start = len(text)
         text.append(prefix, root_style)
-        identity = display_safe(root.identity)
         text.append(identity, root_style)
         text.append(suffix, trace if (detected and is_icy) else root_style)
+        if show_scores:
+            if detected or root.total_bits >= root.threshold_bits:
+                score_base = _blend_style(signal, frost, 0.55 * pulse)
+            elif root.total_bits > 0:
+                score_base = trace
+            else:
+                score_base = quiet
+            score_style = _fade_style(score_base, quiet, progress)
+            text.append(gap)
+            text.append(score_str, score_style)
         if is_icy:
             assert anim is not None
             frozen_style = None if detected else (trace + Style(bold=True) if selected else trace)
             _style_frozen(
-                text, prefix + identity + suffix, start, frozen_style, anim, root.key,
-                now_s, widget.size.width,
+                text, prefix + identity + suffix + gap + score_str, start, frozen_style, anim,
+                root.key, now_s, row_width, frost=frost, base_style=root_style,
             )
         text.append("\n")
         row += 1
@@ -412,8 +662,9 @@ def agents_text(
         rows, depth = _tree_rows(root, frozen=frozen, collapse_siblings=collapse_siblings)
         rows, counts = _collapse_rows(rows, collapsed) if collapsed else (rows, {})
         available = widget.size.height if height is None else height
-        # Reserve a line for each root, the summary, and the overflow count if needed.
-        limit = max(0, available - len(roots) - 1)
+        # Reserve a line for each root, summary, and overflow count; guarantee min tree space on large lists.
+        min_tree = min(available, max(6, available // 2))
+        limit = max(min_tree, available - len(roots) - 1)
         if len(rows) > limit:
             limit = max(0, limit - 1)
         visible = rows[:limit]
@@ -440,7 +691,7 @@ def agents_text(
             if anim is not None and anim.icy(node.key):
                 _style_frozen(
                     text, branch + name + suffix, start, trace, anim, node.key,
-                    now_s, widget.size.width,
+                    now_s, widget.size.width, frost=frost,
                 )
         if hidden > 0:
             row += 1
@@ -452,7 +703,8 @@ def agents_text(
                 frozen_node = next((node for node, _, _ in rows[limit:] if anim.icy(node.key)), None)
                 if frozen_node is not None:
                     _style_frozen(
-                        text, overflow, start, trace, anim, frozen_node.key, now_s, widget.size.width,
+                        text, overflow, start, trace, anim, frozen_node.key, now_s,
+                        widget.size.width, frost=frost,
                     )
         _append_tree_summary(text, len(root.nodes), depth, quiet)
         row += 1
@@ -496,30 +748,44 @@ def _ancestors_of(nodes: Sequence[NodeSnapshot], targets: Set[ProcKey]) -> set[P
     return ancestors
 
 
+def _blend_style(base: Style, target: Style, fraction: float) -> Style:
+    fraction = min(1.0, max(0.0, fraction))
+    if fraction <= 0.0:
+        return base
+    if fraction >= 1.0 or base.color is None or target.color is None or base.color == target.color:
+        return base if base.color is None or target.color is None else base + Style(color=target.color)
+    rgb = blend_rgb(base.color.get_truecolor(), target.color.get_truecolor(), fraction)
+    return base + Style(color=Color.from_triplet(rgb))
+
+
 def _fade_style(style: Style, quiet: Style, progress: float) -> Style:
     if progress == 0.0:
         return quiet
     if progress == 1.0 or style.color is None or quiet.color is None or style.color == quiet.color:
         return style
-    rgb = blend_rgb(quiet.color.get_truecolor(), style.color.get_truecolor(), progress)
-    return style + Style(color=Color.from_triplet(rgb))
+    return _blend_style(style, quiet, 1.0 - progress)
 
 
 def _style_frozen(
     text: Text, row: str, start: int, style: Style | None, anim: RowAnimations, key: ProcKey,
-    now_s: float, width: int,
+    now_s: float, width: int, *, frost: Style | None = None, base_style: Style | None = None,
 ) -> None:
     if style is not None:
         text.stylize(style, start, start + len(row))
-    column = anim.shimmer(key, now_s, min(width, cell_len(row)))
-    if column is None:
+    pos = anim.shimmer_pos(key, now_s, min(width, cell_len(row)))
+    if pos is None:
         return
-    # Rich spans use character offsets. Terminal columns can differ for wide identities.
+    base = style if style is not None else (base_style if base_style is not None else Style())
+    glow_target = frost if frost is not None else Style(color=Color.from_rgb(220, 235, 242))
+    radius = 2.4
+    col = 0.0
     for offset, char in enumerate(row, start):
-        column -= get_character_cell_size(char)
-        if column < 0:
-            text.stylize(Style(reverse=True), offset, offset + 1)
-            return
+        cell_w = get_character_cell_size(char)
+        dist = abs((col + 0.5 * cell_w) - pos)
+        if dist < radius:
+            strength = 0.45 * (1.0 + cos(pi * dist / radius))
+            text.stylize(_blend_style(base, glow_target, strength), offset, offset + 1)
+        col += cell_w
 
 
 def _group_siblings(
@@ -655,9 +921,94 @@ def breakdown_text(
     return text
 
 
-def _meter_visual_col(index: int, marker: int, *, is_start: bool) -> int:
-    shift = 1 if (index >= marker if is_start else index > marker) else 0
-    return index + shift
+def _detector_styles(
+    widget: Widget,
+    detectors: Iterable[str],
+    *,
+    crossed: bool,
+    trace: Style,
+    signal: Style,
+    quiet: Style,
+) -> dict[str, Style]:
+    """Assign calm, distinct palette styles to active detectors."""
+    steel = _palette_style(widget, "steel", trace)
+    slate = _palette_style(widget, "slate", trace)
+    order = (signal, trace, steel, slate, quiet) if crossed else (trace, steel, slate, quiet)
+    return {det: order[min(i, len(order) - 1)] for i, det in enumerate(detectors)}
+
+
+def _append_coalesced(text: Text, cells: Iterable[tuple[str, Style]]) -> None:
+    """Append consecutive (char, style) cells with matching styles as single spans."""
+    run_chars: list[str] = []
+    run_style: Style | None = None
+    for char, style in cells:
+        if style == run_style:
+            run_chars.append(char)
+        else:
+            if run_chars:
+                text.append("".join(run_chars), run_style)
+            run_chars = [char]
+            run_style = style
+    if run_chars:
+        text.append("".join(run_chars), run_style)
+
+
+def _render_meter_bar(
+    width: int,
+    marker: int,
+    threshold: float,
+    bar_bits: Mapping[str, float],
+    segment_styles: Mapping[str, Style],
+    rule: Style,
+    signal: Style,
+    frost: Style,
+    *,
+    pulse: float = 0.0,
+    shown_override: float | None = None,
+) -> tuple[Text, float]:
+    """Render a slim proportional horizontal meter with an integrated threshold tick."""
+    bar_total = fsum(bar_bits.values())
+    shown_total = bar_total if shown_override is None else shown_override
+    shown_ratio = shown_total / threshold if threshold > 0 else 0.0
+    total_cells = max(0.0, min(shown_ratio, METER_CAP)) / METER_CAP * width
+
+    segments: list[tuple[float, float, Style]] = []
+    cum = 0.0
+    if bar_total > 0:
+        for detector, bit_count in bar_bits.items():
+            start_c = (cum / bar_total) * total_cells
+            cum += bit_count
+            end_c = min(total_cells, (cum / bar_total) * total_cells)
+            if end_c > start_c:
+                style = segment_styles.get(detector, signal)
+                if pulse > 0:
+                    style = _blend_style(style, frost, 0.35 * pulse)
+                segments.append((start_c, end_c, style))
+    elif total_cells > 0:
+        # Shrinking decayed meter with zero remaining target bits.
+        segments.append((0.0, total_cells, signal))
+
+    tick_style = _blend_style(signal, frost, 0.65 * pulse) if pulse > 0 else signal
+    cells: list[tuple[str, Style]] = []
+    seg_idx = 0
+    for col in range(width):
+        while seg_idx + 1 < len(segments) and segments[seg_idx][1] <= col + 0.25:
+            seg_idx += 1
+        seg_style = segments[seg_idx][2] if segments else signal
+        if col == marker:
+            filled_at_marker = shown_ratio >= 1.0 or total_cells >= marker + 0.5
+            tick_char = METER_TICK_BAR if filled_at_marker else METER_TICK_TRACK
+            cells.append((tick_char, tick_style))
+        elif total_cells >= col + 0.75:
+            cells.append((METER_FULL, seg_style))
+        elif total_cells >= col + 0.25:
+            cells.append((METER_HALF, seg_style))
+        else:
+            cells.append((METER_TRACK, rule))
+
+    meter = Text(no_wrap=True, overflow="ellipsis")
+    _append_coalesced(meter, cells)
+    return meter, total_cells
 
 
 def _meter_scale_row(
@@ -665,12 +1016,11 @@ def _meter_scale_row(
     marker: int,
     threshold: float,
     total: float,
-    segment_ends: Sequence[tuple[float, int]],
+    total_cells: float,
     quiet: Style,
     signal: Style,
 ) -> Text:
-    """Place bit labels along the meter (0, threshold, segment ends, total) without overlap."""
-    bar_width = width + 1
+    """Place clean minimal scale anchors (0, threshold, total) without overlap."""
     at_threshold = total > 0 and abs(total - threshold) < 0.05
     threshold_label = f"{threshold:.1f} bits" if (total == 0 or at_threshold) else f"{threshold:.1f}"
     candidates: list[tuple[int, str, Style, str]] = [
@@ -678,27 +1028,23 @@ def _meter_scale_row(
         (marker, threshold_label, signal, "left"),
     ]
     if total > 0 and not at_threshold:
-        filled = round(max(0.0, min(total / threshold, METER_CAP)) / METER_CAP * width)
-        total_col = _meter_visual_col(filled, marker, is_start=False)
-        candidates.append((total_col, f"{total:.1f} bits", quiet, "right"))
-    for cum_bits, end_col in segment_ends[:-1]:
-        candidates.append((end_col, f"{cum_bits:.1f}", quiet, "right"))
+        candidates.append((round(total_cells), f"{total:.1f} bits", quiet, "right"))
 
     placed: list[tuple[int, int, str, Style]] = []
 
     def fits(start: int, end: int) -> bool:
-        if start < 0 or end > bar_width:
+        if start < 0 or end > width:
             return False
         return all(end + 1 <= ps or start >= pe + 1 for ps, pe, _, _ in placed)
 
     for anchor, label, style, align in candidates:
         size = len(label)
         if align == "left":
-            starts = [max(0, min(bar_width - size, anchor))]
+            starts = [max(0, min(width - size, anchor))]
         else:
             starts = [
-                max(0, min(bar_width - size, anchor - size)),
-                max(0, min(bar_width - size, anchor)),
+                max(0, min(width - size, anchor - size)),
+                max(0, min(width - size, anchor)),
             ]
         for start in starts:
             if fits(start, start + size):
@@ -714,61 +1060,6 @@ def _meter_scale_row(
         line.append(label, style)
         cursor = end
     return line
-
-
-def _aligned_detector_rows(
-    root: RootSnapshot,
-    bits: Mapping[str, float],
-    glyphs: Mapping[str, str],
-    names: Mapping[str, str],
-    segment_starts: Mapping[str, int],
-    column_width: int,
-    quiet: Style,
-    signal: Style,
-) -> tuple[Text, dict[str, int]]:
-    """Align each detector label under its bar segment, and each detail under its label."""
-    text = Text()
-    label_cols: dict[str, int] = {}
-    if bits:
-        cursor = 0
-        for detector, bit_count in bits.items():
-            prefix = f"{glyphs[detector]} {names[detector]} "
-            score = f"{bit_count:.1f} bits"
-            length = cell_len(prefix) + len(score)
-            desired = max(0, min(segment_starts.get(detector, 0), max(0, column_width - length)))
-            if cursor > 0 and desired < cursor + 2:
-                text.append("\n")
-                cursor = 0
-            if desired > cursor:
-                text.append(" " * (desired - cursor))
-            text.append(prefix, quiet)
-            text.append(score, signal)
-            label_cols[detector] = desired
-            cursor = desired + length
-        text.append("\n")
-
-    detail_cursor = 0
-    for item in root.evidence:
-        if not item.detail:
-            continue
-        col = label_cols.get(item.detector, 0)
-        line = Text(no_wrap=True, overflow="ellipsis")
-        line.append(f"{glyphs[item.detector]} ", quiet)
-        line.append(display_safe(item.detail))
-        if column_width > 0:
-            avail = max(1, column_width - col)
-            if line.cell_len > avail:
-                line.truncate(avail, overflow="ellipsis")
-        if detail_cursor > 0 and col < detail_cursor + 2:
-            text.append("\n")
-            detail_cursor = 0
-        if col > detail_cursor:
-            text.append(" " * (col - detail_cursor))
-        text.append(line)
-        detail_cursor = col + line.cell_len
-    if detail_cursor > 0:
-        text.append("\n")
-    return text, label_cols
 
 
 def _loop_summary_line(
@@ -799,6 +1090,97 @@ def _loop_summary_line(
     return status
 
 
+def _story_breakdown_rows(
+    root: RootSnapshot,
+    bits: Mapping[str, float],
+    names: Mapping[str, str],
+    segment_styles: Mapping[str, Style],
+    first_ns: int,
+    column_width: int,
+    quiet: Style,
+    signal: Style,
+    ink: Style,
+    *,
+    evidence_fade: float = 1.0,
+    detector_fades: Mapping[str, float] | None = None,
+    min_rows: int = STORY_BREAKDOWN_MIN_ROWS,
+) -> Text:
+    """Render a steady-height left-aligned detector breakdown with smooth fade-ins."""
+    rows: list[tuple[str, float, str]] = [
+        (item.detector, item.bits, item.detail) for item in root.evidence
+    ]
+    if "other" in bits:
+        rows.append(("other", bits["other"], ""))
+
+    all_names = [names.get(det, display_safe(det.replace("_", " "))) for det, _, _ in rows]
+    all_names.append("agent loop")
+    name_width = max(map(len, all_names))
+    score_strs = [f"{b:.1f} bits" for _, b, _ in rows] or ["0.0 bits"]
+    bits_width = max(len("0.0 bits"), max(map(len, score_strs)))
+    total = root.total_bits
+    show_pct = total > 0
+
+    text = Text()
+    loop_shown = False
+    emitted = 0
+    for detector, item_bits, detail in rows:
+        fade = min(evidence_fade, detector_fades.get(detector, 1.0)) if detector_fades else evidence_fade
+        det_style = _fade_style(segment_styles.get(detector, quiet), quiet, fade)
+        detail_style = _fade_style(ink, quiet, fade)
+        name = names.get(detector, display_safe(detector.replace("_", " ")))
+        score = f"{item_bits:.1f} bits"
+        score_pad = " " * (2 + bits_width - len(score))
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append(f"{DETECTOR_MARK} ", det_style)
+        line.append(f"{name:<{name_width}}", quiet)
+        line.append(score_pad)
+        line.append(score, det_style)
+        if show_pct:
+            pct = (item_bits / total) * 100.0 if total > 0 else 0.0
+            line.append("  ")
+            line.append(f"{pct:3.0f}%", quiet)
+        if detail or (detector == "agent_loop" and not loop_shown):
+            line.append("   ")
+        if detail:
+            line.append(display_safe(detail), detail_style)
+        if detector == "agent_loop" and not loop_shown:
+            loop_shown = True
+            if detail:
+                line.append("  ")
+            loop_line = _loop_summary_line(root.loop, first_ns, quiet, signal)
+            if fade < 1.0:
+                loop_line = Text(loop_line.plain, style=quiet)
+            line.append(loop_line)
+        if column_width > 0 and line.cell_len > column_width:
+            line.truncate(column_width, overflow="ellipsis")
+        text.append(line)
+        text.append("\n")
+        emitted += 1
+
+    if not loop_shown:
+        score = "0.0 bits"
+        score_pad = " " * (2 + bits_width - len(score))
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append(f"{DETECTOR_IDLE_MARK} ", quiet)
+        line.append(f"{'agent loop':<{name_width}}", quiet)
+        line.append(score_pad)
+        line.append(score, quiet)
+        line.append("         " if show_pct else "   ")
+        loop_line = _loop_summary_line(root.loop, first_ns, quiet, signal)
+        if evidence_fade < 1.0:
+            loop_line = Text(loop_line.plain, style=quiet)
+        line.append(loop_line)
+        if column_width > 0 and line.cell_len > column_width:
+            line.truncate(column_width, overflow="ellipsis")
+        text.append(line)
+        text.append("\n")
+        emitted += 1
+
+    if emitted < min_rows:
+        text.append("\n" * (min_rows - emitted))
+    return text
+
+
 def evidence_text(
     widget: Palette,
     root: RootSnapshot | None,
@@ -811,7 +1193,10 @@ def evidence_text(
     crossed_ns: int | None = None,
     snapshot_ns: int | None = None,
     flash: str = "none",
+    flash_intensity: float = 0.0,
     shown_segments: Mapping[str, float] | None = None,
+    evidence_fade: float = 1.0,
+    detector_fades: Mapping[str, float] | None = None,
     scroll: float = 1.0,
     pane_rows: int = 0,
     story: bool = False,
@@ -824,128 +1209,120 @@ def evidence_text(
     rule = widget.get_component_rich_style("rule")
     signal = widget.get_component_rich_style("signal")
     trace = widget.get_component_rich_style("trace")
+    frost = _palette_style(widget, "frost", trace)
+    ink = Style(color=widget.rich_style.color)
     column_width = widget.size.width
     if root is None:
         return _idle_evidence_text(
             column_width, story, events, events_s, event_rates, quiet, rule, trace, signal,
         )
 
-    title = "Evidence so far" if story else "Evidence"
-    text = Text(title, no_wrap=True, overflow="ellipsis")
-    text.stylize(quiet)
-
+    pulse = max(flash_intensity, 1.0 if flash == "on" else 0.0)
     total, threshold = root.total_bits, root.threshold_bits
     ratio = total / threshold if threshold > 0 else 0
     crossed = total >= threshold
-    label = signal + Style(bold=True) if crossed else signal
+    header_target = (
+        _blend_style(signal + Style(bold=True), frost, 0.5 * pulse)
+        if crossed
+        else trace
+    )
+    header_style = _fade_style(header_target, quiet, evidence_fade)
+
+    title = "Evidence so far" if story else "Evidence"
+    text = Text(title, no_wrap=True, overflow="ellipsis")
+    text.stylize(quiet)
+    score_summary = f"{total:.1f} of {threshold:.1f} bits"
+    extra_badge = f"▸ {ratio:.1f}×" if ratio > METER_CAP else ""
+    if story:
+        identity = display_safe(root.identity)
+        fixed_len = (
+            cell_len(title) + 2 + 3 + len(score_summary)
+            + (3 + len(extra_badge) if extra_badge else 0)
+        )
+        if column_width > 0 and fixed_len + cell_len(identity) > column_width:
+            avail_id = max(1, column_width - fixed_len)
+            id_txt = Text(identity)
+            id_txt.truncate(avail_id, overflow="ellipsis")
+            identity = id_txt.plain
+        text.append("  ")
+        text.append(identity, _fade_style(ink, quiet, evidence_fade))
     text.append("   ")
-    text.append(f"{total:.1f} of {threshold:.1f} bits", label)
-    if ratio > METER_CAP:
+    text.append(score_summary, header_style)
+    if extra_badge:
         text.append("   ")
-        text.append(f"▸ {ratio:.1f}x", signal)
+        text.append(extra_badge, _fade_style(signal, quiet, evidence_fade))
+    if column_width > 0 and text.cell_len > column_width:
+        text.truncate(column_width, overflow="ellipsis")
     text.append("\n")
 
     bits = evidence_segments(root)
-    glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
+    segment_styles = _detector_styles(
+        widget, bits.keys(), crossed=crossed, trace=trace, signal=signal, quiet=quiet,
+    )
+    if evidence_fade < 1.0:
+        segment_styles = {
+            det: _fade_style(st, quiet, evidence_fade) for det, st in segment_styles.items()
+        }
     if story:
-        # Reserve room to the right of the plot for the threshold label, and one cell for "│".
         thr_suffix_len = len(f"  ┄ {threshold:.1f}")
-        max_meter = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
-        width = max(1, max_meter - 1)
+        width = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
     else:
-        width = max(1, min(meter_width(column_width), column_width - 1))
-    marker = round(width / METER_CAP)
+        width = max(1, min(meter_width(column_width), column_width))
+    marker = max(0, min(width - 1, round(width / METER_CAP)))
+
     bar_bits = bits
-    bar_total = total
-    shown_total = total if shown_bits is None else shown_bits
+    shown_override: float | None = None
     if shown_segments is not None:
         bar_bits = {detector: shown_segments.get(detector, 0.0) for detector in bits}
-        bar_total = shown_total = fsum(bar_bits.values())
-    shown_ratio = shown_total / threshold if threshold > 0 else 0
-    filled = round(max(0.0, min(shown_ratio, METER_CAP)) / METER_CAP * width)
-    bar = Text()
-    edge = 0
-    cumulative = 0.0
-    for detector, bit_count in bar_bits.items():
-        cumulative += bit_count
-        end = min(filled, round(cumulative / bar_total * filled)) if bar_total > 0 else 0
-        bar.append(glyphs[detector] * (end - edge), signal)
-        edge = end
-    if total == 0 and filled:
-        # The meter can still be shrinking after all the evidence has decayed.
-        bar.append("░" * filled, signal)
-        edge = filled
-    bar.append("─" * (width - edge), rule)
-    # Insert the threshold in its own cell so it never hides a filled cell.
-    meter = bar[:marker]
-    meter.append("│", signal)
-    meter.append(bar[marker:])
-    if flash == "on":
-        meter.stylize(Style(bold=True, reverse=True))
+    elif shown_bits is not None:
+        shown_override = shown_bits
+
+    tick_base = _fade_style(signal, quiet, evidence_fade)
+    meter, _ = _render_meter_bar(
+        width, marker, threshold, bar_bits, segment_styles, rule, tick_base, frost,
+        pulse=pulse, shown_override=shown_override,
+    )
     text.append(meter)
     text.append("\n")
 
     names = {detector: display_safe(detector.replace("_", " ")) for detector in bits}
     if story:
-        # Compute steady target segment boundaries so labels stay still while segments grow in.
-        target_filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
-        seg_edge = 0
-        seg_cum = 0.0
-        segment_starts: dict[str, int] = {}
-        segment_ends: list[tuple[float, int]] = []
-        for detector, bit_count in bits.items():
-            seg_cum += bit_count
-            seg_end = min(target_filled, round(seg_cum / total * target_filled)) if total > 0 else 0
-            segment_starts[detector] = _meter_visual_col(seg_edge, marker, is_start=True)
-            segment_ends.append((seg_cum, _meter_visual_col(seg_end, marker, is_start=False)))
-            seg_edge = seg_end
-        text.append(_meter_scale_row(width, marker, threshold, total, segment_ends, quiet, signal))
-        text.append("\n")
-        detector_rows, label_cols = _aligned_detector_rows(
-            root, bits, glyphs, names, segment_starts, column_width, quiet, signal,
-        )
-        text.append(detector_rows)
-    else:
-        label_cols = {}
-        rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
-        if "other" in bits:
-            rows.append(("other", f"{bits['other']:.1f} bits", ""))
-        # Keep the detail column still as the usual detector labels and scores come and go.
-        name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
-        bits_width = max(len("00.0 bits"), max((len(score) for _, score, _ in rows), default=0))
-        for detector, score, detail in rows:
-            # Keep padding outside the start of the next colored SVG text run.
-            padding = " " * (1 + bits_width - len(score))
-            text.append(f"{glyphs[detector]} {names[detector]:<{name_width}}{padding}", quiet)
-            text.append(f"{score} ", signal)
-            text.append(display_safe(detail) + "\n")
-
-    if story:
-        if "agent_loop" in label_cols:
-            loop_col = label_cols["agent_loop"]
-        else:
-            loop_col = 0
-            text.append("· agent loop\n", quiet)
-        text.append(_loop_summary_line(
-            root.loop, first_ns, quiet, signal, indent=loop_col, max_width=column_width,
+        target_cells = max(0.0, min(ratio, METER_CAP)) / METER_CAP * width if threshold > 0 else 0.0
+        text.append(_meter_scale_row(
+            width, marker, threshold, total, target_cells, quiet, tick_base,
         ))
-        text.append("\n")
+        text.append("\n\n")
+        text.append(_story_breakdown_rows(
+            root, bits, names, segment_styles, first_ns, column_width, quiet, signal, ink,
+            evidence_fade=evidence_fade, detector_fades=detector_fades,
+        ))
         chart_h = chart_height(pane_rows)
         if terminal_rows >= STORY_CHART_MIN_TERMINAL_ROWS:
             chart_h = max(STORY_CHART_ROWS, chart_h)
-        plot_width = width + 1
-        story_chart = _story_chart_row(
-            widget, root, totals, first_ns, crossed_ns, chart_h, plot_width,
+        story_chart_view = _story_chart_row(
+            widget, root, totals, first_ns, crossed_ns, chart_h, width, pulse=pulse,
         )
-        if story_chart:
-            # Drop the blank row before the chart when the extra label row would overflow the pane.
+        if story_chart_view:
+            # Drop the blank row before the chart when extra rows would overflow the pane.
             available_rows = pane_rows + 4 if pane_rows > 0 else 0
             used_rows = text.plain.count("\n")
             origin_rows = 2 if snapshot_ns is not None else 0
             if available_rows <= 0 or used_rows + 1 + (1 + chart_h) + origin_rows <= available_rows:
                 text.append("\n")
-            text.append(story_chart)
+            text.append(story_chart_view)
     else:
+        rows = [(item.detector, f"{item.bits:.1f} bits", item.detail) for item in root.evidence]
+        if "other" in bits:
+            rows.append(("other", f"{bits['other']:.1f} bits", ""))
+        name_width = max(len("agent loop"), max(map(len, names.values()), default=0))
+        bits_width = max(len("00.0 bits"), max((len(score) for _, score, _ in rows), default=0))
+        for detector, score, detail in rows:
+            det_style = segment_styles.get(detector, quiet)
+            padding = " " * (1 + bits_width - len(score))
+            text.append(f"{DETECTOR_MARK} ", det_style)
+            text.append(f"{names[detector]:<{name_width}}{padding}", quiet)
+            text.append(f"{score} ", det_style)
+            text.append(display_safe(detail) + "\n")
         text.append("\n")
         text.append(_trace_rows(
             widget, root, history, totals, first_ns, crossed_ns, newest_progress, scroll,
@@ -1000,35 +1377,39 @@ def _idle_evidence_text(
         return line
 
     text = Text(no_wrap=True, overflow="ellipsis")
-    headline = Text(IDLE_HEADLINE, no_wrap=True, overflow="ellipsis")
-    counts_line = Text(counts, style=quiet, no_wrap=True, overflow="ellipsis")
+    header = Text(IDLE_HEADLINE, no_wrap=True, overflow="ellipsis")
+    header.append("   ")
+    header.append(counts, quiet)
     if column_width > 0:
-        headline.truncate(column_width, overflow="ellipsis")
-        counts_line.truncate(column_width, overflow="ellipsis")
-    text.append(headline)
+        header.truncate(column_width, overflow="ellipsis")
+    text.append(header)
     text.append("\n")
-    text.append(counts_line)
-    text.append("\n\n")
 
     thr_suffix_len = len(f"  ┄ {IDLE_THRESHOLD_BITS:.1f}")
-    max_meter = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
-    width = max(1, max_meter - 1)
-    marker = round(width / METER_CAP)
-    text.append("─" * marker, rule)
-    text.append("│", signal)
-    text.append("─" * (width - marker), rule)
+    width = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
+    marker = max(0, min(width - 1, round(width / METER_CAP)))
+    text.append(METER_TRACK * marker, rule)
+    text.append(METER_TICK_TRACK, signal)
+    text.append(METER_TRACK * (width - marker - 1), rule)
     text.append("\n")
-    text.append(_meter_scale_row(width, marker, IDLE_THRESHOLD_BITS, 0.0, (), quiet, signal))
+    text.append(_meter_scale_row(width, marker, IDLE_THRESHOLD_BITS, 0.0, 0.0, quiet, signal))
 
     rates = list(event_rates)
     if rates:
-        plot_width = width + 1
-        spark_chart = chart_rows(rates, plot_width, 2, max(rates))
-        text.append("\n\n")
-        for index, row in enumerate(spark_chart):
-            if index:
-                text.append("\n")
-            text.append(_style_chart_row(row, is_bottom=(index == 1), quiet=quiet, trace=trace))
+        # Align with enrolled Over time chart: finish scale (1) + blank (1) + 3 reserved + blank (1).
+        text.append("\n" * (STORY_BREAKDOWN_MIN_ROWS + 3))
+        rate_label = Text("Event rate", style=quiet, no_wrap=True, overflow="ellipsis")
+        peak_rate = max(rates)
+        if peak_rate > 0:
+            rate_label.append("   ")
+            rate_label.append(f"peak {peak_rate:.0f}/s", quiet)
+        if column_width > 0 and rate_label.cell_len > column_width:
+            rate_label.truncate(column_width, overflow="ellipsis")
+        text.append(rate_label)
+        plot = braille_chart(rates, width, 2, peak_rate)
+        for row in plot.rows:
+            text.append("\n")
+            text.append(Text(row.rstrip(), style=trace))
     return text
 
 
@@ -1145,46 +1526,76 @@ def _story_chart_row(
     crossed_ns: int | None,
     rows: int,
     plot_width: int,
+    *,
+    pulse: float = 0.0,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
     signal = widget.get_component_rich_style("signal")
+    frost = _palette_style(widget, "frost", trace)
     values = list(totals)[-plot_width:] if plot_width > 0 else []
     if not values:
         return Text()
 
     threshold = root.threshold_bits
-    chart, thr_row = story_chart(values, plot_width, rows, threshold)
+    scale = CHART_SCALE_FACTOR * threshold
+    plot = braille_chart(values, plot_width, rows, scale, threshold=threshold)
 
     column_width = widget.size.width
     label = Text(OVER_TIME_LABEL, style=quiet)
     if crossed_ns is not None:
         elapsed = (crossed_ns - first_ns) / NS_PER_S
         label.append("   ")
-        label.append(f"crossed at +{elapsed:.1f} s", quiet)
+        cross_style = _blend_style(signal, frost, 0.5 * pulse) if pulse > 0 else quiet
+        label.append(f"crossed at +{elapsed:.1f} s", cross_style)
+    if plot.peak > 0:
+        label.append("   ")
+        label.append(f"peak {plot.peak:.1f}", quiet)
+        if plot.clamped:
+            label.append(" ")
+            label.append(f"({CLAMP_MARK} >{scale:.1f})", signal)
     if column_width > 0 and label.cell_len > column_width:
         label.truncate(column_width, overflow="ellipsis")
 
-    thr_suffix = Text("  ")
-    thr_suffix.append(f"┄ {threshold:.1f}", signal)
-    if column_width > 0:
-        avail = max(0, column_width - plot_width)
-        if thr_suffix.cell_len > avail:
-            thr_suffix.truncate(avail, overflow="ellipsis")
+    right_labels: dict[int, tuple[str, Style]] = {}
+    if rows >= 3 and 0 != plot.threshold_row:
+        right_labels[0] = (f"  {scale:.1f}", quiet)
+    right_labels[plot.threshold_row] = (f"  ┄ {threshold:.1f}", signal)
+    if rows >= 3 and (rows - 1) != plot.threshold_row:
+        right_labels[rows - 1] = ("  0", quiet)
 
     text = Text()
     text.append(label)
-    bottom = len(chart) - 1
-    pad_char = "┄" if rows > 1 else " "
-    for index, row in enumerate(chart):
+    peak_style = _blend_style(signal + Style(bold=True), frost, 0.65 * pulse)
+    cross_cell_style = signal + Style(bold=True)
+    for r, row_str in enumerate(plot.rows):
         text.append("\n")
-        if index == thr_row and len(row) < plot_width:
-            row = row + pad_char * (plot_width - len(row))
-        text.append(_style_chart_row(
-            row, is_bottom=(index == bottom), quiet=quiet, trace=trace, signal=signal,
-        ))
-        if index == thr_row:
-            text.append(thr_suffix)
+        suffix_entry = right_labels.get(r)
+        limit = plot_width if suffix_entry is not None else len(row_str.rstrip())
+        cells: list[tuple[str, Style]] = []
+        for c in range(limit):
+            ch = row_str[c]
+            if ch == " ":
+                cells.append((ch, Style.null()))
+            elif plot.clamped and plot.peak_cell == (r, c):
+                cells.append((ch, peak_style))
+            elif plot.crossed_cell == (r, c):
+                cells.append((ch, cross_cell_style))
+            elif plot.data_mask[r][c]:
+                cells.append((ch, signal if plot.above_mask[r][c] else trace))
+            else:
+                cells.append((ch, quiet))
+        line = Text(no_wrap=True, overflow="ellipsis")
+        _append_coalesced(line, cells)
+        if suffix_entry is not None:
+            suffix_text, suffix_style = suffix_entry
+            if column_width > 0:
+                avail = max(0, column_width - plot_width)
+                if len(suffix_text) > avail:
+                    suffix_text = suffix_text[:max(0, avail - 1)] + ("…" if avail > 0 else "")
+            if suffix_text:
+                line.append(suffix_text, suffix_style)
+        text.append(line)
     return text
 
 
@@ -1334,6 +1745,10 @@ def sent_story_row(widget: Widget, elapsed: float, payload: dict, width: int) ->
     text.append(f"{display_kind:<14}", signal)
     text.append("  ")
     if kind in ("taint_flow", "canary_touch"):
+        process = payload.get("process")
+        if process:
+            text.append(display_safe(process), trace)
+            text.append("  ")
         if action and action != "logged":
             text.append(f"{display_safe(action)}  ", signal)
         text.append(detail)

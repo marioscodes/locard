@@ -35,12 +35,17 @@ def _escape_activity_character(match: re.Match[str]) -> str:
     return f"\\u{code:04x}"
 
 
+def escape_unsafe_text(text: str) -> str:
+    """Visibly escape terminal controls and surrogate code points."""
+    return UNSAFE_ACTIVITY_CHARS.sub(_escape_activity_character, text)
+
+
 def sanitise_activity_text(text: str, *, limit: int = MAX_ACTIVITY_CHARS) -> str:
     """Visibly escape unsafe characters, then truncate by character count."""
     if limit <= 0:
         return ""
     # Escaping only grows the text, so this prefix suffices to detect truncation.
-    escaped = UNSAFE_ACTIVITY_CHARS.sub(_escape_activity_character, text[: limit + 1])
+    escaped = escape_unsafe_text(text[: limit + 1])
     return escaped[: limit - 1] + "…" if len(escaped) > limit else escaped
 
 

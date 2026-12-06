@@ -305,9 +305,10 @@ def test_19_q_exits_cleanly_and_the_end_of_a_replay_keeps_the_app_open():
         app = App(GIF_SAMPLE, speed=1.0)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.replay_clock_ns is not None, "first event")
+            assert app.is_running
             await pilot.press("q")
-            await pilot.pause(0.3)
-        assert not app.is_running
+            await _wait_until(pilot, lambda: not app.is_running, "app to stop on q")
+            assert not app.is_running
         assert app.return_code in (0, None)
 
     _run(finished_stays_open)
@@ -547,7 +548,7 @@ def test_p9_item_4_shown_bits_shortens_bar_but_label_keeps_real_total():
     # The ratio mark and the evidence rows use the real total, whatever the bar shows.
     over = _p9_root(100.0)
     text = _p9_render(lambda w: evidence_text(w, over, [], 0, shown_bits=5.0))
-    assert "100.0 of 20.0 bits" in text and "▸ 5.0x" in text
+    assert "100.0 of 20.0 bits" in text and "▸ 5.0×" in text
     assert "100.0 bits" in text  # the evidence row
 
 

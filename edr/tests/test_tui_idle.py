@@ -73,6 +73,7 @@ from tests.test_tui_scale import (
 HEADLINE = "Watching — no AI agent yet"
 NOTHING_SENT = "nothing sent yet"
 SPARK_ONLY = re.compile(rf"^[{SPARK} ]*[{SPARK}][{SPARK} ]*$")
+BRAILLE_ONLY = re.compile(r"^[\u2800-\u28ff ]*[\u2801-\u28ff][\u2800-\u28ff ]*$")
 COUNTS = re.compile(r"events/s\s+\d+")
 CHILD = re.compile(r"\bchild(\d+)\b")
 OLD = (100, 30)
@@ -122,21 +123,36 @@ def test_1_threshold_row_does_not_depend_on_the_threshold_value() -> None:
         assert row == 4 - 1 - _thr_level(4, threshold) // 8
 
 
+def _braille_level(chart: list[str], column: int) -> int:
+    """Dot height from the bottom (0 .. 4*rows - 1) of a Braille trajectory column."""
+    dot_h = 4 * len(chart)
+    best = -1
+    for r, row in enumerate(chart):
+        code = ord(row[column])
+        if 0x2800 <= code <= 0x28FF:
+            mask = code - 0x2800
+            for cy, right_bit in enumerate((0x08, 0x10, 0x20, 0x80)):
+                if mask & right_bit:
+                    best = max(best, (dot_h - 1) - (4 * r + cy))
+    return best
+
+
 @pytest.mark.parametrize("rows", [3, 4])
 def test_1_a_value_of_point_8_threshold_fills_about_8_over_15_of_the_height(rows: int) -> None:
     views = _views()
     chart, _ = views.story_chart([8.0], 5, rows, 10.0)
-    eighths = _levels(chart, 0)
-    total = rows * 8
-    assert abs(eighths - 8 / 15 * total) <= 1.5, (eighths, chart)
-    assert eighths < 0.6 * total  # the old scale drew this column about 8/10 high
+    dots = _braille_level(chart, 0)
+    top = rows * 4 - 1
+    assert abs(dots - 8 / 15 * top) <= 1.0, (dots, chart)
+    assert dots < 0.6 * top  # the old scale drew this column about 8/10 high
 
 
 @pytest.mark.parametrize("rows", [3, 4])
 def test_1_the_threshold_value_itself_sits_at_two_thirds_of_the_height(rows: int) -> None:
     views = _views()
     chart, _ = views.story_chart([10.0], 5, rows, 10.0)
-    assert abs(_levels(chart, 0) - 2 / 3 * rows * 8) <= 1.5, chart
+    top = rows * 4 - 1
+    assert abs(_braille_level(chart, 0) - 2 / 3 * top) <= 1.0, chart
 
 
 @pytest.mark.parametrize("rows", [3, 4])
@@ -144,21 +160,21 @@ def test_1_a_value_of_2_threshold_is_clamped_and_marked_in_the_top_row(rows: int
     views = _views()
     chart, _ = views.story_chart([5.0, 20.0, 15.0, 15.1], 6, rows, 10.0)
     mark = views.CLAMP_MARK
-    assert chart[0][1] == mark, chart  # 2 x threshold: above the scale top (15)
-    assert all(row[1] == "█" for row in chart[1:]), chart  # the rest of the column is full
-    assert chart[0][3] == mark, chart  # just above the scale top is still marked
-    assert chart[0][2] != mark, chart  # exactly at the scale top is not clamped
+    assert chart[0][1] == mark, chart  # peak (2 x threshold) is marked in the top row
     assert chart[0][0] != mark, chart
-    assert sum(row.count(mark) for row in chart) == 2, chart  # nowhere else
+    assert sum(row.count(mark) for row in chart) == 1, chart  # single peak marker
+    # Values at/above scale top (columns 2 and 3) are clamped to the top dot row.
+    top = rows * 4 - 1
+    assert _braille_level(chart, 2) == top and _braille_level(chart, 3) == top, chart
 
 
 def test_1_chart_shape_follows_chart_rows() -> None:
     views = _views()
     values = [1.0, 4.0, 7.0, 10.0, 12.0, 3.0, 0.0]
     chart, _ = views.story_chart(values, 5, 3, 10.0)
-    reference = views.chart_rows(values, 5, 3, 15.0, mark=10.0)
+    reference = list(views.braille_chart(values, 5, 3, 15.0, threshold=10.0).rows)
     assert len(chart) == 3 and all(len(row) == 5 for row in chart)
-    assert chart == reference  # nothing is above 15, so no cell is clamped
+    assert chart == reference  # delegates directly to braille_chart at 1.5x scale
 
 
 def test_1_is_pure_and_keeps_only_the_last_width_values() -> None:
@@ -339,7 +355,7 @@ def test_5_above_100_columns_the_idle_event_rate_sparkline_has_two_rows(sensors,
             await _idle_with_rates(pilot, app, sensor)
             text = _view(app, "#evidence")
             lines = text.splitlines()
-            rows = [i for i, ln in enumerate(lines) if SPARK_ONLY.match(ln)]
+            rows = [i for i, ln in enumerate(lines) if BRAILLE_ONLY.match(ln)]
             assert len(rows) == 2 and rows[1] == rows[0] + 1, (rows, text)
             _rendered_lines_fit(app)
 
