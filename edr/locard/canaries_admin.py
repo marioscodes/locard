@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from locard._io import write_atomic
-from locard.canary import kernel_dev
+from locard.canary import kernel_dev, parse_manifest
 from locard.config import config_path
 from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
 
@@ -138,23 +138,9 @@ def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
         if not manifest_path.is_file():
             return []
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return parse_manifest(data, require_sha256=True)
     except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
         raise CorruptManifestError(str(exc)) from exc
-    if not isinstance(data, dict) or not isinstance(raw_entries := data.get("canaries", []), list):
-        raise CorruptManifestError("expected an object with a 'canaries' list")
-    for entry in raw_entries:
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("label"), str)
-            or not isinstance(entry.get("path"), str)
-            or not isinstance(entry.get("dev"), int)
-            or isinstance(entry.get("dev"), bool)
-            or not isinstance(entry.get("inode"), int)
-            or isinstance(entry.get("inode"), bool)
-            or not isinstance(entry.get("sha256"), str)
-        ):
-            raise CorruptManifestError("invalid entry")
-    return list(raw_entries)
 
 
 def _refuse_corrupt(command: str, manifest_path: Path, exc: CorruptManifestError, action: str) -> int:

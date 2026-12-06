@@ -57,6 +57,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from locard._io import write_atomic
+from locard._procfs import (
+    DEFAULT_PROC_ROOT as _DEFAULT_PROC_ROOT,
+    list_pids as _procfs_list_pids,
+    parse_stat_text as _parse_stat_text,
+    read_btime_s as _read_btime_s,
+    ticks_to_boot_ns as _ticks_to_boot_ns,
+    ticks_to_epoch_ns as _ticks_to_epoch_ns,
+)
 from locard.config import config_path, read_sourced_table
 from locard.enroll import Enrollment
 from locard.events import ProcKey
@@ -65,14 +73,6 @@ from locard.tree import ProcessTree
 
 log = logging.getLogger(__name__)
 
-# proc_pid_stat(5): field 2 is `(comm)` which may contain spaces or ')'. After the last ')',
-# tokens start at field 3 (`state`, index 0), so field 4 (`ppid`) is index 1 and field 22
-# (`starttime` in clock ticks since boot) is index 19. Verified on /proc/self/stat.
-_STAT_PPID_IDX = 1
-_STAT_STARTTIME_IDX = 19
-_STAT_MIN_FIELDS_AFTER_COMM = 20
-
-_DEFAULT_PROC_ROOT = Path("/proc")
 _CONFIG_FIELDS = frozenset({"freeze", "protect", "max_passes", "start_match_tolerance_ms"})
 
 SendSignal = Callable[[int, int], None]
@@ -142,31 +142,10 @@ def load_response_config(path: Path | None = None) -> ResponseConfig:
     )
 
 
-def _read_btime_ns(proc_root: Path) -> int | None:
-    """Read system boot time (``btime`` in ``/proc/stat``, seconds since 1970 UTC) as ns.
-
-    proc_stat(5): ``btime`` is integer seconds since the Unix epoch (1-second resolution,
-    verified on this host). Returns None if unreadable or missing.
-    """
-    try:
-        text = (proc_root / "stat").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("btime "):
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    return int(parts[1]) * NS_PER_SECOND
-                except ValueError:
-                    return None
-    return None
-
-
 @functools.cache
-def _default_btime_ns() -> int | None:
+def _default_btime_s() -> int | None:
     """Cache ``/proc/stat`` ``btime`` for the live ``/proc`` (boot time does not change)."""
-    return _read_btime_ns(_DEFAULT_PROC_ROOT)
+    return _read_btime_s(_DEFAULT_PROC_ROOT)
 
 
 def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, int, int] | None:
@@ -184,39 +163,35 @@ def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, i
     except OSError:
         return None
 
-    rparen = raw.rfind(")")
-    if rparen < 0:
+    parsed = _parse_stat_text(raw)
+    if parsed is None:
         return None
-    fields = raw[rparen + 1 :].split()
-    if len(fields) < _STAT_MIN_FIELDS_AFTER_COMM:
-        return None
+    _comm, _state, ppid, start_ticks = parsed
 
     try:
-        ppid = int(fields[_STAT_PPID_IDX])
-        start_ticks = int(fields[_STAT_STARTTIME_IDX])
         clk_tck = int(os.sysconf("SC_CLK_TCK"))
     except (ValueError, OSError):
         return None
     if clk_tck <= 0:
         return None
 
-    btime_ns = _default_btime_ns() if proc_root == _DEFAULT_PROC_ROOT else _read_btime_ns(proc_root)
-    if btime_ns is None:
+    btime_s = _default_btime_s() if proc_root == _DEFAULT_PROC_ROOT else _read_btime_s(proc_root)
+    if btime_s is None:
         return None
 
-    start_epoch_ns = btime_ns + (start_ticks * NS_PER_SECOND) // clk_tck
-    # Match procsource.py's _NS_PER_TICK conversion, which rounds before multiplying.
-    start_boot_ns = start_ticks * (NS_PER_SECOND // clk_tck)
-    return ppid, start_epoch_ns, start_boot_ns
+    return (
+        ppid,
+        _ticks_to_epoch_ns(btime_s, start_ticks, clk_tck),
+        _ticks_to_boot_ns(start_ticks, clk_tck),
+    )
 
 
 def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
     """Return numeric PIDs currently visible in ``/proc``."""
     try:
-        names = os.listdir(proc_root)
+        return _procfs_list_pids(proc_root)
     except OSError:
         return []
-    return [int(name) for name in names if name.isascii() and name.isdigit()]
 
 
 class Freezer:

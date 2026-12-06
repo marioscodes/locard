@@ -58,7 +58,16 @@ from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+from locard._procfs import (
+    CLK_TCK as _CLK_TCK,
+    list_pids as _list_pids,
+    parse_stat_text as _parse_stat_text,
+    read_btime_s as _read_btime,
+    ticks_to_boot_ns as _ticks_to_boot_ns,
+    ticks_to_epoch_ns as _ticks_to_epoch_ns,
+)
 from locard.canary import CanaryRules, load_canary_rules
 from locard.config import config_path
 from locard.detectors.taint import SensitiveRules, load_sensitive_rules
@@ -86,21 +95,7 @@ DEFAULT_MAX_GAP_S = 1.0  # matches settings.DEFAULT_TICK_S so runner ticks/heart
 # E108: per-domain DNS resolution timeout at startup (2 s) so unreachable names do not stall.
 DEFAULT_DNS_TIMEOUT_S = 2.0
 
-# Linux /proc/<pid>/stat clock ticks per second (POSIX sysconf SC_CLK_TCK; 100 Hz fallback is
-# standard x86_64/arm64 Linux USER_HZ; unverified on our kernels per E111 (1)).
-try:
-    _CLK_TCK = os.sysconf("SC_CLK_TCK")
-except (AttributeError, ValueError, OSError):
-    _CLK_TCK = 100
 _NS_PER_TICK = NS_PER_S // _CLK_TCK
-
-# Field offsets in /proc/<pid>/stat after the closing ')' of `(comm)` (0-indexed):
-# field 3 is state (index 0), field 4 is ppid (index 1), field 22 is starttime (index 19).
-# Source: Linux proc_pid_stat(5) man page (unverified across kernels outside Ubuntu 24.04).
-_STAT_AFTER_COMM_MIN_FIELDS = 20
-_STAT_STATE_IDX = 0
-_STAT_PPID_IDX = 1
-_STAT_STARTTIME_IDX = 19
 
 # Linux TASK_COMM_LEN is 16 bytes including NUL -> at most 15 chars (events.py).
 _COMM_MAX_CHARS = 15
@@ -333,23 +328,6 @@ def _is_permission_or_io_error(exc: OSError) -> bool:
     return not isinstance(exc, (FileNotFoundError, ProcessLookupError))
 
 
-def _read_btime(proc_root: Path) -> int | None:
-    """Read host boot time (``btime``, seconds since epoch) from ``proc_root/stat``."""
-    try:
-        text = (proc_root / "stat").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("btime "):
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    return int(parts[1])
-                except ValueError:
-                    return None
-    return None
-
-
 def _read_stat(
     pid_dir: Path, stats: SourceStats
 ) -> tuple[tuple[str, str, int, int] | None, bool]:
@@ -362,24 +340,11 @@ def _read_stat(
             return None, False
         return None, True
 
-    lparen = raw.find("(")
-    rparen = raw.rfind(")")
-    if lparen < 0 or rparen <= lparen:
+    parsed = _parse_stat_text(raw, comm_max_chars=_COMM_MAX_CHARS)
+    if parsed is None:
         stats.proc_errors += 1
         return None, False
-    comm = raw[lparen + 1 : rparen][:_COMM_MAX_CHARS]
-    rest = raw[rparen + 1 :].split()
-    if len(rest) < _STAT_AFTER_COMM_MIN_FIELDS:
-        stats.proc_errors += 1
-        return None, False
-    try:
-        state = rest[_STAT_STATE_IDX]
-        ppid = int(rest[_STAT_PPID_IDX])
-        starttime = int(rest[_STAT_STARTTIME_IDX])
-    except ValueError:
-        stats.proc_errors += 1
-        return None, False
-    return (comm, state, ppid, starttime), False
+    return parsed, False
 
 
 def _read_uid(pid_dir: Path, stats: SourceStats) -> int | None:
@@ -591,13 +556,12 @@ def _scan_proc(
 ) -> dict[ProcKey, _ProcSnap]:
     """Read one snapshot of all numeric PID directories under ``proc_root``."""
     try:
-        entries = os.listdir(proc_root)
+        pids = sorted(_list_pids(proc_root))
     except OSError as exc:
         if _is_permission_or_io_error(exc):
             stats.proc_errors += 1
         return {}
 
-    pids = sorted(int(name) for name in entries if name.isdigit())
     snaps: dict[ProcKey, _ProcSnap] = {}
     for pid in pids:
         pid_dir = proc_root / str(pid)
@@ -612,9 +576,9 @@ def _scan_proc(
             continue
 
         comm, state, ppid, starttime_ticks = parsed
-        key = ProcKey(pid, starttime_ticks * _NS_PER_TICK)
+        key = ProcKey(pid, _ticks_to_boot_ns(starttime_ticks, _CLK_TCK))
         start_ns = (
-            btime_s * NS_PER_S + (starttime_ticks * NS_PER_S) // _CLK_TCK
+            _ticks_to_epoch_ns(btime_s, starttime_ticks, _CLK_TCK)
             if btime_s is not None
             else None
         )
@@ -727,19 +691,26 @@ def _exclude_sensor_family(
     return {k: s for k, s in curr.items() if s.key.pid not in excluded}
 
 
+def _header(snap: _ProcSnap, ts_ns: int) -> dict[str, Any]:
+    """Common 10-field event header shared by all ``/proc`` synthetic events."""
+    return {
+        "ts_ns": ts_ns,
+        "pid": snap.key.pid,
+        "tid": snap.key.pid,
+        "ppid": snap.ppid,
+        "uid": snap.uid,
+        "comm": snap.comm,
+        "thread_start_ns": snap.key.start_ns,
+        "entity_id": 0,
+        "parent_entity_id": 0,
+        "container_id": "",
+    }
+
+
 def _make_exec(snap: _ProcSnap, ts_ns: int) -> Exec:
     pathname = snap.exe or (snap.argv[0] if snap.argv else "")
     return Exec(
-        ts_ns=ts_ns,
-        pid=snap.key.pid,
-        tid=snap.key.pid,
-        ppid=snap.ppid,
-        uid=snap.uid,
-        comm=snap.comm,
-        thread_start_ns=snap.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(snap, ts_ns),
         pathname=pathname,
         argv=snap.argv,
         interpreter="",
@@ -753,16 +724,7 @@ def _make_exec(snap: _ProcSnap, ts_ns: int) -> Exec:
 
 def _make_fork(snap: _ProcSnap, parent: _ProcSnap, ts_ns: int) -> Fork:
     return Fork(
-        ts_ns=ts_ns,
-        pid=parent.key.pid,
-        tid=parent.key.pid,
-        ppid=parent.ppid,
-        uid=parent.uid,
-        comm=parent.comm,
-        thread_start_ns=parent.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(parent, ts_ns),
         parent_pid=parent.key.pid,
         parent_tid=parent.key.pid,
         parent_start_ns=parent.key.start_ns,
@@ -774,16 +736,7 @@ def _make_fork(snap: _ProcSnap, parent: _ProcSnap, ts_ns: int) -> Fork:
 
 def _make_exit(snap: _ProcSnap, ts_ns: int) -> Exit:
     return Exit(
-        ts_ns=ts_ns,
-        pid=snap.key.pid,
-        tid=snap.key.pid,
-        ppid=snap.ppid,
-        uid=snap.uid,
-        comm=snap.comm,
-        thread_start_ns=snap.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(snap, ts_ns),
         exit_code=0,
         signal=0,
         process_exit=True,
@@ -792,16 +745,7 @@ def _make_exit(snap: _ProcSnap, ts_ns: int) -> Exit:
 
 def _make_file_open(snap: _ProcSnap, path: str, flags: str, ts_ns: int) -> FileOpen:
     return FileOpen(
-        ts_ns=ts_ns,
-        pid=snap.key.pid,
-        tid=snap.key.pid,
-        ppid=snap.ppid,
-        uid=snap.uid,
-        comm=snap.comm,
-        thread_start_ns=snap.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(snap, ts_ns),
         pathname=path,
         flags=flags,
         dev=0,
@@ -811,16 +755,7 @@ def _make_file_open(snap: _ProcSnap, path: str, flags: str, ts_ns: int) -> FileO
 
 def _make_connect(snap: _ProcSnap, sock: _TcpSocket, ts_ns: int) -> Connect:
     return Connect(
-        ts_ns=ts_ns,
-        pid=snap.key.pid,
-        tid=snap.key.pid,
-        ppid=snap.ppid,
-        uid=snap.uid,
-        comm=snap.comm,
-        thread_start_ns=snap.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(snap, ts_ns),
         family=sock.family,
         addr=sock.addr,
         port=sock.port,
@@ -830,16 +765,7 @@ def _make_connect(snap: _ProcSnap, sock: _TcpSocket, ts_ns: int) -> Connect:
 
 def _make_env_key(snap: _ProcSnap, ts_ns: int) -> EnvKey:
     return EnvKey(
-        ts_ns=ts_ns,
-        pid=snap.key.pid,
-        tid=snap.key.pid,
-        ppid=snap.ppid,
-        uid=snap.uid,
-        comm=snap.comm,
-        thread_start_ns=snap.key.start_ns,
-        entity_id=0,
-        parent_entity_id=0,
-        container_id="",
+        **_header(snap, ts_ns),
         names=snap.env_names,
     )
 
