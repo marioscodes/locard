@@ -48,6 +48,10 @@ from locard.client import (
     registration_info,
 )
 from locard.pipeline import Pipeline
+from locard.report import (
+    MIN_POLICY_VERSION as DEFAULT_POLICY_VERSION,
+    PLACEHOLDER_AGENT_ID as DRY_RUN_AGENT_ID,
+)
 from locard.settings import Settings
 from locard.sources import NS_PER_S, Source, SourceStats
 from locard.tui_socket import FRAME_S, TuiServer
@@ -56,10 +60,6 @@ log = logging.getLogger(__name__)
 
 # T22 card rule 5: emit one health summary line every 60 s.
 HEALTH_LOG_INTERVAL_S = 60.0
-
-# T20/T22 dry-run placeholder UUID (matches report.UUID_PATTERN) and initial policy version.
-DRY_RUN_AGENT_ID = "00000000-0000-4000-8000-000000000000"
-DEFAULT_POLICY_VERSION = 1
 
 # Modes in edr/schema/policy.schema.json. Until the server says otherwise the
 # sensor assumes "monitor", so nothing is frozen by default (E106 (c)).
@@ -171,6 +171,17 @@ def _push_domains(
             log.warning("policy domain update failed (%s); keeping previous domains", type(exc).__name__)
 
 
+def _apply_policy(
+    client: ServerClient,
+    current_mode: str,
+    on_policy_domains: Callable[[Mapping[str, Sequence[str]]], None] | None,
+) -> tuple[dict[str, Any], str]:
+    """Fetch policy, push its ``ai_tool_domains`` (E133), and resolve the new mode."""
+    body = client.policy()
+    _push_domains(body, on_policy_domains)
+    return body, _mode_from(body, current_mode)
+
+
 def _fetch_policy(
     client: ServerClient,
     policy: PolicyState,
@@ -182,9 +193,7 @@ def _fetch_policy(
     first failure of a streak is logged as a warning (a server down for minutes would otherwise
     log every 30 s)."""
     try:
-        body = client.policy()
-        _push_domains(body, on_policy_domains)
-        policy.mode = _mode_from(body, policy.mode)
+        _, policy.mode = _apply_policy(client, policy.mode, on_policy_domains)
     except (ClientError, OSError) as exc:
         if not policy.failing:
             log.warning("policy fetch failed (%s); mode stays %r; will retry", exc, policy.mode)
@@ -211,9 +220,7 @@ def _poll_heartbeat(
             proc_errors=src_stats.proc_errors,
         )
         if reported_version != current_version:
-            policy_body = client.policy()
-            _push_domains(policy_body, on_policy_domains)
-            mode = _mode_from(policy_body, current_mode)
+            policy_body, mode = _apply_policy(client, current_mode, on_policy_domains)
             fetched = policy_body.get("policy_version", reported_version)
             if isinstance(fetched, int) and not isinstance(fetched, bool) and fetched >= 1:
                 return fetched, mode
@@ -268,7 +275,8 @@ def run(
         policy_version = reg.policy_version
 
     pipeline = pipeline_factory(agent_id)
-    if not settings.dry_run and (thaw is not None or on_policy_domains is not None):
+    need_policy = thaw is not None or on_policy_domains is not None
+    if not settings.dry_run and need_policy:
         # E131: the mode decides whether the freeze may act, so learn it before any event.
         # E133: the same fetch gives the policy domains.
         _fetch_policy(client, policy, on_policy_domains)
@@ -315,9 +323,9 @@ def run(
             if not settings.dry_run:
                 total_sent += _flush_quietly(queue, client)
 
-        if tui_payloads is not None and tui is not None and now >= last_frame + FRAME_S:
+        if tui is not None and now >= last_frame + FRAME_S:
             now_ns = int(now * NS_PER_S)
-            tui.publish(now_ns, partial(pipeline.snapshot, now_ns), tui_payloads)
+            tui.publish(now_ns, partial(pipeline.snapshot, now_ns), tui_payloads or [])
             # Keep only this interval's payloads here. The server owns any client backlog.
             tui_payloads = []
             last_frame = now
@@ -328,7 +336,7 @@ def run(
             policy_version, policy.mode = _poll_heartbeat(
                 client, queue, src_stats, policy_version, policy.mode, on_policy_domains
             )
-            if not policy.read and (thaw is not None or on_policy_domains is not None):
+            if not policy.read and need_policy:
                 # B26/T54: a fresh `compose up` can start the sensor before the server, so the
                 # fetch after register fails and the mode stays "monitor"; the server's version
                 # does not change, so without this retry a later `block` would never apply.

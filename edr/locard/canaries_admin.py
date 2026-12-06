@@ -36,7 +36,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
-from locard.canary import kernel_dev
+from locard._io import write_atomic
+from locard.canary import kernel_dev, parse_manifest
 from locard.config import config_path
 from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
 
@@ -137,23 +138,9 @@ def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
         if not manifest_path.is_file():
             return []
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return parse_manifest(data, require_sha256=True)
     except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
         raise CorruptManifestError(str(exc)) from exc
-    if not isinstance(data, dict) or not isinstance(raw_entries := data.get("canaries", []), list):
-        raise CorruptManifestError("expected an object with a 'canaries' list")
-    for entry in raw_entries:
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("label"), str)
-            or not isinstance(entry.get("path"), str)
-            or not isinstance(entry.get("dev"), int)
-            or isinstance(entry.get("dev"), bool)
-            or not isinstance(entry.get("inode"), int)
-            or isinstance(entry.get("inode"), bool)
-            or not isinstance(entry.get("sha256"), str)
-        ):
-            raise CorruptManifestError("invalid entry")
-    return list(raw_entries)
 
 
 def _refuse_corrupt(command: str, manifest_path: Path, exc: CorruptManifestError, action: str) -> int:
@@ -195,24 +182,8 @@ def _has_symlinked_parent(home: Path, rel: Path) -> Path | None:
 
 def _write_manifest_atomic(manifest_path: Path, entries: list[dict[str, Any]]) -> None:
     """Write ``canaries.json`` atomically via a sibling temp file and ``os.replace``."""
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=manifest_path.parent,
-        prefix=".canaries.",
-        suffix=".tmp",
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"canaries": entries}, f, indent=2)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp_path, MANIFEST_MODE)
-        os.replace(tmp_path, manifest_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    payload = (json.dumps({"canaries": entries}, indent=2) + "\n").encode("utf-8")
+    write_atomic(manifest_path, payload, mode=MANIFEST_MODE)
 
 
 def _entry_status(entry: dict[str, Any]) -> str:

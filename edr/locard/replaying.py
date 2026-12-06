@@ -11,13 +11,11 @@ from pathlib import Path
 
 from locard.events import AnyEvent, ProcKey
 from locard.pipeline import Pipeline
-
-# T20 card: fixed placeholder identity and policy version for offline replay.
-REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"
-REPLAY_POLICY_VERSION = 1
-
-# T20 card: advance detector and prune windows every 1 s of event time.
-TICK_INTERVAL_NS = 1_000_000_000
+from locard.report import (
+    MIN_POLICY_VERSION as REPLAY_POLICY_VERSION,
+    NS_PER_SECOND as TICK_INTERVAL_NS,
+    PLACEHOLDER_AGENT_ID as REPLAY_AGENT_ID,
+)
 
 
 def replay_pipeline(

@@ -41,14 +41,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from ._procfs import parse_stat_comm
 from .events import AnyEvent, Fork
 from .reader import ReadStats, parse_lines, replay
+from .report import NS_PER_SECOND as NS_PER_S
 
 log = logging.getLogger(__name__)
 
 Source = Iterator[AnyEvent | None]  # None = nothing arrived for poll_s (an idle tick)
-
-NS_PER_S = 1_000_000_000
 
 # E82: each looped replay pass (and each further file when rebasing) starts 1 s after the
 # previous one's last event, so its process keys are new and time keeps increasing.
@@ -91,10 +91,7 @@ def _read_pid1_comm(proc_root: Path) -> str | None:
         raw = (proc_root / "1" / "stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    lparen, rparen = raw.find("("), raw.rfind(")")
-    if lparen >= 0 and rparen > lparen:
-        return raw[lparen + 1 : rparen]
-    return None
+    return parse_stat_comm(raw)
 
 
 def pick_source(

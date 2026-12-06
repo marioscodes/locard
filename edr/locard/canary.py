@@ -135,6 +135,28 @@ def _as_home_path(path: str) -> str | None:
     return None
 
 
+def parse_manifest(raw: object, *, require_sha256: bool = False) -> list[dict[str, object]]:
+    """Validate a decoded ``canaries.json`` payload and return its entries list.
+
+    Raises ``ValueError`` with a short reason if the top-level object or any entry is malformed.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw_entries := raw.get("canaries", []), list):
+        raise ValueError("expected an object with a 'canaries' list")
+    for entry in raw_entries:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("label"), str)
+            or not isinstance(entry.get("path"), str)
+            or not isinstance(entry.get("dev"), int)
+            or isinstance(entry.get("dev"), bool)
+            or not isinstance(entry.get("inode"), int)
+            or isinstance(entry.get("inode"), bool)
+            or (require_sha256 and not isinstance(entry.get("sha256"), str))
+        ):
+            raise ValueError("invalid entry")
+    return list(raw_entries)
+
+
 def _load_manifest_entries(manifest_path: Path) -> list[tuple[str, str, int, int]]:
     """Read and validate ``canaries.json``; warn once and return ``[]`` if missing or corrupt.
 
@@ -147,6 +169,7 @@ def _load_manifest_entries(manifest_path: Path) -> list[tuple[str, str, int, int
             log.warning("canary manifest %s not found; no decoys active", manifest_path)
             return []
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = parse_manifest(data, require_sha256=False)
     except (OSError, ValueError) as exc:  # json.JSONDecodeError is a ValueError
         log.warning(
             "canary manifest %s is unreadable or corrupt (%s); treating as empty",
@@ -154,34 +177,10 @@ def _load_manifest_entries(manifest_path: Path) -> list[tuple[str, str, int, int
             exc,
         )
         return []
-    if not isinstance(data, dict) or not isinstance(raw_entries := data.get("canaries", []), list):
-        log.warning("canary manifest %s is corrupt; treating as empty", manifest_path)
-        return []
-
-    entries: list[tuple[str, str, int, int]] = []
-    for entry in raw_entries:
-        if not isinstance(entry, dict):
-            log.warning("canary manifest %s has non-object entry; treating as empty", manifest_path)
-            return []
-        label = entry.get("label")
-        entry_path = entry.get("path")
-        dev = entry.get("dev")
-        inode = entry.get("inode")
-        if (
-            not isinstance(label, str)
-            or not isinstance(entry_path, str)
-            or not isinstance(dev, int)
-            or isinstance(dev, bool)
-            or not isinstance(inode, int)
-            or isinstance(inode, bool)
-        ):
-            log.warning(
-                "canary manifest %s has invalid or incomplete entry; treating as empty",
-                manifest_path,
-            )
-            return []
-        entries.append((label, entry_path, dev, inode))
-    return entries
+    return [
+        (str(e["label"]), str(e["path"]), int(e["dev"]), int(e["inode"]))  # type: ignore[arg-type]
+        for e in entries
+    ]
 
 
 def _apply_manifest(

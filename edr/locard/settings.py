@@ -47,28 +47,6 @@ ENV_PREFIX = "LOCARD_"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
 
-_VALID_TOML_KEYS = frozenset(
-    {
-        "server_url",
-        "state_dir",
-        "config_dir",
-        "id_key_file",
-        "source",
-        "input_path",
-        "reorder_ms",
-        "tick_s",
-        "eof_drain_s",
-        "heartbeat_s",
-        "http_timeout_s",
-        "prune_grace_s",
-        "dry_run",
-        "proc_min_gap_s",
-        "proc_pid1_comm",
-        "canary_manifest",
-        "tui_socket",
-    }
-)
-
 
 @dataclass(frozen=True)
 class Settings:
@@ -96,122 +74,6 @@ class Settings:
     eof_drain_s: int = DEFAULT_EOF_DRAIN_S
     id_key_file: Path | None = None  # P5: store only the path, keeping the secret out of repr.
     tui_socket: Path | None = None  # E180: local live frames are opt-in.
-
-
-def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register flags with None defaults so omitted options defer to env and TOML.
-
-    Require full flag names so ``--id-key`` cannot be treated as a key file path.
-    """
-    parser.allow_abbrev = False
-    parser.add_argument(
-        "--server-url",
-        default=None,
-        help=f"Base URL of a compatible server (default: {DEFAULT_SERVER_URL})",
-    )
-    parser.add_argument(
-        "--state-dir",
-        type=Path,
-        default=None,
-        help=f"Directory for persisted sensor state (default: {DEFAULT_STATE_DIR})",
-    )
-    parser.add_argument(
-        "--config-dir",
-        type=Path,
-        default=None,
-        help="Override config directory (default: LOCARD_CONFIG or package config)",
-    )
-    parser.add_argument(
-        "--id-key-file",
-        type=Path,
-        default=None,
-        help="File containing the deployment identity key (owner permissions only)",
-    )
-    parser.add_argument(
-        "--source",
-        choices=ALLOWED_SOURCES,
-        default=None,
-        help=f"Event source backend ({', '.join(ALLOWED_SOURCES)}; default: {DEFAULT_SOURCE})",
-    )
-    # T22 card uses field name input_path (--input-path per E85) and tests use --input.
-    parser.add_argument(
-        "--input-path",
-        "--input",
-        dest="input_path",
-        type=Path,
-        default=None,
-        help="Input Tracee stream/FIFO or replay NDJSON file",
-    )
-    parser.add_argument(
-        "--reorder-ms",
-        type=int,
-        default=None,
-        help=f"Reorder hold window in milliseconds (default: {DEFAULT_REORDER_MS})",
-    )
-    parser.add_argument(
-        "--tick-s",
-        type=float,
-        default=None,
-        help=f"Loop tick interval in seconds (default: {DEFAULT_TICK_S})",
-    )
-    parser.add_argument(
-        "--heartbeat-s",
-        type=int,
-        default=None,
-        help=f"Heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_S})",
-    )
-    parser.add_argument(
-        "--http-timeout-s",
-        type=float,
-        default=None,
-        help=f"HTTP request timeout in seconds (default: {DEFAULT_HTTP_TIMEOUT_S})",
-    )
-    parser.add_argument(
-        "--prune-grace-s",
-        type=int,
-        default=None,
-        help=f"Process tree prune grace period in seconds (default: {DEFAULT_PRUNE_GRACE_S})",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Print JSON payloads to stdout instead of contacting the server",
-    )
-    parser.add_argument(
-        "--proc-min-gap-s",
-        type=float,
-        default=None,
-        help=f"Minimum /proc poll interval in seconds (default: {DEFAULT_PROC_MIN_GAP_S})",
-    )
-    parser.add_argument(
-        "--proc-pid1-comm",
-        default=None,
-        help="Expected /proc/1/comm when --source=auto selects /proc (E111)",
-    )
-    parser.add_argument(
-        "--canary-manifest",
-        type=Path,
-        default=None,
-        help=f"Canary manifest read in live modes (E125; default: <state-dir>/{CANARY_MANIFEST_FILENAME})",
-    )
-    parser.add_argument(
-        "--tui-socket",
-        type=Path,
-        metavar="PATH",
-        default=None,
-        help="Serve live TUI frames on a Unix socket (off by default)",
-    )
-
-
-def _read_toml(file: Path | None) -> dict[str, Any]:
-    if file is None:
-        return {}
-    raw = tomllib.loads(file.read_text(encoding="utf-8"))
-    unknown = set(raw) - _VALID_TOML_KEYS
-    if unknown:
-        raise ValueError(f"unknown key(s) in {file}: {', '.join(sorted(unknown))}")
-    return raw
 
 
 def _parse_bool(value: Any, name: str) -> bool:
@@ -260,6 +122,87 @@ def _parse_str(value: Any, name: str) -> str:
     raise ValueError(f"{name} must be a non-empty string, got {value!r}")
 
 
+@dataclass(frozen=True)
+class _SettingSpec:
+    """Declarative definition for one TOML/env/CLI setting (E85)."""
+
+    name: str
+    parser: Callable[[Any, str], Any]
+    default: Any = None
+    help: str = ""
+    cli: bool = True
+    aliases: tuple[str, ...] = ()
+    action: Any = None
+    choices: tuple[str, ...] | None = None
+    metavar: str | None = None
+
+
+_ARG_TYPES: dict[Callable[[Any, str], Any], type] = {
+    _parse_path: Path,
+    _parse_int: int,
+    _parse_float: float,
+}
+
+# Order matters only so ``state_dir`` resolves before ``canary_manifest``'s derived default (E125).
+_SPECS: tuple[_SettingSpec, ...] = (
+    _SettingSpec("server_url", _parse_str, DEFAULT_SERVER_URL, f"Base URL of a compatible server (default: {DEFAULT_SERVER_URL})"),
+    _SettingSpec("state_dir", _parse_path, DEFAULT_STATE_DIR, f"Directory for persisted sensor state (default: {DEFAULT_STATE_DIR})"),
+    _SettingSpec("config_dir", _parse_path, None, "Override config directory (default: LOCARD_CONFIG or package config)"),
+    _SettingSpec("id_key_file", _parse_path, None, "File containing the deployment identity key (owner permissions only)"),
+    _SettingSpec("source", _parse_str, DEFAULT_SOURCE, f"Event source backend ({', '.join(ALLOWED_SOURCES)}; default: {DEFAULT_SOURCE})", choices=ALLOWED_SOURCES),
+    # T22 card uses field name input_path (--input-path per E85) and tests use --input.
+    _SettingSpec("input_path", _parse_path, None, "Input Tracee stream/FIFO or replay NDJSON file", aliases=("--input",)),
+    _SettingSpec("reorder_ms", _parse_int, DEFAULT_REORDER_MS, f"Reorder hold window in milliseconds (default: {DEFAULT_REORDER_MS})"),
+    _SettingSpec("tick_s", _parse_float, DEFAULT_TICK_S, f"Loop tick interval in seconds (default: {DEFAULT_TICK_S})"),
+    _SettingSpec("eof_drain_s", _parse_int, DEFAULT_EOF_DRAIN_S, cli=False),
+    _SettingSpec("heartbeat_s", _parse_int, DEFAULT_HEARTBEAT_S, f"Heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_S})"),
+    _SettingSpec("http_timeout_s", _parse_float, DEFAULT_HTTP_TIMEOUT_S, f"HTTP request timeout in seconds (default: {DEFAULT_HTTP_TIMEOUT_S})"),
+    _SettingSpec("prune_grace_s", _parse_int, DEFAULT_PRUNE_GRACE_S, f"Process tree prune grace period in seconds (default: {DEFAULT_PRUNE_GRACE_S})"),
+    _SettingSpec("dry_run", _parse_bool, DEFAULT_DRY_RUN, "Print JSON payloads to stdout instead of contacting the server", action=argparse.BooleanOptionalAction),
+    _SettingSpec("proc_min_gap_s", _parse_float, DEFAULT_PROC_MIN_GAP_S, f"Minimum /proc poll interval in seconds (default: {DEFAULT_PROC_MIN_GAP_S})"),
+    _SettingSpec("proc_pid1_comm", _parse_str, DEFAULT_PROC_PID1_COMM, "Expected /proc/1/comm when --source=auto selects /proc (E111)"),
+    # E125: LOCARD_CANARY_MANIFEST overrides; default follows the resolved state dir.
+    _SettingSpec("canary_manifest", _parse_path, lambda vals: vals["state_dir"] / CANARY_MANIFEST_FILENAME, f"Canary manifest read in live modes (E125; default: <state-dir>/{CANARY_MANIFEST_FILENAME})"),
+    _SettingSpec("tui_socket", _parse_path, None, "Serve live TUI frames on a Unix socket (off by default)", metavar="PATH"),
+)
+
+_VALID_TOML_KEYS = frozenset(spec.name for spec in _SPECS)
+
+
+def add_settings_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register flags with None defaults so omitted options defer to env and TOML.
+
+    Require full flag names so ``--id-key`` cannot be treated as a key file path.
+    """
+    parser.allow_abbrev = False
+    for spec in _SPECS:
+        if not spec.cli:
+            continue
+        flags = (f"--{spec.name.replace('_', '-')}", *spec.aliases)
+        kwargs: dict[str, Any] = {"default": None, "help": spec.help}
+        if spec.aliases:
+            kwargs["dest"] = spec.name
+        if spec.action is not None:
+            kwargs["action"] = spec.action
+        elif spec.parser in _ARG_TYPES:
+            kwargs["type"] = _ARG_TYPES[spec.parser]
+        if spec.choices is not None:
+            kwargs["choices"] = spec.choices
+        if spec.metavar is not None:
+            kwargs["metavar"] = spec.metavar
+        parser.add_argument(*flags, **kwargs)
+
+
+def _read_toml(file: Path | None) -> dict[str, Any]:
+    if file is None:
+        return {}
+    raw = tomllib.loads(file.read_text(encoding="utf-8"))
+    unknown = set(raw) - _VALID_TOML_KEYS
+    if unknown:
+        raise ValueError(f"unknown key(s) in {file}: {', '.join(sorted(unknown))}")
+    return raw
+
+
 def _pick(
     field: str,
     args: argparse.Namespace,
@@ -298,64 +241,14 @@ def resolve_settings(
     """Merge already-parsed CLI ``args``, ``env``, and TOML ``file`` into ``Settings``."""
     try:
         toml_data = _read_toml(file)
-        state_dir = _pick("state_dir", args, env, toml_data, DEFAULT_STATE_DIR, _parse_path)
+        values: dict[str, Any] = {}
+        for spec in _SPECS:
+            default = spec.default(values) if callable(spec.default) else spec.default
+            values[spec.name] = _pick(spec.name, args, env, toml_data, default, spec.parser)
         settings = Settings(
-            server_url=_pick("server_url", args, env, toml_data, DEFAULT_SERVER_URL, _parse_str),
-            state_dir=state_dir,
-            config_dir=_pick(
-                "config_dir",
-                args,
-                env,
-                toml_data,
-                None,
-                lambda v, n: None if v is None else _parse_path(v, n),
-            ),
-            id_key_file=_pick("id_key_file", args, env, toml_data, None, _parse_path),
-            source=_pick("source", args, env, toml_data, DEFAULT_SOURCE, _parse_str),
-            input_path=_pick(
-                "input_path",
-                args,
-                env,
-                toml_data,
-                None,
-                lambda v, n: None if v is None else _parse_path(v, n),
-            ),
-            reorder_ms=_pick("reorder_ms", args, env, toml_data, DEFAULT_REORDER_MS, _parse_int),
-            tick_s=_pick("tick_s", args, env, toml_data, DEFAULT_TICK_S, _parse_float),
-            eof_drain_s=_pick("eof_drain_s", args, env, toml_data, DEFAULT_EOF_DRAIN_S, _parse_int),
-            heartbeat_s=_pick(
-                "heartbeat_s", args, env, toml_data, DEFAULT_HEARTBEAT_S, _parse_int
-            ),
-            http_timeout_s=_pick(
-                "http_timeout_s", args, env, toml_data, DEFAULT_HTTP_TIMEOUT_S, _parse_float
-            ),
-            prune_grace_s=_pick(
-                "prune_grace_s", args, env, toml_data, DEFAULT_PRUNE_GRACE_S, _parse_int
-            ),
-            dry_run=_pick("dry_run", args, env, toml_data, DEFAULT_DRY_RUN, _parse_bool),
-            proc_min_gap_s=_pick(
-                "proc_min_gap_s", args, env, toml_data, DEFAULT_PROC_MIN_GAP_S, _parse_float
-            ),
-            proc_pid1_comm=_pick(
-                "proc_pid1_comm",
-                args,
-                env,
-                toml_data,
-                DEFAULT_PROC_PID1_COMM,
-                lambda v, n: None if v is None else _parse_str(v, n),
-            ),
-            # E125: LOCARD_CANARY_MANIFEST overrides; default follows the resolved state dir.
-            canary_manifest=_pick(
-                "canary_manifest",
-                args,
-                env,
-                toml_data,
-                state_dir / CANARY_MANIFEST_FILENAME,
-                _parse_path,
-            ),
+            **values,
             tracee_wait_s=getattr(args, "tracee_wait_s", 0.0),  # T62 card: CLI only.
             tracee_max_age_s=getattr(args, "tracee_max_age_s", None),  # T62 card: CLI only.
-            tui_socket=_pick("tui_socket", args, env, toml_data, None, _parse_path),
         )
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         error(str(exc))
