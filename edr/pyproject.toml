@@ -3,9 +3,11 @@ name = "locard"
 version = "0.1.0"
 description = "Locard Linux EDR sensor: finds AI agents by what their processes do"
 readme = "README.md"
+license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
 dependencies = []
 classifiers = [
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
