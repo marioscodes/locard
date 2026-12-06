@@ -214,7 +214,7 @@ def _encode_activity(item: ActivityItem) -> dict[str, object]:
         "ts_ns": _integer(item.ts_ns, "activity ts_ns"),
         "kind": _activity_kind(item.kind),
         "key": _encode_key(item.key),
-        "identity": _activity_string(item.identity, "activity identity"),
+        "identity": _activity_string(item.identity, "activity identity", limit=MAX_ACTIVITY_CHARS),
         "text": _activity_string(item.text, "activity text", limit=MAX_ACTIVITY_CHARS),
         "label": _activity_label(item.label),
     }
@@ -226,7 +226,7 @@ def _decode_activity(value: object) -> ActivityItem:
         ts_ns=_integer(item["ts_ns"], "activity ts_ns"),
         kind=_activity_kind(item["kind"]),
         key=_decode_key(item["key"]),
-        identity=_activity_string(item["identity"], "activity identity"),
+        identity=_activity_string(item["identity"], "activity identity", limit=MAX_ACTIVITY_CHARS),
         text=_activity_string(item["text"], "activity text", limit=MAX_ACTIVITY_CHARS),
         label=_activity_label(item["label"]),
     )

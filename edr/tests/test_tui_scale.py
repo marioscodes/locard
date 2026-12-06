@@ -709,7 +709,7 @@ def test_7_replay_above_100_columns_uses_the_story_strip(size: tuple[int, int]) 
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=size) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_until(pilot, lambda: "agent detected" in _view(app, "#events"), "last Sent row")
             assert app.query_one("#sent").size.width > 100
             assert _view(app, "#sent-title").strip() == "Sent"  # no header line
             text = _view(app, "#events")

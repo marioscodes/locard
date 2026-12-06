@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import socket
 from collections import deque
@@ -23,7 +24,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Size
 from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Static
+from textual.widgets import Input, Static
 from rich.text import Text
 
 from locard import replaying
@@ -32,8 +33,9 @@ from locard.pipeline import FREEZE_TRIGGERS, Pipeline
 from locard.reader import replay
 from locard.report import EPOCH, NS_PER_MILLISECOND
 from locard.response import Freezer, load_response_config
-from locard.snapshot import Snapshot
+from locard.snapshot import ActivityItem, RootSnapshot, Snapshot
 from locard.sources import NS_PER_S
+from locard.tui import views
 from locard.tui.views import (
     APP_FLASH_S, LARGE_FROM_COLUMNS, LEGACY_MAX_COLUMNS, TRACE_MAX_POINTS,
     Palette, RowAnimations, Sent, agents_text, ease_segments, evidence_segments,
@@ -56,12 +58,21 @@ LIVE_READ_BYTES = 64 * 1024  # Avoid reserving the full line cap for each small 
 # L3 keeps the aggregate visible for five seconds and checks it every second.
 DROP_VISIBLE_S = 5.0
 DROP_REFRESH_S = 1.0
+SEEK_NS = 10 * NS_PER_S  # L7's arrow-key replay step.
+WHAT_IF_STEP = 0.5  # L7 uses half-bit steps and floors the display threshold at one step.
 
 
 @dataclass
 class _EvidenceHistory:
     totals: deque[float] = field(default_factory=lambda: deque(maxlen=TRACE_MAX_POINTS))
     crossed_ns: int | None = None
+    replay_points: list[tuple[int, float]] = field(default_factory=list)
+    would_detect_ns: int | None = None
+
+
+class _SearchInput(Input):
+    def _validate_value(self, value: str) -> str:
+        return views.display_safe(value)
 
 
 class _EventRates:
@@ -158,6 +169,22 @@ class LocardApp(App[None]):
         Binding("r", "restart_replay", "Restart", show=False),
         Binding("question_mark", "toggle_keys", "Keys", show=False),
         Binding("q", "quit", "Quit", show=False, priority=True),
+        Binding("enter", "open_pane('details')", show=False),
+        Binding("w", "open_pane('why')", show=False),
+        Binding("escape", "close_pane", show=False),
+        Binding("left", "seek_time(-1)", show=False),
+        Binding("right", "seek_time(1)", show=False),
+        Binding("n", "seek_finding(1)", show=False),
+        Binding("p", "seek_finding(-1)", show=False),
+        Binding("left_square_bracket", "what_if(-1)", show=False),
+        Binding("right_square_bracket", "what_if(1)", show=False),
+        Binding("0", "what_if(0)", show=False),
+        Binding("slash", "open_search", show=False),
+        Binding("ctrl+n", "next_match", show=False),
+        Binding("e", "cycle_filter", show=False),
+        Binding("c", "collapse_node", show=False),
+        Binding("y", "copy_payload", show=False),
+        Binding("f", "toggle_freeze", show=False),
     ]
 
     def __init__(
@@ -181,6 +208,21 @@ class LocardApp(App[None]):
         self.payloads: list[dict] = []
         self.finished = False
         self.animate = animate
+        self.last_message: str | None = None
+        self.what_if_bits: float | None = None
+        self.event_filter = "all"
+        self.selected_node: ProcKey | None = None
+        self.collapsed: frozenset[ProcKey] = frozenset()
+        self.freeze_simulated = freeze
+        self._agent_rows: dict[int, tuple[ProcKey, ProcKey | None]] = {}
+        self._open_pane: str | None = None
+        self._search_open = False
+        self._search_query = ""
+        self._search_tree: tuple[tuple[ProcKey, str, tuple[str, ...]], ...] = ()
+        self._matches: list[ProcKey] = []
+        self._activity_cache: dict[
+            str, tuple[tuple[ProcKey, str, tuple[ActivityItem, ...], int, int], Text]
+        ] = {}
 
         self._recording = recording
         self._attach = attach
@@ -188,7 +230,10 @@ class LocardApp(App[None]):
             self.title = "Locard live"
         self._config_dir = config_dir
         self._speed = speed
-        self._freeze = freeze
+        self._initial_freeze = freeze
+        self._freeze_changes: dict[int, bool] = {}
+        self._freezer: Freezer | None = None
+        self._freeze_protect: frozenset[str] = frozenset()
         self._frozen: set[ProcKey] = set()
         self._freeze_notes: deque[tuple[str, bool, ProcKey | None] | None] = deque()
         self._paused = False
@@ -203,6 +248,9 @@ class LocardApp(App[None]):
         self._last_render = monotonic()
         self._snapshot_dirty = False
         self._recorded_events: list[AnyEvent] | None = None
+        self._finding_times: list[int] | None = None
+        self._seeking = False
+        self._step_index = 0
         self._event_index = 0
         self._first_ns = 0
         self._next_tick_ns = 0
@@ -237,7 +285,11 @@ class LocardApp(App[None]):
 
     @selected_key.setter
     def selected_key(self, key: ProcKey | None) -> None:
+        self._select(key)
+
+    def _select(self, key: ProcKey | None, node: ProcKey | None = None) -> None:
         self._selected_key = key
+        self.selected_node = node
         self._selection_locked = key is not None
         if self.is_mounted:
             self._render_views()
@@ -251,18 +303,27 @@ class LocardApp(App[None]):
                     yield Static(id="root-drops")
             with VerticalScroll(id="evidence-column"):
                 yield Palette(id="evidence")
+                yield Palette(id="feed")
+        with VerticalScroll(id="inspection"):
+            yield Palette(id="details")
+            yield Palette(id="why")
+        yield _SearchInput(placeholder="Search identities", id="search")
         with Horizontal(id="activity"):
             with Vertical(id="sent"):
                 yield Palette("Sent", id="sent-title")
                 yield Sent()
             yield Palette(id="sensor")
         yield Palette(id="status")
-        keys = (
+        keys = [
             "space pause/resume  ↑↓ agent  r reconnect  ? keys  q quit"
             if live
-            else "space pause/resume  + faster  - slower  ↑↓ agent  r restart  ? keys  q quit"
-        )
-        yield Static(Text(keys, no_wrap=True), id="keys")
+            else "space pause/resume  + faster  - slower  ↑↓ agent  r restart  ? keys  q quit",
+            "enter details  w why  esc close  / search  ctrl+n next match",
+            "e filter  c collapse  y copy",
+        ]
+        if not live:
+            keys.append("←→ seek  n/p finding  [/] what-if  0 reset  f freeze")
+        yield Static(Text("\n".join(keys)), id="keys")
 
     def on_mount(self) -> None:
         self.set_focus(None)
@@ -390,9 +451,9 @@ class LocardApp(App[None]):
         story = self._is_story()
         # Leave space for the log's scrollbar so a full story row stays visible.
         width = max(1, sent.size.width - log.styles.scrollbar_size_vertical) if story else 0
-        log.set_format(story, width)
+        log.set_format(story, width, self.event_filter)
         title = self.query_one("#sent-title", Palette)
-        title.update(sent_title_text(title, dropped))
+        title.update(sent_title_text(title, dropped, self.event_filter))
 
     def _append_payload(self, log: Sent, elapsed: float, payload: dict) -> None:
         self.payloads.append(payload)
@@ -414,10 +475,7 @@ class LocardApp(App[None]):
             executor.shutdown(wait=False)
         self.action_restart_replay()
 
-    def _build_pipeline(self) -> Pipeline:
-        if not self._freeze:
-            return replaying.replay_pipeline(self._config_dir)
-
+    def _prepare_freeze(self) -> None:
         path = self._config_dir / "response.toml" if self._config_dir is not None else None
         config = load_response_config(path)
 
@@ -425,24 +483,32 @@ class LocardApp(App[None]):
             raise AssertionError(f"replay tried to send signal {signum} to {pid}")
 
         # Target selection leaves this path untouched.
-        freezer = Freezer(config, Path("/tmp/locard-tui/frozen.json"), send_signal=unexpected_signal)
+        self._freezer = Freezer(
+            config, Path("/tmp/locard-tui/frozen.json"), send_signal=unexpected_signal,
+        )
+        self._freeze_protect = config.protect
+
+    def _build_pipeline(self) -> Pipeline:
+        if self._initial_freeze and self._freezer is None:
+            self._prepare_freeze()
         return replaying.replay_pipeline(
             self._config_dir,
-            responder=lambda trigger: self._simulate_freeze(trigger, freezer, config.protect),
-            freeze_enabled=lambda: True,
+            responder=self._simulate_freeze,
+            freeze_enabled=lambda: self.freeze_simulated,
         )
 
-    def _simulate_freeze(self, trigger: ProcKey, freezer: Freezer, protect: frozenset[str]) -> str:
+    def _simulate_freeze(self, trigger: ProcKey) -> str:
         # Keep a slot for every call so each note follows the matching payload.
         self._freeze_notes.append(None)
         tree = self._pipeline.tree
-        target = freezer.target(trigger, tree, self._pipeline.enrollment)
+        assert self._freezer is not None
+        target = self._freezer.target(trigger, tree, self._pipeline.enrollment)
         if target is None:
             return "block_failed"
         node = tree.get(target)
         assert node is not None  # The target came from this tree.
         root_key = self._pipeline.enrollment.root_of(trigger)
-        if node.identity in protect:
+        if node.identity in self._freeze_protect:
             self._freeze_notes[-1] = (node.identity, True, root_key)
             return "block_refused"
         if target not in self._frozen:
@@ -478,14 +544,25 @@ class LocardApp(App[None]):
             if self._live_state.startswith("disconnected:"):
                 self._connect_live(self._attach)
             return
-        recording = self._recorded_events
-        if recording is None or not self.is_running:
+        if self._recorded_events is None or not self.is_running or self._seeking:
             return
+        self.what_if_bits = None
+        self._initial_freeze = self.freeze_simulated
+        self._freeze_changes.clear()
+        self._freezer = None
+        self.collapsed = frozenset()
+        if self._reset_replay():
+            self._start_replay_timer()
+            self._render_views()
+
+    def _reset_replay(self) -> bool:
+        recording = self._recorded_events
+        assert recording is not None
         try:
             self._pipeline = self._build_pipeline()
         except (OSError, ValueError) as exc:
             self.exit(return_code=2, message=str(exc))
-            return
+            return False
         if self._timer is not None:
             self._timer.stop()
             self._timer = None
@@ -495,6 +572,7 @@ class LocardApp(App[None]):
         self.snapshot = None
         self._snapshot_dirty = False
         self._selected_key = None
+        self.selected_node = None
         self._selection_locked = False
         self._shown_segments.clear()
         self._target_segments.clear()
@@ -505,19 +583,22 @@ class LocardApp(App[None]):
         self._event_rates = _EventRates()
         self._frozen.clear()
         self._freeze_notes.clear()
-        self._event_index = 0
+        self.freeze_simulated = self._initial_freeze
+        self._event_index = self._step_index = 0
         self._playhead_s = self._next_snapshot = 0.0
         self._first_ns = recording[0].ts_ns if recording else 0
         self._next_tick_ns = self._first_ns + replaying.TICK_INTERVAL_NS
         self.finished = not recording
-        if recording:
-            self._steps = replaying.iter_replay(recording, self._pipeline)
+        self._steps = replaying.iter_replay(recording, self._pipeline)
+        return True
+
+    def _start_replay_timer(self) -> None:
+        if not self.finished:
             self._wall_time = monotonic()
             self._timer = self.set_interval(POLL_S, self._advance, pause=self._paused)
-        self._render_views()
 
     def _advance(self) -> None:
-        if not self.is_running:
+        if not self.is_running or self._seeking:
             return
         recording = self._recorded_events
         assert recording is not None
@@ -533,45 +614,114 @@ class LocardApp(App[None]):
                 due_ns = min(recording[self._event_index].ts_ns, self._next_tick_ns)
                 if (due_ns - self._first_ns) / NS_PER_S > self._playhead_s:
                     break
-            self._freeze_notes.clear()
-            step = next(self._steps, None)
-            if step is None:
+            if not self._replay_step():
                 self.finished = True
                 assert self._timer is not None
                 self._timer.stop()
                 self._timer = None
                 break
-            ts_ns, event, payloads = step
-            self.replay_clock_ns = ts_ns
-            self._snapshot_dirty = True
-            if event is None:
-                self._next_tick_ns = ts_ns + replaying.TICK_INTERVAL_NS
-            else:
-                self._event_index += 1
-            if payloads:
-                log = self.query_one("#events", Sent)
-                elapsed = (ts_ns - self._first_ns) / NS_PER_S
-                for payload in payloads:
-                    self._append_payload(log, elapsed, payload)
-                    if self._freeze_notes and payload["event_type"] in FREEZE_TRIGGERS:
-                        note = self._freeze_notes.popleft()
-                        if note is not None:
-                            identity, protected, root_key = note
-                            log.add_freeze(
-                                elapsed, identity, protected,
-                                trigger=payload["event_type"],
-                                before_detection=not self._is_detected(root_key, identity),
-                            )
-            if event is None or payloads:
-                # Sample the trace on recording ticks, even when S stays flat or replay
-                # takes less than a frame. Payloads can mark a between-tick alarm.
-                self._take_snapshot(trace_tick=event is None)
-
         if self.finished or now >= self._next_snapshot:
             self._take_snapshot()
             if self.finished or self._animation_timer is None:
                 self._render_views()
             self._next_snapshot = now + FRAME_S
+
+    def _replay_step(self) -> bool:
+        self.freeze_simulated = self._freeze_changes.get(self._step_index, self.freeze_simulated)
+        self._freeze_notes.clear()
+        step = next(self._steps, None)
+        if step is None:
+            return False
+        self._step_index += 1
+        ts_ns, event, payloads = step
+        self.replay_clock_ns = ts_ns
+        self._snapshot_dirty = True
+        if event is None:
+            self._next_tick_ns = ts_ns + replaying.TICK_INTERVAL_NS
+        else:
+            self._event_index += 1
+        if payloads:
+            log = self.query_one("#events", Sent)
+            elapsed = (ts_ns - self._first_ns) / NS_PER_S
+            for payload in payloads:
+                self._append_payload(log, elapsed, payload)
+                if self._freeze_notes and payload["event_type"] in FREEZE_TRIGGERS:
+                    note = self._freeze_notes.popleft()
+                    if note is not None:
+                        identity, protected, root_key = note
+                        log.add_freeze(
+                            elapsed, identity, protected,
+                            trigger=payload["event_type"],
+                            before_detection=not self._is_detected(root_key, identity),
+                        )
+        if event is None or payloads:
+            # Ticks sample the trace. Payloads can mark a between-tick alarm.
+            self._take_snapshot(trace_tick=event is None)
+        return True
+
+    def _index_findings(self, recording: list[AnyEvent]) -> list[int]:
+        # Simulation changes action_taken, so the unarmed pipeline finds the same timestamps.
+        pipeline = replaying.replay_pipeline(self._config_dir)
+        return [ts for ts, _, payloads in replaying.iter_replay(recording, pipeline) if payloads]
+
+    @work
+    async def _seek(self, target_ns: int, finding: int = 0) -> None:
+        recording = self._recorded_events
+        clock = self.replay_clock_ns
+        if not recording or clock is None or self._seeking:
+            return
+        self._seeking = True
+        if self._timer is not None:
+            self._timer.pause()
+        try:
+            if finding:
+                if self._finding_times is None:
+                    self._finding_times = await asyncio.to_thread(self._index_findings, recording)
+                if finding > 0:
+                    target = next((ts for ts in self._finding_times if ts > clock), None)
+                else:
+                    target = next((ts for ts in reversed(self._finding_times) if ts < clock), None)
+                if target is None:
+                    return
+                target_ns = target
+            target_ns = max(self._first_ns, min(recording[-1].ts_ns, target_ns))
+            if target_ns == clock and (self.finished or target_ns < recording[-1].ts_ns):
+                return
+
+            key = self._selected_key if self._selection_locked else None
+            node, collapsed = self.selected_node, self.collapsed
+            if not self._reset_replay():
+                return
+            # iter_replay mutates before yielding. Check the same deadlines used for playback.
+            self._playhead_s = (target_ns - self._first_ns) / NS_PER_S
+            deadline = monotonic() + SLICE_S
+            while (
+                target_ns == recording[-1].ts_ns
+                or min(recording[self._event_index].ts_ns, self._next_tick_ns) <= target_ns
+            ):
+                if not self._replay_step():
+                    self.finished = True
+                    break
+                if monotonic() >= deadline:
+                    await asyncio.sleep(0)
+                    deadline = monotonic() + SLICE_S
+
+            self._take_snapshot()
+            self.collapsed = collapsed
+            if self.snapshot is not None:
+                if any(root.key == key for root in self.snapshot.roots):
+                    self._selected_key, self.selected_node = key, node
+                    self._selection_locked = True
+                self._prune_tree(self.snapshot.roots)
+        finally:
+            self._seeking = False
+            if not self.finished and self.is_running:
+                if self._timer is None:
+                    self._start_replay_timer()
+                elif not self._paused:
+                    self._wall_time = monotonic()
+                    self._timer.resume()
+            self._render_views()
 
     def _take_snapshot(self, trace_tick: bool = False) -> None:
         if self.replay_clock_ns is None or not self._snapshot_dirty:
@@ -591,6 +741,9 @@ class LocardApp(App[None]):
         if not self._selection_locked:
             strongest = max(roots, key=lambda root: root.total_bits, default=None)
             self._selected_key = strongest.key if strongest is not None else None
+        self._prune_tree(roots)
+        if self._search_open:
+            self._update_matches(roots, self._search_query)
 
         self._row_animations.observe(roots, now, self._frozen)
         if self.animate:
@@ -602,6 +755,17 @@ class LocardApp(App[None]):
             self._shown_segments = {
                 key: bits for key, bits in self._shown_segments.items() if key in keys
             }
+
+    def _prune_tree(self, roots: tuple[RootSnapshot, ...]) -> None:
+        if self.collapsed:
+            self.collapsed = self.collapsed.intersection(
+                node.key for root in roots for node in root.nodes
+            )
+        if self.selected_node is not None and not any(
+            root.key == self._selected_key and any(node.key == self.selected_node for node in root.nodes)
+            for root in roots
+        ):
+            self.selected_node = None
 
     def _update_history(self, snapshot: Snapshot, ts_ns: int, trace_tick: bool) -> None:
         self._event_rates.add(ts_ns, snapshot.events)
@@ -618,6 +782,13 @@ class LocardApp(App[None]):
             history.totals.append(root.total_bits)
             if history.crossed_ns is None and root.total_bits >= root.threshold_bits:
                 history.crossed_ns = ts_ns
+            if self._attach is None:
+                history.replay_points.append((ts_ns, root.total_bits))
+                if (
+                    self.what_if_bits is not None and history.would_detect_ns is None
+                    and root.total_bits >= self.what_if_bits
+                ):
+                    history.would_detect_ns = ts_ns
 
             loop = root.loop
             if loop is None:
@@ -675,7 +846,7 @@ class LocardApp(App[None]):
 
     def _render_views(self) -> None:
         # A queued redraw can run while Textual is removing the widgets.
-        if not self.is_running:
+        if not self.is_running or self._seeking:
             return
         now = monotonic()
         dt_s = now - self._last_render
@@ -701,22 +872,30 @@ class LocardApp(App[None]):
         agents.update(agents_text(
             agents, roots, key, self._frozen, height=height, anim=self._row_animations, now_s=now,
             collapse_siblings=story, demote_unselected=story,
+            collapsed=self.collapsed, selected_node=self.selected_node, row_keys=self._agent_rows,
         ))
         traces = self._held_traces if self._held_traces is not None else self._traces
         totals = self._held_evidence if self._held_evidence is not None else self._evidence_history
         history = traces.get(key, ()) if key is not None else ()
         evidence_history = totals.get(key) if key is not None else None
         flash = self._row_animations.flash(key, now) if key is not None else "none"
-        evidence.update(
-            evidence_text(
-                evidence, selected, history, self._first_ns,
-                shown_segments=shown_segments, scroll=1.0, flash=flash,
-                totals=evidence_history.totals if evidence_history is not None else (),
-                crossed_ns=evidence_history.crossed_ns if evidence_history is not None else None,
-                snapshot_ns=self.snapshot_ns, pane_rows=pane_rows,
-                story=story, terminal_rows=self.size.height,
-            )
+        what_if = selected is not None and self.what_if_bits is not None
+        meter_root = replace(selected, threshold_bits=self.what_if_bits) if what_if else selected
+        evidence_view = evidence_text(
+            evidence, meter_root, history, self._first_ns,
+            shown_segments=shown_segments, scroll=1.0, flash="none" if what_if else flash,
+            totals=evidence_history.totals if evidence_history is not None else (),
+            crossed_ns=evidence_history.crossed_ns if evidence_history is not None and not what_if else None,
+            snapshot_ns=self.snapshot_ns, pane_rows=pane_rows,
+            story=story, terminal_rows=self.size.height,
         )
+        if what_if:
+            evidence_view.append("\nwhat-if", evidence.get_component_rich_style("signal"))
+            if evidence_history is not None and evidence_history.would_detect_ns is not None:
+                elapsed = (evidence_history.would_detect_ns - self._first_ns) / NS_PER_S
+                evidence_view.append(f"\nwould detect at {elapsed:+.1f} s")
+        evidence.update(evidence_view)
+        self._render_panels(selected, evidence.size.width, story)
         self._render_sensor(now)
 
         # Keep drawing while the replay timer is paused or has stopped.
@@ -733,13 +912,49 @@ class LocardApp(App[None]):
             left = self._live_status(include_roots=include_roots)
         else:
             left = self._replay_status(include_roots=include_roots)
+        if self.last_message is not None:
+            left = f"{self.last_message}  {left}"
+        left = views.display_safe(left)
         width = self.size.width - 2
         right = "? keys  q quit"
         pause = "space resume  " if self._paused else "space pause  "
         if not self.finished and len(left) + len(pause) + len(right) + 2 <= width:
             right = pause + right
-        gap = max(2, width - len(left) - len(right))
-        self.query_one("#status", Palette).update(Text(left + " " * gap + right, no_wrap=True))
+        status = Text(left, no_wrap=True, overflow="ellipsis")
+        status.truncate(max(0, width - len(right) - 2))
+        status.append(" " * max(2, width - status.cell_len - len(right)) + right)
+        self.query_one("#status", Palette).update(status)
+
+    def _activity_text(self, widget: Palette, root: RootSnapshot, width: int) -> Text:
+        assert widget.id is not None
+        cache_key = (root.key, root.identity, root.activity, self._first_ns, width)
+        cached = self._activity_cache.get(widget.id)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+        text = Text(f"Activity ({views.display_safe(root.identity)})", no_wrap=True, overflow="ellipsis")
+        text.truncate(width)
+        signal = widget.get_component_rich_style("signal")
+        for item in sorted(root.activity, key=lambda item: item.ts_ns):
+            text.append("\n")
+            text.append(views.feed_row(item, self._first_ns, width, signal))
+        self._activity_cache[widget.id] = (cache_key, text)
+        return text
+
+    def _render_panels(self, root: RootSnapshot | None, width: int, story: bool) -> None:
+        feed = self.query_one("#feed", Palette)
+        feed.display = story and root is not None
+        if feed.display and root is not None and width > 0:
+            feed.update(self._activity_text(feed, root, width))
+        if self._open_pane is not None:
+            pane = self.query_one(f"#{self._open_pane}", Palette)
+            why = self._open_pane == "why"
+            text = views.breakdown_text(root, why=why, node=self.selected_node, frozen=self._frozen)
+            if not why and root is not None and root.activity:
+                # The inspection panel reserves one cell for its scrollbar.
+                width = self.query_one("#inspection", VerticalScroll).size.width or self.size.width - 2
+                text.append("\n\n")
+                text.append(self._activity_text(pane, root, max(1, width - 1)))
+            pane.update(text)
 
     def _trim_frame_arrivals(self, now: float) -> None:
         while self._frame_arrivals and self._frame_arrivals[0] <= now - 1.0:
@@ -801,13 +1016,168 @@ class LocardApp(App[None]):
         if self._recorded_events is None:
             assert self._recording is not None
             left = f"loading {self._recording.name}…"
-        if self._freeze:
+        if self.freeze_simulated:
             left += "  freeze on (simulated)"
         return left
 
     def action_toggle_keys(self) -> None:
         keys = self.query_one("#keys", Static)
         keys.display = not keys.display
+
+    async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, events.Key) and not event.is_forwarded:
+            if self.last_message is not None:
+                self.last_message = None
+                self._render_views()
+            if self._search_open:
+                self.set_focus(self.query_one("#search", Input))
+        await super().on_event(event)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if self._search_open:
+            return action in ("close_pane", "next_match")
+        if action == "next_match":
+            return False
+        if self._seeking:
+            return action == "quit"
+        return super().check_action(action, parameters)
+
+    def on_click(self, event: events.Click) -> None:
+        if self._search_open or self._seeking or event.button != 1:
+            return
+        offset = event.get_content_offset(self.query_one("#agents", Palette))
+        if offset is not None and offset.y in self._agent_rows:
+            self._select(*self._agent_rows[offset.y])
+
+    def action_open_pane(self, name: str) -> None:
+        self._open_pane = name
+        self.query_one("#inspection", VerticalScroll).display = True
+        self.query_one("#details", Palette).display = name == "details"
+        self.query_one("#why", Palette).display = name == "why"
+        self.query_one("#inspection", VerticalScroll).scroll_home(animate=False)
+        self._render_views()
+
+    def action_close_pane(self) -> None:
+        if self._search_open:
+            self._search_open = False
+            self.query_one("#search", Input).display = False
+            self.set_focus(None)
+        elif self._open_pane is not None:
+            self.query_one(f"#{self._open_pane}", Palette).display = False
+            self.query_one("#inspection", VerticalScroll).display = False
+            self._open_pane = None
+        elif self.query_one("#keys", Static).display:
+            self.action_toggle_keys()
+
+    def action_open_search(self) -> None:
+        search = self.query_one("#search", Input)
+        self._search_open = True
+        self._search_query = ""
+        self._matches.clear()
+        search.value = ""
+        search.display = True
+        search.focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_close_pane()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if self._search_open:
+            roots = self.snapshot.roots if self.snapshot is not None else ()
+            self._update_matches(roots, event.input.value)
+            self._render_views()
+
+    def _update_matches(self, roots: tuple[RootSnapshot, ...], query: str) -> None:
+        changed = query != self._search_query
+        self._search_query = query
+        if not query:
+            self._matches.clear()
+            return
+        tree = tuple(
+            (root.key, root.identity, tuple(node.identity for node in root.nodes))
+            for root in roots
+        )
+        if not changed and tree == self._search_tree:
+            return
+        self._search_tree = tree
+        self._matches = views.search_matches(roots, query)
+        if not self._matches:
+            self.last_message = "no match"
+        elif changed or self._selected_key not in self._matches:
+            self._selected_key = self._matches[0]
+            self.selected_node = None
+            self._selection_locked = True
+            self.last_message = None
+
+    def action_next_match(self) -> None:
+        if self._matches:
+            index = self._matches.index(self._selected_key) if self._selected_key in self._matches else -1
+            self.selected_key = self._matches[(index + 1) % len(self._matches)]
+
+    def action_collapse_node(self) -> None:
+        if self.selected_node is not None:
+            self.collapsed = self.collapsed ^ {self.selected_node}
+            self._render_views()
+
+    def action_cycle_filter(self) -> None:
+        filters = views.EVENT_FILTERS
+        self.event_filter = filters[(filters.index(self.event_filter) + 1) % len(filters)]
+        self._render_sent_title()
+
+    def action_copy_payload(self) -> None:
+        payload = next((
+            payload for payload in reversed(self.payloads)
+            if self.event_filter in ("all", payload["event_type"])
+        ), None)
+        if payload is None:
+            self.last_message = "nothing to copy"
+        else:
+            try:
+                self.copy_to_clipboard(json.dumps(payload, ensure_ascii=True))
+            except Exception:
+                self.last_message = "copy not supported"
+            else:
+                self.last_message = "copied"
+        self._render_views()
+
+    def action_seek_time(self, direction: int) -> None:
+        if self.replay_clock_ns is not None:
+            self._seek(self.replay_clock_ns + direction * SEEK_NS)
+
+    def action_seek_finding(self, direction: int) -> None:
+        if self.replay_clock_ns is not None:
+            self._seek(self.replay_clock_ns, finding=direction)
+
+    def action_what_if(self, direction: int) -> None:
+        if self._attach is not None or self.snapshot is None or not self.snapshot.roots:
+            return
+        configured = self.snapshot.roots[0].threshold_bits
+        threshold = self.what_if_bits if self.what_if_bits is not None else configured
+        threshold = max(WHAT_IF_STEP, threshold + direction * WHAT_IF_STEP)
+        self.what_if_bits = threshold if direction and not math.isclose(threshold, configured) else None
+        if self.replay_clock_ns is not None:
+            for history in self._evidence_history.values():
+                history.would_detect_ns = (
+                    views.would_detect_at(history.replay_points, threshold, self.replay_clock_ns)
+                    if self.what_if_bits is not None else None
+                )
+        self._render_views()
+
+    def action_toggle_freeze(self) -> None:
+        if self._attach is not None:
+            return
+        if not self.freeze_simulated and self._freezer is None:
+            try:
+                self._prepare_freeze()
+            except (OSError, ValueError):
+                self.last_message = "could not load freeze configuration"
+                self._render_views()
+                return
+        self.freeze_simulated = not self.freeze_simulated
+        # A toggle applies from the next replay item, even if it shares a timestamp.
+        self._freeze_changes = {i: state for i, state in self._freeze_changes.items() if i < self._step_index}
+        self._freeze_changes[self._step_index] = self.freeze_simulated
+        self._render_views()
 
     def action_pause_replay(self) -> None:
         if self.finished:

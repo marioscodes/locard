@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from itertools import pairwise
 from math import exp, fsum
+import re
 from typing import Self
 
 from rich.cells import cell_len, get_character_cell_size
@@ -17,7 +18,7 @@ from textual.widgets import RichLog, Static
 
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
-from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import ActivityItem, MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from locard.sources import NS_PER_S
 
 # L6b keeps the T1c minimums and sets the large-terminal breakpoints.
@@ -61,6 +62,51 @@ EVENT_MARKS = {
     "local_model": "▪",
     "freeze": "⏸",
 }
+EVENT_FILTERS = ("all", "agent_detected", "taint_flow", "canary_touch", "local_model")
+_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def display_safe(text: str) -> str:
+    """Keep terminal controls and surrogate code points visible on one line."""
+    def escape(match: re.Match[str]) -> str:
+        char = match[0]
+        if char in "\n\r\t":
+            return {"\n": r"\n", "\r": r"\r", "\t": r"\t"}[char]
+        code = ord(char)
+        if 0xDC80 <= code <= 0xDCFF:  # Python's surrogateescape byte mapping.
+            code -= 0xDC00
+        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+
+    return _UNSAFE.sub(escape, text)
+
+
+def would_detect_at(
+    history: Iterable[tuple[int, float]], threshold_bits: float, now_ns: int,
+) -> int | None:
+    for ts_ns, total in history:
+        if ts_ns > now_ns:
+            break
+        if total >= threshold_bits:
+            return ts_ns
+    return None
+
+
+def search_matches(roots: Iterable[RootSnapshot], query: str) -> list[ProcKey]:
+    if not query:
+        return []
+    return [
+        root.key for root in roots
+        if query in root.identity or any(query in node.identity for node in root.nodes)
+    ]
+
+
+def feed_row(item: ActivityItem, first_ns: int, width: int, signal: Style | None = None) -> Text:
+    elapsed = (item.ts_ns - first_ns) / NS_PER_S
+    row = Text(f"{elapsed:+.1f} s  {display_safe(item.kind)}  {display_safe(item.text)}")
+    if item.label is not None:
+        row.append(f"  {display_safe(item.label)}", signal)
+    row.truncate(width, overflow="ellipsis")
+    return row
 
 
 def meter_width(column_width: int) -> int:
@@ -235,8 +281,9 @@ class Palette(Static):
     COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal"}
 
 
-def sent_title_text(widget: Palette, dropped: int) -> Text:
-    text = Text("Sent", no_wrap=True, overflow="ellipsis")
+def sent_title_text(widget: Palette, dropped: int, event_filter: str = "all") -> Text:
+    label = "Sent" if event_filter == "all" else f"Sent  {event_filter}"
+    text = Text(label, no_wrap=True, overflow="ellipsis")
     if dropped:
         indicator = Text(f"⋯ {dropped} dropped", style=widget.get_component_rich_style("quiet"))
         gap = max(2, widget.size.width - text.cell_len - indicator.cell_len)
@@ -256,6 +303,9 @@ def agents_text(
     now_s: float = 0.0,
     collapse_siblings: bool = False,
     demote_unselected: bool = False,
+    collapsed: Set[ProcKey] = frozenset(),
+    selected_node: ProcKey | None = None,
+    row_keys: dict[int, tuple[ProcKey, ProcKey | None]] | None = None,
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     trace = widget.get_component_rich_style("trace")
@@ -263,7 +313,12 @@ def agents_text(
     ink = Style(color=widget.rich_style.color)
     text = Text(no_wrap=True, overflow="ellipsis")
     freeze_mark = f" {EVENT_MARKS['freeze']}"
+    row = 0
+    if row_keys is not None:
+        row_keys.clear()
     for root in roots:
+        if row_keys is not None:
+            row_keys[row] = (root.key, None)
         selected = root.key == selected_key
         detected = anim is not None and anim.flash(root.key, now_s) == "steady"
         progress = anim.fade(root.key, now_s) if anim is not None else 1.0
@@ -279,19 +334,22 @@ def agents_text(
         is_icy = anim is not None and anim.icy(root.key)
         start = len(text)
         text.append(prefix, root_style)
-        text.append(root.identity, root_style)
+        identity = display_safe(root.identity)
+        text.append(identity, root_style)
         text.append(suffix, trace if (detected and is_icy) else root_style)
         if is_icy:
             assert anim is not None
             frozen_style = None if detected else (trace + Style(bold=True) if selected else trace)
             _style_frozen(
-                text, prefix + root.identity + suffix, start, frozen_style, anim, root.key,
+                text, prefix + identity + suffix, start, frozen_style, anim, root.key,
                 now_s, widget.size.width,
             )
         text.append("\n")
+        row += 1
         if not selected:
             continue
         rows, depth = _tree_rows(root, frozen=frozen, collapse_siblings=collapse_siblings)
+        rows, counts = _collapse_rows(rows, collapsed) if collapsed else (rows, {})
         available = widget.size.height if height is None else height
         # Reserve a line for each root, the summary, and the overflow count if needed.
         limit = max(0, available - len(roots) - 1)
@@ -300,19 +358,27 @@ def agents_text(
         visible = rows[:limit]
         frozen_path = _ancestors_of(root.nodes, frozen)
         for node, branch, count in visible:
+            if row_keys is not None:
+                row_keys[row] = (root.key, node.key)
+            row += 1
             start = len(text)
             text.append(branch, quiet)
-            name = f"{node.identity} x{count}" if count > 1 else node.identity
+            name = display_safe(node.identity)
+            if count > 1:
+                name += f" x{count}"
+            if node.key in counts:
+                name += f" +{counts[node.key]}"
             suffix = freeze_mark if node.key in frozen else ""
-            node_style = ink if node.key in frozen_path else quiet
+            node_style = ink if node.key in frozen_path or node.key == selected_node else quiet
             text.append(f"{name}{suffix}\n", node_style)
             if anim is not None and anim.icy(node.key):
                 _style_frozen(
                     text, branch + name + suffix, start, trace, anim, node.key,
                     now_s, widget.size.width,
                 )
-        hidden = len(root.nodes) - 1 - sum(count for _, _, count in visible)
+        hidden = len(root.nodes) - 1 - sum(counts.values()) - sum(count for _, _, count in visible)
         if hidden > 0:
+            row += 1
             overflow = f"  +{hidden} more"
             start = len(text)
             text.append(f"{overflow}\n", quiet)
@@ -324,10 +390,30 @@ def agents_text(
                         text, overflow, start, trace, anim, frozen_node.key, now_s, widget.size.width,
                     )
         _append_tree_summary(text, len(root.nodes), depth, quiet)
+        row += 1
     if not roots:
         text.append("No enrolled agents", quiet)
     text.rstrip()
     return text
+
+
+def _collapse_rows(
+    rows: list[tuple[NodeSnapshot, str, int]], collapsed: Set[ProcKey],
+) -> tuple[list[tuple[NodeSnapshot, str, int]], dict[ProcKey, int]]:
+    visible: list[tuple[NodeSnapshot, str, int]] = []
+    counts: dict[ProcKey, int] = {}
+    hidden_under: dict[ProcKey, ProcKey] = {}
+    for node, branch, count in rows:
+        ancestor = hidden_under.get(node.parent) if node.parent is not None else None
+        if ancestor is not None:
+            counts[ancestor] += count
+            hidden_under[node.key] = ancestor
+        else:
+            visible.append((node, branch, count))
+            if node.key in collapsed:
+                hidden_under[node.key] = node.key
+                counts[node.key] = 0
+    return visible, {key: count for key, count in counts.items() if count}
 
 
 def _ancestors_of(nodes: Sequence[NodeSnapshot], targets: Set[ProcKey]) -> set[ProcKey]:
@@ -470,6 +556,40 @@ def evidence_segments(root: RootSnapshot) -> dict[str, float]:
     return bits
 
 
+def breakdown_text(
+    root: RootSnapshot | None,*, why: bool, node: ProcKey | None, frozen: Set[ProcKey],
+) -> Text:
+    title = "Why" if why else "Details"
+    text = Text(title, no_wrap=True, overflow="ellipsis")
+    if root is None:
+        text.append("  selected root is gone")
+        return text
+
+    text.append(f"  {display_safe(root.identity)}")
+    if not why:
+        if node is not None:
+            selected = next((item for item in root.nodes if item.key == node), None)
+            if selected is not None:
+                text.append(f"\nNode  {display_safe(selected.identity)}")
+        text.append("\nChain  " + " → ".join(map(display_safe, root.chain)))
+        text.append(f"\nAI tool  {display_safe(root.ai_tool or 'unknown')}")
+        text.append("\nfrozen  " + ("yes" if root.key in frozen or node in frozen else "no"))
+
+    rows = [(item.detector, item.bits, item.detail) for item in root.evidence]
+    remainder = root.total_bits - fsum(bits for _, bits, _ in rows)
+    if remainder >= 0.05:  # L7 includes remainders visible at one decimal place.
+        rows.append(("other", remainder, ""))
+    for detector, bits, detail in rows:
+        text.append(f"\n{display_safe(detector)}  {bits:.1f}")
+        if why and root.total_bits:
+            text.append(f"  {bits / root.total_bits:.0%}")
+        if detail:
+            text.append(("\n  " if why else "  ") + display_safe(detail))
+    if why:
+        text.append(f"\ntotal  {root.total_bits:.1f}\nthreshold  {root.threshold_bits:.1f}")
+    return text
+
+
 def _meter_visual_col(index: int, marker: int, *, is_start: bool) -> int:
     shift = 1 if (index >= marker if is_start else index > marker) else 0
     return index + shift
@@ -569,7 +689,7 @@ def _aligned_detector_rows(
         col = label_cols.get(item.detector, 0)
         line = Text(no_wrap=True, overflow="ellipsis")
         line.append(f"{glyphs[item.detector]} ", quiet)
-        line.append(item.detail)
+        line.append(display_safe(item.detail))
         if column_width > 0:
             avail = max(1, column_width - col)
             if line.cell_len > avail:
@@ -648,8 +768,8 @@ def evidence_text(
         return text
 
     total, threshold = root.total_bits, root.threshold_bits
-    ratio = total / threshold
-    crossed = ratio >= 1
+    ratio = total / threshold if threshold > 0 else 0
+    crossed = total >= threshold
     label = signal + Style(bold=True) if crossed else signal
     text.append("   ")
     text.append(f"{total:.1f} of {threshold:.1f} bits", label)
@@ -675,7 +795,7 @@ def evidence_text(
     if shown_segments is not None:
         bar_bits = {detector: shown_segments.get(detector, 0.0) for detector in bits}
         bar_total = shown_total = fsum(bar_bits.values())
-    shown_ratio = shown_total / threshold
+    shown_ratio = shown_total / threshold if threshold > 0 else 0
     filled = round(max(0.0, min(shown_ratio, METER_CAP)) / METER_CAP * width)
     bar = Text()
     edge = 0
@@ -699,7 +819,7 @@ def evidence_text(
     text.append(meter)
     text.append("\n")
 
-    names = {detector: detector.replace("_", " ") for detector in bits}
+    names = {detector: display_safe(detector.replace("_", " ")) for detector in bits}
     if story:
         # Compute steady target segment boundaries so labels stay still while segments grow in.
         target_filled = round(max(0.0, min(ratio, METER_CAP)) / METER_CAP * width)
@@ -732,7 +852,7 @@ def evidence_text(
             padding = " " * (1 + bits_width - len(score))
             text.append(f"{glyphs[detector]} {names[detector]:<{name_width}}{padding}", quiet)
             text.append(f"{score} ", signal)
-            text.append(f"{detail}\n")
+            text.append(display_safe(detail) + "\n")
 
     if story:
         if "agent_loop" in label_cols:
@@ -968,9 +1088,9 @@ def _origin_lines(
         line = Text(no_wrap=True, overflow="ellipsis")
         line.append("Launched  ", quiet)
         if root.chain:
-            line.append(" → ".join(root.chain))
+            line.append(" → ".join(map(display_safe, root.chain)))
             line.append("  ")
-        line.append(root.ai_tool or "unknown")
+        line.append(display_safe(root.ai_tool or "unknown"))
         line.append(", started ", quiet)
         line.append(_duration(age))
         line.append(" ago", quiet)
@@ -981,9 +1101,9 @@ def _origin_lines(
         return text
     text = Text("\n\n")
     text.append("Launched  ", quiet)
-    text.append(" → ".join(root.chain))
+    text.append(" → ".join(map(display_safe, root.chain)))
     text.append("\nVendor  ", quiet)
-    text.append(root.ai_tool or "unknown")
+    text.append(display_safe(root.ai_tool or "unknown"))
     text.append("  started ", quiet)
     text.append(_duration(age))
     text.append(" ago", quiet)
@@ -1052,7 +1172,7 @@ def sent_text(widget: Widget, elapsed: float, payload: dict) -> Text:
     if kind in ("taint_flow", "canary_touch"):
         text.append(detail)
     else:
-        text.append(payload["process"], widget.get_component_rich_style("trace"))
+        text.append(display_safe(payload["process"]), widget.get_component_rich_style("trace"))
         text.append("  ")
         text.append(detail, widget.get_component_rich_style("signal"))
     return text
@@ -1063,9 +1183,9 @@ def _sent_detail(payload: dict) -> str:
     if kind == "taint_flow":
         detail = payload["evidence"][0]["detail"]
         domain = payload["domain"]
-        return detail if detail.endswith(domain) else f"{detail} → {domain}"
+        return display_safe(detail if detail.endswith(domain) else f"{detail} → {domain}")
     if kind == "canary_touch":
-        return payload["evidence"][0]["detail"]
+        return display_safe(payload["evidence"][0]["detail"])
     bits = fsum(item["bits"] for item in payload["evidence"])
     return f"{bits:.1f} bits"
 
@@ -1077,7 +1197,7 @@ def _freeze_reason(
         return "protected"
     parts = []
     if trigger:
-        parts.append(f"on {trigger.replace('_', ' ')}")
+        parts.append(f"on {display_safe(trigger.replace('_', ' '))}")
     if before_detection:
         parts.append("before detection")
     how = "SIGSTOP sent by the sensor" if live else "simulated: replay sends no signals"
@@ -1102,12 +1222,12 @@ def sent_story_row(widget: Widget, elapsed: float, payload: dict, width: int) ->
     text.append("  ")
     if kind in ("taint_flow", "canary_touch"):
         if action and action != "logged":
-            text.append(f"{action}  ", signal)
+            text.append(f"{display_safe(action)}  ", signal)
         text.append(detail)
     else:
-        text.append(payload["process"], trace)
+        text.append(display_safe(payload["process"]), trace)
         if action and action != "logged":
-            text.append(f"  {action}", signal)
+            text.append(f"  {display_safe(action)}", signal)
         text.append("  ")
         text.append(detail, signal)
     if width > 0:
@@ -1138,7 +1258,7 @@ def _freeze_story_row(
     text.append(f"{EVENT_MARKS['freeze']} ", signal)
     text.append(f"{label:<14}", signal)
     text.append("  ")
-    text.append(identity, trace)
+    text.append(display_safe(identity), trace)
     text.append(f"  {reason}")
     if width > 0:
         text.truncate(width, overflow="ellipsis")
@@ -1165,12 +1285,14 @@ class Sent(RichLog):
         self._entries: list[tuple[float, dict] | _FreezeRow | Text] = []
         self._story = False
         self._format_width = 0
+        self._event_filter = "all"
 
-    def set_format(self, story: bool, width: int) -> None:
-        if story == self._story and width == self._format_width:
+    def set_format(self, story: bool, width: int, event_filter: str = "all") -> None:
+        if (story, width, event_filter) == (self._story, self._format_width, self._event_filter):
             return
         self._story = story
         self._format_width = width
+        self._event_filter = event_filter
         at_end, y = self.is_vertical_scroll_end, self.scroll_offset.y
         super().clear()
         for entry in self._entries:
@@ -1199,6 +1321,10 @@ class Sent(RichLog):
     def _write_entry(
         self, entry: tuple[float, dict] | _FreezeRow | Text, *, scroll_end: bool | None = None,
     ) -> None:
+        if self._event_filter != "all" and (
+            not isinstance(entry, tuple) or entry[1]["event_type"] != self._event_filter
+        ):
+            return
         width = self._format_width
         if isinstance(entry, Text):
             line = entry.copy()
@@ -1232,7 +1358,7 @@ def freeze_text(
 ) -> Text:
     label = "freeze refused" if protected else "freeze"
     text = _sent_prefix(widget, elapsed, "freeze", label)
-    text.append(identity, widget.get_component_rich_style("trace"))
+    text.append(display_safe(identity), widget.get_component_rich_style("trace"))
     if live:
         detail = "SIGSTOP sent by the sensor"
     else:
