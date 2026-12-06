@@ -43,13 +43,16 @@ from pathlib import Path
 from typing import Any
 
 from locard.config import DEFAULT_DIR
+from locard.enroll import is_loopback
 from locard.events import AnyEvent, Connect, Dns, Exec, ProcKey
 from locard.netmap import NetMap
 from locard.pipeline import Pipeline, default_detectors
 from locard.reader import replay
+from locard.replaying import REPLAY_AGENT_ID, REPLAY_POLICY_VERSION, iter_replay
+from locard.stats import wilson_interval
 from locard.tree import ProcessTree
 from tools.evaluate import stratified_splits
-from tools.fit_lineage import wilson_interval, wilson_weight
+from tools.fit_lineage import wilson_weight
 
 logger = logging.getLogger(__name__)
 
@@ -65,17 +68,13 @@ ALARM_TYPES: frozenset[str] = frozenset({"agent_detected", "taint_flow", "canary
 # ai-no-agent runs (python calling a model, ollama) are benign for this question. Source: E121.
 BENIGN_CLASSES: frozenset[str] = frozenset({"benign", "ai-no-agent"})
 
-# Same tick step as the replay CLI (locard/__main__.py TICK_INTERVAL_NS is a private
-# constant there, so it is repeated here; 1 s is a guess that only affects window timing).
-TICK_NS = 1 * NS
-
 # E138 (advisor): the ai_tool name every candidate host gets, because a taint_flow payload
 # needs an ai_tool and the vendor is the fallback for it (E70).
 EXPERIMENT_VENDOR = "unknown agent (behavioural)"
 
 # E138: the sensor's contract needs policy_version >= 1 (report.MIN_POLICY_VERSION); 0 made
 # every finding get dropped in the first version of this tool.
-POLICY_VERSION = 1
+POLICY_VERSION = REPLAY_POLICY_VERSION
 
 # Grid values: all unverified until the grid has run; chosen around the card's starting values.
 GRID_N_CONN: tuple[int, ...] = (2, 3, 4, 6)
@@ -112,17 +111,6 @@ class RunResult:
 
 
 # --- pass 1 ----------------------------------------------------------------------------------
-
-
-def _is_loopback(addr: str) -> bool:
-    """True for 127.0.0.0/8 and ::1 (and IPv4-mapped forms)."""
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped.is_loopback
-    return ip.is_loopback
 
 
 def _scan(
@@ -169,7 +157,7 @@ def candidate_roots(
     a root). A host is the DNS name that process saw for the address (via the netmap); when it
     saw none, the IP itself. Child execs are Exec events of any descendant of that process.
     """
-    _, connects, execs = _scan(events, lambda addr: not _is_loopback(addr))
+    _, connects, execs = _scan(events, lambda addr: not is_loopback(addr))
 
     result: dict[ProcKey, set[str]] = {}
     for (proc, host), times in connects.items():
@@ -216,7 +204,7 @@ _NOT_EXTERNAL = tuple(
 
 def _is_external(addr: str) -> bool:
     """True for a public-looking address: not loopback, private or link-local."""
-    if _is_loopback(addr):
+    if is_loopback(addr):
         return False
     try:
         ip = ipaddress.ip_address(addr)
@@ -313,24 +301,14 @@ def _duration_s(meta: Mapping[str, Any], events: Sequence[AnyEvent]) -> float:
 def _replay_pipeline(
     events: Sequence[AnyEvent], config_dir: Path
 ) -> tuple[Pipeline, list[dict[str, Any]]]:
-    """Feed ``events`` through a fresh Pipeline using ``config_dir`` (same loop as __main__)."""
+    """Feed ``events`` through a fresh Pipeline using ``config_dir``."""
     pipeline = Pipeline(
-        agent_id="00000000-0000-4000-8000-000000000000",
+        agent_id=REPLAY_AGENT_ID,
         policy_version=lambda: POLICY_VERSION,
         config_dir=config_dir,
         detectors=default_detectors(config_dir),
     )
-    next_tick: int | None = None
-    payloads: list[dict[str, Any]] = []
-    for ev in events:
-        if next_tick is None:
-            next_tick = ev.ts_ns + TICK_NS
-        while ev.ts_ns >= next_tick:
-            payloads.extend(pipeline.tick(next_tick))
-            next_tick += TICK_NS
-        payloads.extend(pipeline.feed(ev))
-    if events:
-        payloads.extend(pipeline.tick(events[-1].ts_ns))
+    payloads = [p for _, _, batch in iter_replay(events, pipeline) for p in batch]
     return pipeline, payloads
 
 

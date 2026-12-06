@@ -51,6 +51,13 @@ from locard.detectors.agent_loop import load_agent_loop_config
 from locard.events import Fork, ProcKey
 from locard.pipeline import Pipeline
 from locard.reader import iso_to_ns, replay
+from locard.replaying import (
+    REPLAY_AGENT_ID,
+    REPLAY_POLICY_VERSION,
+    TICK_INTERVAL_NS,
+    iter_replay,
+    replay_pipeline,
+)
 from locard.report import MAX_CHAIN_LENGTH
 from locard.stats import median, wilson_interval
 from tools.scenarios import RECORDINGS_DIR, find_scenario_root, load_schema
@@ -61,12 +68,6 @@ log = logging.getLogger(__name__)
 NS_PER_S = 1_000_000_000
 # 3600 seconds per hour; false alarms are reported per host-hour (T26 rule 4).
 NS_PER_HOUR = 3600 * NS_PER_S
-
-# T20 card: advance detector and prune windows every 1 s of event time; verified in locard/__main__.py.
-TICK_INTERVAL_NS = 1_000_000_000
-# T20 card: fixed placeholder agent UUID and policy version for offline replay.
-REPLAY_AGENT_ID = "00000000-0000-4000-8000-000000000000"
-REPLAY_POLICY_VERSION = 1
 
 # T26 rule 1 / E25: 60/20/20 split of (class, family) pairs into fit/tune/report.
 SPLIT_FIT_BOUND = 60
@@ -569,12 +570,7 @@ def evaluate_recording(
             uid,
         )
 
-    pipeline = Pipeline(
-        agent_id=REPLAY_AGENT_ID,
-        policy_version=lambda: REPLAY_POLICY_VERSION,
-        config_dir=config_dir,
-        detectors=None,  # E110: use live root lookup when detector state follows a merge.
-    )
+    pipeline = replay_pipeline(config_dir=config_dir)
 
     scenario_procs: set[ProcKey] = set()
     scenario_by_pid: dict[int, ProcKey] = {}
@@ -590,6 +586,15 @@ def evaluate_recording(
         if etype in DETECTION_EVENT_TYPES and first_detection_ns is None:
             first_detection_ns = iso_to_ns(str(payload["occurred_at"]))
 
+    def _record_tick_payloads(payloads: Sequence[Mapping[str, Any]]) -> None:
+        for payload in payloads:
+            if cls != "agent" or (not has_run_id) or (
+                scenario_root is not None and _matches_root_chain(payload, pipeline, agent_roots)
+            ):
+                _record_payload(payload)
+            elif payload.get("event_type") in DETECTION_EVENT_TYPES:
+                log.warning("%s: dropped unattributed tick %s detection", name, payload["event_type"])
+
     def _refresh_agent_roots(ts_ns: int) -> None:
         nonlocal agent_roots, enrolled_ns
         roots = {
@@ -604,23 +609,13 @@ def evaluate_recording(
 
     # Measure wall time of the Pipeline replay (ticks + feeds) for throughput (T26 rule 6).
     t0 = time.perf_counter()
-    next_tick_ns: int | None = None
+    prev_enrolled = pipeline.stats.enrolled_roots
 
-    for ev in events:
-        if next_tick_ns is None:
-            next_tick_ns = ev.ts_ns + TICK_INTERVAL_NS
-        while ev.ts_ns >= next_tick_ns:
-            for payload in pipeline.tick(next_tick_ns):
-                if cls != "agent" or (not has_run_id) or (
-                    scenario_root is not None and _matches_root_chain(payload, pipeline, agent_roots)
-                ):
-                    _record_payload(payload)
-                elif payload.get("event_type") in DETECTION_EVENT_TYPES:
-                    log.warning("%s: dropped unattributed tick %s detection", name, payload["event_type"])
-            next_tick_ns += TICK_INTERVAL_NS
-
-        prev_enrolled = pipeline.stats.enrolled_roots
-        feed_payloads = pipeline.feed(ev)
+    for _ts_ns, ev, payloads in iter_replay(events, pipeline):
+        if ev is None:
+            _record_tick_payloads(payloads)
+            prev_enrolled = pipeline.stats.enrolled_roots
+            continue
 
         if scenario_root is not None:
             added_to_scenario = False
@@ -645,7 +640,9 @@ def evaluate_recording(
             if added_to_scenario or pipeline.stats.enrolled_roots != prev_enrolled:
                 _refresh_agent_roots(ev.ts_ns)
 
-        for payload in feed_payloads:
+        prev_enrolled = pipeline.stats.enrolled_roots
+
+        for payload in payloads:
             if cls != "agent" or not has_run_id:
                 _record_payload(payload)
             elif scenario_root is not None and _attribute_feed_payload(
@@ -658,19 +655,13 @@ def evaluate_recording(
     if events:
         # E162: replay closes the window the live sensor would close after the last event.
         # One agent-loop window (from the scored config), ticked at the normal interval; no more.
+        # iter_replay already ticked at last_ns on exhaustion.
         last_ns = events[-1].ts_ns
         tail_ns = _agent_loop_window_ns(config_dir)
-        tail_ticks = [last_ns]
-        tail_ticks.extend(last_ns + step for step in range(TICK_INTERVAL_NS, tail_ns, TICK_INTERVAL_NS))
+        tail_ticks = [last_ns + step for step in range(TICK_INTERVAL_NS, tail_ns, TICK_INTERVAL_NS)]
         tail_ticks.append(last_ns + tail_ns)
         for tick_ns in tail_ticks:
-            for payload in pipeline.tick(tick_ns):
-                if cls != "agent" or (not has_run_id) or (
-                    scenario_root is not None and _matches_root_chain(payload, pipeline, agent_roots)
-                ):
-                    _record_payload(payload)
-                elif payload.get("event_type") in DETECTION_EVENT_TYPES:
-                    log.warning("%s: dropped unattributed tick %s detection", name, payload["event_type"])
+            _record_tick_payloads(pipeline.tick(tick_ns))
 
     wall_s = max(time.perf_counter() - t0, 1e-9)
     return RecordingResult(
