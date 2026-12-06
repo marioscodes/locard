@@ -39,12 +39,12 @@ To try the standalone sensor demo, run these from `~/panopticon` inside the VM. 
 
 ```bash
 cd ~/panopticon
-docker compose -f edr/compose.yaml up --build
+docker compose up --build
 ```
 
 ```bash
 cd ~/panopticon
-docker compose -f edr/compose.yaml logs -f edr
+docker compose logs -f edr
 ```
 
 The `edr` service runs in `--dry-run` and prints one JSON line per detection to stdout. The sensor skips registration and policy fetches in this mode. Its policy stays in `monitor`, so the demo cannot freeze processes.

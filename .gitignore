@@ -5,15 +5,13 @@ __pycache__/
 .venv/
 .pytest_cache/
 /build/
-/edr/build/
 /dist/
-/edr/dist/
 
-# Raw recordings are large and may be personal: only small labelled samples are committed (eval/edr/samples/).
+# Raw recordings are large and may be personal: only small labelled samples are committed (eval/samples/).
 *.ndjson
-!eval/edr/samples/*.ndjson
-edr/recordings*/
-edr/scratch/
+!eval/samples/*.ndjson
+recordings*/
+scratch/
 
 # Local planning notes
 planning/

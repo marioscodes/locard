@@ -20,4 +20,4 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
   || die "needs Python 3.11 or newer (tomllib)"
 
 cd "$ROOT"
-PYTHONPATH="$ROOT/edr${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m tools.scenarios "$@"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m tools.scenarios "$@"

@@ -30,9 +30,9 @@ set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "run with sudo: sudo $0 $*" >&2; exit 1; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SRC_PY="$REPO/edr/tools/fakeai.py"
-SRC_RESP="$REPO/edr/tools/fakeai_responses"
-SRC_DOMAINS="$REPO/edr/config/ai_domains.toml"
+SRC_PY="$REPO/tools/fakeai.py"
+SRC_RESP="$REPO/tools/fakeai_responses"
+SRC_DOMAINS="$REPO/config/ai_domains.toml"
 
 OPT=/opt/fakeai
 ETC=/etc/fakeai

@@ -179,7 +179,7 @@ cmd_tracee() {
 
 cmd_fetch() {
   local src="${1:-recordings}"
-  local dest="${2:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/edr/recordings}"
+  local dest="${2:-$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/recordings}"
   need rsync "Install rsync on this machine."
   running || die "'$VM_NAME' isn't running"
   vm_ssh "test -d ~/$(printf '%q' "$src")" || die "no ~/$src in the VM yet: nothing has been recorded (./dev/vm/tracee.sh record NAME inside the VM, as dev, not with sudo)"
@@ -334,7 +334,7 @@ Usage: ./vm.sh COMMAND        (settings via environment variables, see the top o
   wait                wait until first-boot setup is done, then check kernel and BTF
   ssh [CMD]           log in, or run one command
   sync [SRC] [DEST]   copy a folder into the VM (default: this git repo → ~/panopticon)
-  fetch [SRC] [DEST]  copy a folder out of the VM (default: ~/recordings → edr/recordings/)
+  fetch [SRC] [DEST]  copy a folder out of the VM (default: ~/recordings → recordings/)
   tracee ARGS         run dev/vm/tracee.sh inside the VM, e.g. tracee record smoke 20 (see TRACEE.md)
   stop                shut down cleanly
   snapshot NAME       save the stopped VM's state

@@ -17,16 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.11", "3.12", "3.13"]
-    defaults:
-      run:
-        working-directory: edr
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: edr/pyproject.toml
+          cache-dependency-path: pyproject.toml
       - name: Install Locard with test dependencies
         run: pip install -e ".[test,tui]" "setuptools>=68" wheel
       # Tests that need raw Tracee recordings (kept out of git) or a VM skip themselves; -rs lists why.
