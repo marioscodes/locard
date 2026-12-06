@@ -881,6 +881,11 @@ class LocardApp(App[None]):
         flash = self._row_animations.flash(key, now) if key is not None else "none"
         what_if = selected is not None and self.what_if_bits is not None
         meter_root = replace(selected, threshold_bits=self.what_if_bits) if what_if else selected
+        if self._held_event_rates is None:
+            events_s, event_rates = self._event_rates.rate, self._event_rates.history
+        else:
+            events_s, event_rates = self._held_event_rates
+        events_count = self.snapshot.events if self.snapshot is not None else 0
         evidence_view = evidence_text(
             evidence, meter_root, history, self._first_ns,
             shown_segments=shown_segments, scroll=1.0, flash="none" if what_if else flash,
@@ -888,6 +893,7 @@ class LocardApp(App[None]):
             crossed_ns=evidence_history.crossed_ns if evidence_history is not None and not what_if else None,
             snapshot_ns=self.snapshot_ns, pane_rows=pane_rows,
             story=story, terminal_rows=self.size.height,
+            events=events_count, events_s=events_s, event_rates=event_rates,
         )
         if what_if:
             evidence_view.append("\nwhat-if", evidence.get_component_rich_style("signal"))
