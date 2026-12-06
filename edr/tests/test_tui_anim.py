@@ -81,13 +81,24 @@ import pytest
 from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import NodeSnapshot, RootSnapshot
-from tests.test_tui import (
-    EDR_ROOT, GIF_SAMPLE, SIZE, _app_class, _p9_loop, _p9_root, _run, _view, _wait_until,
+from tests._tui_support import (
+    EDR_ROOT,
+    GIF_SAMPLE,
+    GOLDEN,
+    SIZE,
+    SPARK as SPARK_CELLS,
+    _FakeApp,
+    _app_class,
+    _main_code,
+    _meter_line as _meter,
+    _normalised,
+    _p9_loop,
+    _p9_root,
+    _run,
+    _view,
+    _wait_for,
+    _wait_until,
 )
-from tests.test_tui_live import _FakeApp, _main_code
-
-GOLDEN = EDR_ROOT / "tests" / "golden" / "tui_claude_sample_100x30.txt"
-SPARK_CELLS = "▁▂▃▄▅▆▇█"
 
 
 # ---------------------------------------------------------------- helpers
@@ -149,10 +160,6 @@ def _two_detector_root(loop_bits: float, taint_bits: float, threshold: float = 1
         ),
         loop=root.loop, nodes=(),
     )
-
-
-def _meter(text: str) -> str:
-    return next(line for line in text.splitlines() if "│" in line or "┿" in line)
 
 
 def _meter_cell_styles(rendered: tuple[str, tuple[tuple[int, int, str], ...]]) -> list[tuple[str, str]]:
@@ -630,11 +637,6 @@ def test_l6_item_7_app_timer_stops_once_every_animation_has_finished() -> None:
 # ---------------------------------------------------------------- 8: nothing else changes
 
 
-def _normalised(parts: dict[str, str]) -> str:
-    body = "\n".join(f"== {name}\n{text}" for name, text in parts.items()) + "\n"
-    return re.sub(rf"(?m)^(Evidence +)[{SPARK_CELLS}]+", r"\1<spark>", body)
-
-
 def test_l6_item_8_no_anim_replay_screen_matches_todays_golden_screen() -> None:
     App = _app_class()
     assert GOLDEN.is_file(), "the golden file of today's rendering is part of the test"
@@ -643,7 +645,12 @@ def test_l6_item_8_no_anim_replay_screen_matches_todays_golden_screen() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(1.0)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower()
+                and "agent_detected" in _view(app, "#events"),
+                "golden screen settled",
+            )
             parts = {name: _view(app, name) for name in ("#agents", "#evidence", "#events", "#status")}
         assert _normalised(parts) == GOLDEN.read_text(encoding="utf-8")
 

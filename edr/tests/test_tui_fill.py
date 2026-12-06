@@ -62,28 +62,35 @@ from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import encode_frame
-from tests.test_tui import GIF_SAMPLE, _app_class, _screen_text, _view, _wait_until, _widget_text
-from tests.test_tui_live import NS, SCENARIO_TIMEOUT_S, T0, WAIT_S, Sensors, sensors  # noqa: F401
-from tests.test_tui_live import _run  # asyncio.wait_for(scenario, SCENARIO_TIMEOUT_S)
+from tests._tui_support import (
+    GIF_SAMPLE,
+    NS,
+    SCENARIO_TIMEOUT_S,
+    SPARK,
+    SPARK_ROW,
+    T0,
+    WAIT_S,
+    Sensors,
+    _app_class,
+    _fill_frame as _frame,
+    _fill_root as _root,
+    _live_app,
+    _run_live as _run,
+    _screen_text,
+    _spark_len,
+    _tree,
+    _view,
+    _wait_for,
+    _wait_until,
+    _widget_text,
+    sensors,  # noqa: F401
+)
 
-SPARK = "▁▂▃▄▅▆▇█"
-SPARK_ROW = re.compile(rf"^Evidence\s+([{SPARK}]+)", re.MULTILINE)
 LOOP_ROW = re.compile(rf"^Loop\s+([{SPARK}]+)", re.MULTILINE)
 SUMMARY = re.compile(r"(\d+\+?) processes, (\d+) levels")
 
 
 # ---------------------------------------------------------------- synthetic snapshots
-
-
-def _tree(root_key: ProcKey, count: int) -> tuple[NodeSnapshot, ...]:
-    """A root plus ``count - 1`` descendants; node i hangs under node (i - 1) // 3."""
-    nodes = [NodeSnapshot(root_key, None, "claude")]
-    keys = [root_key]
-    for i in range(1, count):
-        key = ProcKey(20_000 + i, root_key.start_ns + i * 1_000_000)
-        keys.append(key)
-        nodes.append(NodeSnapshot(key, keys[(i - 1) // 3], f"child{i}"))
-    return tuple(nodes)
 
 
 def _levels(nodes: tuple[NodeSnapshot, ...]) -> int:
@@ -95,56 +102,6 @@ def _levels(nodes: tuple[NodeSnapshot, ...]) -> int:
         return 1 if up is None or up not in parent else 1 + depth(up)
 
     return max(depth(node.key) for node in nodes)
-
-
-def _root(
-    total: float = 2.0,
-    *,
-    nodes: int = 5,
-    chain: tuple[str, ...] = ("claude",),
-    ai_tool: str | None = "Claude Code",
-    started_before_s: float = 5.0,
-    loop_s: float = 1.0,
-) -> RootSnapshot:
-    key = ProcKey(12616, T0 - int(started_before_s * NS))
-    return RootSnapshot(
-        key=key,
-        identity="claude",
-        chain=chain,
-        ai_tool=ai_tool,
-        total_bits=total,
-        threshold_bits=10.0,
-        evidence=(Evidence("taint", total, "customer export"),) if total else (),
-        loop=LoopState(s=loop_s, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
-        nodes=_tree(key, nodes),
-    )
-
-
-def _frame(
-    root: RootSnapshot,
-    at_s: float = 0.0,
-    *,
-    events: int = 100,
-    enrolled: int = 1,
-    live: int = 1,
-    dropped_payloads: int = 0,
-) -> bytes:
-    snap = Snapshot(roots=(root,), events=events, enrolled_roots=enrolled, live_roots=live)
-    return encode_frame(
-        T0 + int(at_s * NS), snap, [], dropped_roots=0, dropped_payloads=dropped_payloads
-    )
-
-
-def _live_app(path: Path):
-    pytest.importorskip("textual")
-    from locard.tui.app import LocardApp
-
-    return LocardApp(attach=path)
-
-
-def _spark_len(text: str, pattern: re.Pattern[str]) -> int:
-    match = pattern.search(text)
-    return len(match.group(1)) if match else 0
 
 
 # ---------------------------------------------------------------- 1: tree fills the column
@@ -159,7 +116,21 @@ def test_1_tree_shows_every_row_that_fits_then_more_and_the_summary() -> None:
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+
+            def _tree_settled() -> bool:
+                if app.snapshot is None or app.selected_key is None:
+                    return False
+                if SUMMARY.search(_screen_text(app)) is None:
+                    return False
+                root = next((r for r in app.snapshot.roots if r.key == app.selected_key), None)
+                if root is None:
+                    return False
+                agents = _view(app, "#agents")
+                rows = [ln for ln in agents.splitlines() if "├" in ln or "└" in ln]
+                children = len(root.nodes) - 1
+                return re.findall(r"\+(\d+) more", agents) == [str(children - len(rows))]
+
+            await _wait_for(pilot, _tree_settled, "tree reveal settled")
             snapshot = app.snapshot
             assert snapshot is not None
             root = next(r for r in snapshot.roots if r.key == app.selected_key)
@@ -231,7 +202,12 @@ def test_3_replay_sparkline_and_crossed_at_match_the_first_snapshot_above_thresh
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: app.selected_key is not None
+                and "crossed at +" in _view(app, "#evidence"),
+                "sparkline settled",
+            )
             selected = app.selected_key
             assert selected is not None
 
@@ -416,7 +392,13 @@ def test_6_replay_sensor_panel_events_per_second_roots_and_speed(monkeypatch) ->
         app = tui_app.LocardApp(Path("fake.ndjson"), speed=1000.0)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "fake replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: app.snapshot is not None
+                and app.snapshot.events == events_at(40)
+                and "200" in _view(app, "#sensor"),
+                "sensor settled",
+            )
             assert app.snapshot is not None and app.snapshot.events == events_at(40)
             sensor = _view(app, "#sensor")
             assert "Sensor" in _screen_text(app)
@@ -472,7 +454,12 @@ def test_8_loop_row_is_labelled_loop_not_loop_cusum_in_replay() -> None:
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "Loop" in _view(app, "#evidence")
+                and "replay finished" in _view(app, "#status").lower(),
+                "loop row settled",
+            )
             text = _view(app, "#evidence")
             assert "CUSUM" not in _screen_text(app)
             assert re.search(rf"^Loop\s+(?:[{SPARK}]+|no turns yet)", text, re.MULTILINE), text
@@ -517,7 +504,11 @@ def test_9_layout_at_80x24_has_no_overlap_overflow_and_keeps_key_texts(mode, sen
         app = _app_class()(GIF_SAMPLE, speed=None)
         async with app.run_test(size=size) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower(),
+                "replay finished status",
+            )
             await check(app, "replay finished")
 
     async def live_scenario():
@@ -528,7 +519,7 @@ def test_9_layout_at_80x24_has_no_overlap_overflow_and_keeps_key_texts(mode, sen
             sensor.send(_frame(root, 0.0, events=10, enrolled=3, live=2, dropped_payloads=7))
             sensor.send(_frame(root, 1.0, events=500, enrolled=3, live=2))
             await _wait_until(pilot, lambda: "50+" in _screen_text(app), "frame shown", WAIT_S)
-            await pilot.pause(0.5)
+            await _wait_for(pilot, lambda: "live" in _view(app, "#status"), "live status")
             await check(app, "live")
 
     _run(replay_scenario if mode == "replay" else live_scenario)

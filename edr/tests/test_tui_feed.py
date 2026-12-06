@@ -35,14 +35,28 @@ import pytest
 from locard.events import ProcKey
 from locard.report import Evidence
 from locard.snapshot import MAX_ACTIVITY_CHARS, MAX_ACTIVITY_ITEMS, ActivityItem, NodeSnapshot
-from tests.test_tui import SIZE, _screen_text, _view, _wait_until
-from tests.test_tui_interact import (
-    RAW_CONTROL, STORY, _agents_row, _cell_len, _live_app, _lroot, _payload, _show, _shown, _views,
+from tests._tui_support import (
+    NS,
+    RAW_CONTROL,
+    SIZE,
+    STORY,
+    T0,
+    WIDE,
+    _agents_row,
+    _cell_len,
+    _live_app,
+    _lroot,
+    _payload,
+    _run_live,
+    _screen_text,
+    _show,
+    _shown,
+    _view,
+    _views,
+    _wait_until,
+    sensors,  # noqa: F401
 )
-from tests.test_tui_live import NS, T0, sensors  # noqa: F401
-from tests.test_tui_live import _run as _run_live
 
-WIDE = (200, 55)
 ROW = re.compile(r"^\+(\d+\.\d) s\s+(exec|connect|open)\s+(.*?)\s*$")
 MARKUP = ["[bold red]x[/]", "[bold", "[/]", "[link=x]y[/link]", "[@click=app.quit]x[/]"]
 

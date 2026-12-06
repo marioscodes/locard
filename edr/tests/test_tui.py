@@ -73,73 +73,30 @@ import pytest
 
 from locard.reader import replay
 from locard.replaying import iter_replay, replay_pipeline
-from tests.test_packaging import wheel_path  # noqa: F401  (P1 wheel fixture, reused by test 22)
+from tests._support import wheel_path  # noqa: F401  (P1 wheel fixture, reused by test 22)
+from tests._tui_support import (
+    EDR_ROOT,
+    GIF_SAMPLE,
+    SIZE,
+    TIMEOUT_S,
+    _app_class,
+    _p9_loop,
+    _p9_render,
+    _p9_root,
+    _p10_freeze_app,
+    _reference_at,
+    _run,
+    _screen_text,
+    _view,
+    _wait_for,
+    _wait_until,
+    _widget_text,
+)
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-GIF_SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
-SIZE = (100, 30)  # the GIF size: what is cut off here is cut off in the README
-TIMEOUT_S = 40.0
 HINT = "pip install 'locard[tui]'"
 
 
 # ---------------------------------------------------------------- helpers
-
-
-def _app_class():
-    """The app class, or skip when Textual (or the implementation's Textual import) is missing."""
-    pytest.importorskip("textual")
-    from locard.tui.app import LocardApp
-
-    return LocardApp
-
-
-def _widget_text(widget) -> str:
-    """The text a widget currently renders (what a user sees), without styling."""
-    from textual.geometry import Region
-
-    size = widget.size
-    if not size.width or not size.height:
-        return ""
-    strips = widget.render_lines(Region(0, 0, size.width, size.height))
-    return "\n".join(strip.text.rstrip() for strip in strips)
-
-
-def _view(app, selector: str) -> str:
-    return _widget_text(app.query_one(selector))
-
-
-def _screen_text(app) -> str:
-    """Everything every widget on screen renders."""
-    parts = [_widget_text(app.screen)]
-    parts += [_widget_text(w) for w in app.screen.walk_children()]
-    return "\n".join(parts)
-
-
-async def _wait_until(pilot, predicate, what: str, timeout_s: float = TIMEOUT_S) -> None:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_s
-    while not predicate():
-        if loop.time() > deadline:
-            raise AssertionError(f"timed out waiting for: {what}")
-        await pilot.pause(0.02)
-
-
-def _run(coro_fn):
-    asyncio.run(coro_fn())
-
-
-def _reference_at(path: Path, now_ns: int):
-    """Independent replay through ``locard.replaying``; its snapshot at ``now_ns``.
-
-    ``iter_replay`` processes an item before yielding it, so first count the items with
-    ``ts <= now_ns`` (throw-away pipeline), then replay exactly that many on a fresh one.
-    """
-    count = sum(1 for ts, _e, _p in iter_replay(replay(path), replay_pipeline()) if ts <= now_ns)
-    pipeline = replay_pipeline()
-    for index, _item in enumerate(iter_replay(replay(path), pipeline), start=1):
-        if index == count:
-            break
-    return pipeline.snapshot(now_ns)
 
 
 def _all_payloads(path: Path) -> list[dict]:
@@ -182,7 +139,12 @@ def test_15_events_view_ends_with_taint_flow_then_agent_detected_without_path():
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "taint_flow" in _view(app, "#events")
+                and "agent_detected" in _view(app, "#events"),
+                "events rendered",
+            )
             assert [p["event_type"] for p in app.payloads] == expected
             text = _view(app, "#events")
             assert text.count("taint_flow") == 1
@@ -204,7 +166,13 @@ def test_16_agents_view_lists_the_enrolled_root_by_identity():
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: app.snapshot is not None
+                and app.snapshot_ns is not None
+                and "claude" in _view(app, "#agents"),
+                "agents rendered",
+            )
             assert app.snapshot is not None and app.snapshot_ns is not None
             reference = _reference_at(GIF_SAMPLE, app.snapshot_ns)
             identities = {root.identity for root in reference.roots}
@@ -297,7 +265,11 @@ def test_19_q_exits_cleanly_and_the_end_of_a_replay_keeps_the_app_open():
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower(),
+                "replay finished status",
+            )
             assert app.is_running
             assert "replay finished" in _view(app, "#status").lower()
 
@@ -424,56 +396,6 @@ def test_22_only_the_tui_package_imports_textual():
 # ---------------------------------------------------------------- P9: TUI polish (items 1-10)
 # Card: planning/P9-tui-polish.md. New names are imported inside the tests so that a missing
 # implementation fails these tests only, not the collection of the older ones.
-
-
-def _p9_root(total: float, threshold: float = 20.0, *, loop=None, evidence=None):
-    from locard.events import ProcKey
-    from locard.report import Evidence
-    from locard.snapshot import RootSnapshot
-
-    if evidence is None:
-        evidence = (Evidence("taint", total, "customer export"),) if total > 0 else ()
-    return RootSnapshot(
-        key=ProcKey(100, 1),
-        identity="claude",
-        chain=(),
-        ai_tool="claude",
-        total_bits=total,
-        threshold_bits=threshold,
-        evidence=tuple(evidence),
-        loop=loop,
-        nodes=(),
-    )
-
-
-def _p9_loop(s: float = 3.2, h: float = 8.0):
-    from locard.detectors.agent_loop import LoopState
-
-    return LoopState(s=s, h=h, window_count=3, last_alarm_s=None, last_alarm_ns=None)
-
-
-def _p9_render(fn) -> str:
-    """Run ``fn(widget) -> Text`` on a mounted Palette (so TCSS colours resolve) at SIZE."""
-    pytest.importorskip("textual")
-    from textual.app import App
-    from locard.tui.views import Palette
-
-    out: list[str] = []
-
-    class Harness(App[None]):
-        CSS_PATH = str(EDR_ROOT / "locard" / "tui" / "tui.tcss")
-
-        def compose(self):
-            yield Palette(id="evidence")
-
-    async def scenario():
-        app = Harness()
-        async with app.run_test(size=SIZE) as pilot:
-            await pilot.pause(0.1)
-            out.append(fn(app.query_one("#evidence")).plain)
-
-    _run(scenario)
-    return out[0]
 
 
 def _p9_bar_line(plain: str) -> str:
@@ -716,10 +638,6 @@ def test_p9_item_10_redraw_rate_is_fast_while_easing_and_slow_once_settled():
 # ---------------------------------------------------------------- P10: freeze line and small fixes
 
 
-def _p10_freeze_app(App, **kwargs):
-    return App(GIF_SAMPLE, speed=None, freeze=True, **kwargs)
-
-
 def _p10_freeze_lines(app) -> list[str]:
     return [line for line in _view(app, "#events").splitlines() if "⏸" in line]
 
@@ -746,7 +664,11 @@ def test_p10_item_3_freeze_line_follows_the_taint_flow_line_and_payload_is_block
         app = _p10_freeze_app(App)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "taint_flow" in _view(app, "#events") and "⏸" in _view(app, "#events"),
+                "freeze line rendered",
+            )
             lines = _view(app, "#events").splitlines()
             taint = next(i for i, line in enumerate(lines) if "taint_flow" in line)
             assert "⏸" in lines[taint + 1] and "freeze" in lines[taint + 1]
@@ -767,7 +689,12 @@ def test_p10_item_4_agents_view_marks_the_frozen_target_and_status_says_simulate
         app = _p10_freeze_app(App)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "claude ⏸" in _view(app, "#agents")
+                and "freeze on (simulated)" in _view(app, "#status"),
+                "frozen agent and status",
+            )
             assert "claude ⏸" in _view(app, "#agents")
             assert "freeze on (simulated)" in _view(app, "#status")
 
@@ -782,7 +709,11 @@ def test_p10_item_5_without_freeze_nothing_shows_it():
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower(),
+                "replay finished status",
+            )
             assert "⏸" not in _screen_text(app)
             assert "freeze" not in _view(app, "#status")
             assert {p["action_taken"] for p in app.payloads} == {"logged"}
@@ -808,7 +739,7 @@ def test_p10_item_6_simulated_freeze_sends_no_signal_and_writes_no_state(tmp_pat
         app = _p10_freeze_app(App)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: bool(_p10_freeze_lines(app)), "freeze line rendered")
             assert _p10_freeze_lines(app)  # the freeze really was simulated
 
     _run(scenario)
@@ -827,7 +758,7 @@ def test_p10_item_7_protected_target_is_refused_and_stays_logged(tmp_path):
         app = _p10_freeze_app(App, config_dir=config)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: bool(_p10_freeze_lines(app)), "freeze refused rendered")
             lines = _p10_freeze_lines(app)
             assert len(lines) == 1
             assert "freeze refused" in lines[0] and "claude" in lines[0]
@@ -849,7 +780,11 @@ def test_p10_item_8_a_second_trigger_under_the_same_target_writes_one_line():
         app = _p10_freeze_app(App)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: app.snapshot is not None and bool(_p10_freeze_lines(app)),
+                "freeze line rendered",
+            )
             # The app's responder is the one handed to the pipeline: call it again with the
             # trigger the pipeline already used.
             responder = app._pipeline._responder
@@ -906,14 +841,18 @@ def test_p10_item_10_question_mark_toggles_the_key_line():
         app = App(GIF_SAMPLE, speed=None)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower(),
+                "replay finished status",
+            )
             assert "r restart" not in _screen_text(app)
             await pilot.press("question_mark")
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: "r restart" in _screen_text(app), "keys shown")
             text = _screen_text(app)
             assert "r restart" in text and "q quit" in text
             await pilot.press("question_mark")
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: "r restart" not in _screen_text(app), "keys hidden")
             assert "r restart" not in _screen_text(app)
 
     _run(scenario)
@@ -938,14 +877,24 @@ def test_p10_item_11_restart_after_finish_replays_once_and_keeps_one_freeze_line
         app = _p10_freeze_app(App)
         async with app.run_test(size=SIZE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower()
+                and bool(_p10_freeze_lines(app)),
+                "first replay settled",
+            )
             first = [p["event_type"] for p in app.payloads]
             assert len(runs) == 1
             await pilot.press("r")
             await _wait_until(
                 pilot, lambda: len(runs) == 2 and app.finished, "the second replay to finish"
             )
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower()
+                and bool(_p10_freeze_lines(app)),
+                "second replay settled",
+            )
             assert [p["event_type"] for p in app.payloads] == first
             text = _view(app, "#events")
             assert text.count("taint_flow") == 1 and text.count("agent_detected") == 1
@@ -1011,12 +960,16 @@ def test_p10_item_13_status_says_loading_with_the_file_name_until_the_load_ends(
         app = App(GIF_SAMPLE, speed=None)
         try:
             async with app.run_test(size=SIZE) as pilot:
-                await pilot.pause(0.5)
+                await _wait_for(
+                    pilot, lambda: "loading" in _view(app, "#status"), "loading status"
+                )
                 status = _view(app, "#status")
                 assert "loading" in status and GIF_SAMPLE.name in status
                 release.set()
                 await _wait_until(pilot, lambda: app.finished, "replay to finish")
-                await pilot.pause(0.3)
+                await _wait_for(
+                    pilot, lambda: "loading" not in _view(app, "#status"), "loading cleared"
+                )
                 assert "loading" not in _view(app, "#status")
         finally:
             release.set()

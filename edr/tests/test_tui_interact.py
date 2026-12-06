@@ -106,36 +106,50 @@ from locard.replaying import iter_replay, replay_pipeline
 from locard.report import Evidence
 from locard.snapshot import ActivityItem, NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import FRAME_VERSION, MAX_ACTIVITY_CHARS, FrameError, decode_frame, encode_frame
-from tests.test_activity_frame import _edited, _item, _line, _set_item
-from tests.test_activity_frame import _root as _codec_root
-from tests.test_activity_frame import _snap as _codec_snap
-from tests.test_tui import GIF_SAMPLE, SIZE, _app_class, _reference_at, _screen_text, _view, _wait_until
-from tests.test_tui_fill import _tree
-from tests.test_tui_live import NS, SCENARIO_TIMEOUT_S, T0, WAIT_S, Sensors, sensors  # noqa: F401
-from tests.test_tui_live import _run as _run_live
+from tests._tui_support import (
+    FROZEN,
+    GIF_SAMPLE,
+    NS,
+    RAW_CONTROL,
+    SCENARIO_TIMEOUT_S,
+    SIZE,
+    STORY,
+    T0,
+    WAIT_S,
+    Sensors,
+    _agents_row,
+    _app_class,
+    _cell_len,
+    _lframe,
+    _live_app,
+    _lroot,
+    _meter_line,
+    _moved,
+    _payload,
+    _reference_at,
+    _replay,
+    _run_live,
+    _run_live as _run,
+    _screen_text,
+    _show,
+    _shown,
+    _started,
+    _to_the_end,
+    _tree,
+    _view,
+    _views,
+    _wait_for,
+    _wait_until,
+    activity_item as _item,
+    activity_line as _line,
+    codec_root as _codec_root,
+    codec_snap as _codec_snap,
+    edited_frame as _edited,
+    sensors,  # noqa: F401
+    set_activity_item as _set_item,
+)
 
-FROZEN = 1e-6  # replay speed that leaves the clock where the last key put it
 LOWER, RAISE = "left_square_bracket", "right_square_bracket"
-STORY = (120, 32)
-RAW_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]")  # "\n" separates rows
-
-
-def _cell_len(text: str) -> int:
-    pytest.importorskip("textual")
-    from rich.cells import cell_len
-
-    return cell_len(text)
-
-
-def _views():
-    pytest.importorskip("textual")
-    from locard.tui import views
-
-    return views
-
-
-def _run(coro_fn) -> None:
-    asyncio.run(asyncio.wait_for(coro_fn(), SCENARIO_TIMEOUT_S))
 
 
 # ---------------------------------------------------------------- replay helpers
@@ -174,96 +188,11 @@ def _without_ids(payloads: list[dict]) -> list[dict]:
     return [{k: v for k, v in p.items() if k != "event_id"} for p in payloads]
 
 
-def _replay(**kwargs):
-    return _app_class()(GIF_SAMPLE, speed=kwargs.pop("speed", FROZEN), **kwargs)
-
-
-async def _started(pilot, app) -> None:
-    await _wait_until(
-        pilot, lambda: app.replay_clock_ns is not None and app.snapshot_ns == app.replay_clock_ns,
-        "replay started",
-    )
-
-
-async def _moved(pilot, app, before: int, *, forward: bool) -> None:
-    """Wait until a seek has landed: the clock moved and the snapshot caught up with it."""
-    def landed() -> bool:
-        clock = app.replay_clock_ns
-        return (
-            clock is not None and (clock > before if forward else clock < before)
-            and app.snapshot_ns == clock
-        )
-
-    await _wait_until(pilot, landed, "seek to land")
-
-
-async def _to_the_end(pilot, app) -> None:
-    """Two ``right`` presses, waiting for the first to land, then the clamp at the end."""
-    start = app.replay_clock_ns
-    await pilot.press("right")
-    await _moved(pilot, app, start, forward=True)
-    await pilot.press("right")
-    await _wait_until(pilot, lambda: app.finished and app.snapshot_ns == app.replay_clock_ns, "the end")
-
-
 async def _finish(pilot, app) -> None:
     await _wait_until(pilot, lambda: app.finished, "replay to finish")
-    await pilot.pause(0.2)
-
-
-def _shown(app, selector: str) -> bool:
-    return any(w.display and w.region.width > 0 and w.region.height > 0 for w in app.query(selector))
-
-
-def _meter_line(text: str) -> str:
-    return next(ln for ln in text.splitlines() if "│" in ln or "┿" in ln)
-
-
-def _agents_row(app, needle: str) -> int:
-    return next(i for i, line in enumerate(_view(app, "#agents").splitlines()) if needle in line)
-
-
-# ---------------------------------------------------------------- live helpers
-
-
-def _lroot(
-    identity: str = "claude", pid: int = 12616, total: float = 5.0, threshold: float = 10.0, *,
-    evidence=None, chain=None, ai_tool: str | None = "Claude Code", nodes=None, activity=(),
-) -> RootSnapshot:
-    key = ProcKey(pid, T0 - 5 * NS + pid)
-    if evidence is None:
-        evidence = (Evidence("taint", total, "customer export"),) if total else ()
-    return RootSnapshot(
-        key=key, identity=identity, chain=(identity,) if chain is None else tuple(chain),
-        ai_tool=ai_tool, total_bits=total, threshold_bits=threshold, evidence=tuple(evidence),
-        loop=None, nodes=(NodeSnapshot(key, None, identity),) if nodes is None else tuple(nodes),
-        activity=tuple(activity),
+    await _wait_for(
+        pilot, lambda: "replay finished" in _view(app, "#status").lower(), "replay finished status"
     )
-
-
-def _lframe(roots, at_s: float = 0.0, payloads=()) -> bytes:
-    snap = Snapshot(roots=tuple(roots), events=100, enrolled_roots=len(roots), live_roots=len(roots))
-    return encode_frame(T0 + int(at_s * NS), snap, list(payloads))
-
-
-def _payload(
-    kind: str, detail: str, process: str = "claude", *, action: str = "logged", domain: str = "api.example.com",
-) -> dict:
-    return {
-        "event_type": kind, "process": process, "domain": domain, "action_taken": action,
-        "evidence": [{"detector": "taint", "bits": 4.5, "detail": detail}],
-    }
-
-
-def _live_app(path: Path, **kwargs):
-    return _app_class()(attach=path, **kwargs)
-
-
-async def _show(pilot, app, sensor, roots, at_s: float, payloads=()) -> None:
-    """Send one frame and wait until the app has taken it."""
-    sensor.send(_lframe(roots, at_s, payloads))
-    await _wait_until(pilot, lambda: app.snapshot_ns == T0 + int(at_s * NS), "frame", WAIT_S)
-    await pilot.pause(0.1)
 
 
 def _bits_rows(text: str) -> dict[str, tuple[float, int]]:

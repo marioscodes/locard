@@ -14,9 +14,7 @@ from pathlib import Path
 
 import pytest
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = EDR_ROOT.parent
-SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+from tests._support import EDR_ROOT, REPO_ROOT, SAMPLE, wheel_path  # noqa: F401
 
 
 def _pyproject() -> dict:
@@ -43,34 +41,6 @@ def test_no_unused_extras():
     extras = _pyproject()["project"].get("optional-dependencies", {})
     for extra, reqs in extras.items():
         assert not any("matplotlib" in req.lower() for req in reqs), extra
-
-
-@pytest.fixture(scope="module")
-def wheel_path(tmp_path_factory) -> Path:
-    for module in ("setuptools", "wheel"):
-        if importlib.util.find_spec(module) is None:
-            pytest.skip(f"{module} is not importable: cannot build a wheel without network")
-    work = tmp_path_factory.mktemp("wheelbuild")
-    # Build from a copy so the build does not leave build/ or *.egg-info in the repo.
-    src = work / "edr"
-    shutil.copytree(
-        EDR_ROOT,
-        src,
-        ignore=shutil.ignore_patterns(
-            "recordings", "__pycache__", "build", "dist", "*.egg-info", ".pytest_cache"
-        ),
-    )
-    out = work / "wheels"
-    out.mkdir()
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation",
-         "--no-index", "-w", str(out), str(src)],
-        capture_output=True, text=True, cwd=work,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    wheels = list(out.glob("*.whl"))
-    assert len(wheels) == 1, wheels
-    return wheels[0]
 
 
 def test_wheel_contains_default_config(wheel_path):

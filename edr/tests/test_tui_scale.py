@@ -76,31 +76,50 @@ import pytest
 from rich.cells import cell_len
 from rich.text import Text
 
-from tests.test_tui import GIF_SAMPLE, _app_class, _p9_render, _screen_text, _view, _wait_until
-from tests.test_tui import _p10_freeze_app
-from tests.test_tui import _run as _run_plain
-from tests.test_tui_anim import GOLDEN, _normalised
-from tests.test_tui_fill import SPARK_ROW, _frame as _fill_frame, _live_app, _root, _spark_len
-from tests.test_tui_live import NS, SCENARIO_TIMEOUT_S, T0, WAIT_S, Sensors, sensors  # noqa: F401
-from tests.test_tui_live import _run
+from tests._tui_support import (
+    GIF_SAMPLE,
+    GOLDEN,
+    NS,
+    OVER_TIME_ROWS,
+    SCENARIO_TIMEOUT_S,
+    SPARK,
+    SPARK_ROW,
+    STORY,
+    T0,
+    WAIT_S,
+    WIDE,
+    Sensors,
+    _app_class,
+    _fill_frame,
+    _fill_root as _root,
+    _levels,
+    _live_app,
+    _meter_line,
+    _normalised,
+    _over_time_block,
+    _over_time_label,
+    _p9_render,
+    _p10_freeze_app,
+    _plot_width,
+    _rendered_lines_fit,
+    _run as _run_plain,
+    _run_live as _run,
+    _screen_text,
+    _spark_len,
+    _threshold_row,
+    _view,
+    _views,
+    _wait_for,
+    _wait_until,
+    sensors,  # noqa: F401
+)
 
-SPARK = "▁▂▃▄▅▆▇█"
 LABEL = 10
 FRAMES = 200  # more than TRACE_MAX_POINTS
 METER_CAP_COLUMNS = 100  # the meter is at most this wide above 100 columns
-STORY = (120, 32)
-WIDE = (200, 55)
-OVER_TIME_ROWS = {STORY: 3, WIDE: 4}
 
 
 # ---------------------------------------------------------------- helpers
-
-
-def _views():
-    pytest.importorskip("textual")
-    from locard.tui import views
-
-    return views
 
 
 def _app_constants():
@@ -108,37 +127,6 @@ def _app_constants():
     from locard.tui import app
 
     return app
-
-
-def _levels(rows: list[str], column: int) -> int:
-    """Height of one column of a chart, in 1/8 cells (blank column = 0)."""
-    total = 0
-    for row in reversed(rows):  # bottom first
-        char = row[column]
-        if char == "█":
-            total += 8
-        elif char in SPARK:
-            return total + SPARK.index(char) + 1
-        else:
-            return total
-    return total
-
-
-def _over_time_label(text: str) -> tuple[int, str]:
-    """(row index, text) of the ``Over time`` label row, which carries no plot."""
-    lines = text.splitlines()
-    index = next(i for i, ln in enumerate(lines) if ln.startswith("Over time"))
-    return index, lines[index]
-
-
-def _over_time_block(text: str) -> list[str]:
-    """The plot rows (top first) of the one chart: the rows under the ``Over time`` label row."""
-    lines = text.splitlines()
-    top = _over_time_label(text)[0] + 1
-    end = next((i for i in range(top, len(lines)) if lines[i].startswith("Launched")), len(lines))
-    while end > top and not lines[end - 1].strip():
-        end -= 1
-    return lines[top:end]
 
 
 def _is_braille(ch: str) -> bool:
@@ -162,33 +150,10 @@ def _chart_width(block: list[str]) -> int:
     return rightmost + 1
 
 
-def _plot_width(text: str) -> int:
-    """The plot is exactly as wide as the meter."""
-    return cell_len(_meter_line(text))
-
-
-def _threshold_row(block: list[str], width: int) -> int:
-    """Index (top first) of the one plot row that carries the threshold label."""
-    rows = [i for i, row in enumerate(block) if "┄" in row[width:]]
-    assert len(rows) == 1, block
-    return rows[0]
-
-
-def _meter_line(text: str) -> str:
-    return next(ln for ln in text.splitlines() if "│" in ln or "┿" in ln)
-
-
 async def _feed(sensor, pilot, count: int = FRAMES) -> None:
     for k in range(count):
         sensor.send(_fill_frame(_root(2.0 + (k % 5), loop_s=1.0 + (k % 3)), k * 0.1))
     await pilot.pause(0.1)
-
-
-def _rendered_lines_fit(app) -> None:
-    for selector in ("#agents", "#evidence", "#events", "#sensor", "#status"):
-        widget = app.query_one(selector)
-        for line in _view(app, selector).splitlines():
-            assert cell_len(line) <= widget.size.width, (selector, line)
 
 
 def _no_overlap(app, size: tuple[int, int]) -> None:
@@ -304,7 +269,12 @@ def test_1_golden_screen_at_100x30_still_matches() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(1.0)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower()
+                and "agent_detected" in _view(app, "#events"),
+                "golden screen settled",
+            )
             parts = {n: _view(app, n) for n in ("#agents", "#evidence", "#events", "#status")}
         assert _normalised(parts) == GOLDEN.read_text(encoding="utf-8")
 
@@ -322,7 +292,12 @@ def test_2_replay_evidence_follows_the_round_3_design(size: tuple[int, int]) -> 
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=size) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(1.0)
+            await _wait_for(
+                pilot,
+                lambda: "25.2 of 10.0 bits" in _view(app, "#evidence")
+                and "replay finished" in _view(app, "#status").lower(),
+                "story screen settled",
+            )
             _check_story_screen(app, size)
             text = _view(app, "#evidence")
             assert "25.2 of 10.0 bits" in text.splitlines()[0]
@@ -348,7 +323,12 @@ def test_2_meter_is_capped_and_the_chart_may_be_wider_at_200x55() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=WIDE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(1.0)
+            await _wait_for(
+                pilot,
+                lambda: "Over time" in _view(app, "#evidence")
+                and "replay finished" in _view(app, "#status").lower(),
+                "wide replay settled",
+            )
             text = _view(app, "#evidence")
             assert app.query_one("#evidence").size.width > METER_CAP_COLUMNS + 20
             assert cell_len(_meter_line(text)) == METER_CAP_COLUMNS
@@ -375,7 +355,7 @@ def test_2_live_at_200x55_meter_and_chart_follow_the_round_3_rules(sensors) -> N
                 "wide chart full",
                 WAIT_S,
             )
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: "live" in _view(app, "#status"), "live status")
             _check_wide_live(app)
 
     _run(scenario)
@@ -391,7 +371,12 @@ def test_2_live_at_120x32_is_the_same_design_with_the_sensor_in_the_footer(senso
             await _wait_until(
                 pilot, lambda: "Over time" in _view(app, "#evidence"), "evidence", WAIT_S
             )
-            await pilot.pause(0.3)
+            await _wait_for(
+                pilot,
+                lambda: re.search(r"\d+ events/s", _view(app, "#status")) is not None
+                and re.search(r"\b1 root\b", _view(app, "#status")) is not None,
+                "footer sensor status",
+            )
             _check_story_screen(app, STORY)
             assert not app.query_one("#sensor").display
             status = _view(app, "#status")
@@ -410,7 +395,13 @@ def test_2_each_detector_label_appears_once_with_its_detail_on_one_line_under_it
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=size) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(1.0)
+            await _wait_for(
+                pilot,
+                lambda: "agent loop" in _view(app, "#evidence")
+                and "taint" in _view(app, "#evidence")
+                and "Over time" in _view(app, "#evidence"),
+                "detector breakdown settled",
+            )
             text = _view(app, "#evidence")
             lines = text.splitlines()
             # Each detector gets its own left-aligned breakdown row with marker, bits, %, and detail.
@@ -736,7 +727,12 @@ def test_7_freeze_row_says_it_came_before_detection(size: tuple[int, int]) -> No
         app = _p10_freeze_app(App)
         async with app.run_test(size=size) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "taint flow" in _view(app, "#events")
+                and "agent detected" in _view(app, "#events"),
+                "freeze story settled",
+            )
             lines = _view(app, "#events").splitlines()
             taint = next(i for i, ln in enumerate(lines) if "taint flow" in ln)
             assert "blocked" in lines[taint]  # not logged: the action is shown
@@ -760,7 +756,12 @@ def test_7_at_100x30_sent_keeps_the_old_lines() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "taint_flow" in _view(app, "#events")
+                and "agent_detected" in _view(app, "#events"),
+                "narrow sent settled",
+            )
             assert app.query_one("#sent").size.width < 100
             text = _view(app, "#sent-title") + "\n" + _view(app, "#events")
             assert not all(n in text for n in ("time", "process", "tool", "action", "detail"))
@@ -807,7 +808,12 @@ def test_8_replay_at_200x55_is_the_compact_panel_in_a_wider_box() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=WIDE) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "max speed" in _view(app, "#sensor")
+                and "replay finished" in _view(app, "#status").lower(),
+                "compact sensor settled",
+            )
             text = _view(app, "#sensor")
             _check_compact_sensor(text)
             assert re.search(r"replay\s+max speed", text), text
@@ -827,7 +833,13 @@ def test_8_at_120x32_the_sensor_is_folded_into_the_footer() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=STORY) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: not app.query_one("#sensor").display
+                and re.search(r"\d+ events/s", _view(app, "#status")) is not None
+                and re.search(r"\b1 root\b", _view(app, "#status")) is not None,
+                "folded sensor settled",
+            )
             assert not app.query_one("#sensor").display
             status = _view(app, "#status")
             assert re.search(r"\d+ events/s", status), status
@@ -845,7 +857,12 @@ def test_8_at_100x30_the_sensor_panel_is_todays_panel() -> None:
         app = App(GIF_SAMPLE, speed=None, animate=False)
         async with app.run_test(size=(100, 30)) as pilot:
             await _wait_until(pilot, lambda: app.finished, "replay to finish")
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "replay finished" in _view(app, "#status").lower()
+                and app.query_one("#sensor").region.height == 4,
+                "narrow sensor settled",
+            )
             text = _view(app, "#sensor")
             for word in ("payloads", "findings", "uptime"):
                 assert word not in text
@@ -876,7 +893,7 @@ def test_9_live_at_200x55_follows_the_size_rules(sensors) -> None:  # noqa: F811
                 "wide chart full",
                 WAIT_S,
             )
-            await pilot.pause(0.3)
+            await _wait_for(pilot, lambda: "frames" in _view(app, "#sensor"), "live sensor settled")
             _check_story_screen(app, WIDE)
             _check_wide_live(app)
             assert "frames" in _view(app, "#sensor") and "replay" not in _view(app, "#sensor")
@@ -905,7 +922,12 @@ def test_9_resize_from_200x55_to_80x24_and_back_does_not_crash(sensors) -> None:
             _check_wide_live(app)
 
             await pilot.resize_terminal(80, 24)
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "Over time" not in _view(app, "#evidence")
+                and app.query_one("#agent-column").region.width == 26,
+                "80x24 layout",
+            )
             assert app.is_running
             text = _screen_text(app)
             for needle in ("Evidence", "Sent", "Sensor", "live", "q quit"):
@@ -919,13 +941,23 @@ def test_9_resize_from_200x55_to_80x24_and_back_does_not_crash(sensors) -> None:
             assert all(cell_len(line) <= 80 for line in screen_lines)
 
             await pilot.resize_terminal(*STORY)
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: "Over time" in _view(app, "#evidence")
+                and not app.query_one("#sensor").display,
+                "story layout",
+            )
             assert app.is_running
             _check_story_screen(app, STORY)
             assert not app.query_one("#sensor").display
 
             await pilot.resize_terminal(*WIDE)
-            await pilot.pause(0.5)
+            await _wait_for(
+                pilot,
+                lambda: app.query_one("#sensor").display
+                and "Over time" in _view(app, "#evidence"),
+                "wide layout",
+            )
             assert app.is_running
             _check_story_screen(app, WIDE)
             _check_wide_live(app)
