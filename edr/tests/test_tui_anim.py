@@ -152,7 +152,25 @@ def _two_detector_root(loop_bits: float, taint_bits: float, threshold: float = 1
 
 
 def _meter(text: str) -> str:
-    return next(line for line in text.splitlines() if "│" in line)
+    return next(line for line in text.splitlines() if "│" in line or "┿" in line)
+
+
+def _meter_cell_styles(rendered: tuple[str, tuple[tuple[int, int, str], ...]]) -> list[tuple[str, str]]:
+    """Return (char, style) for every cell of the meter line."""
+    plain, spans = rendered
+    offset = 0
+    for line in plain.splitlines(keepends=True):
+        stripped = line.rstrip("\n")
+        if "│" in stripped or "┿" in stripped:
+            styles = [""] * len(stripped)
+            for start, end, style in spans:
+                lo = max(start, offset) - offset
+                hi = min(end, offset + len(stripped)) - offset
+                for i in range(lo, hi):
+                    styles[i] = style
+            return list(zip(stripped, styles))
+        offset += len(line)
+    raise AssertionError("meter line not found")
 
 
 # ---------------------------------------------------------------- 1: threshold crossing flash
@@ -161,28 +179,27 @@ def _meter(text: str) -> str:
 def test_l6_item_1_constants_are_the_card_durations() -> None:
     from locard.tui.views import CROSS_FLASH_S, FADE_IN_S, FREEZE_SHIMMER_S
 
-    assert CROSS_FLASH_S == pytest.approx(0.6)
-    assert FADE_IN_S == pytest.approx(0.3)
-    assert FREEZE_SHIMMER_S == pytest.approx(0.5)
+    assert CROSS_FLASH_S == pytest.approx(0.75)
+    assert FADE_IN_S == pytest.approx(0.35)
+    assert FREEZE_SHIMMER_S == pytest.approx(0.6)
 
 
 def test_l6_item_1_flash_phase_is_on_off_on_off_then_steady() -> None:
-    from locard.tui.views import CROSS_FLASH_S, flash_phase
+    from locard.tui.views import CROSS_FLASH_S, crossing_pulse, flash_phase
 
-    assert flash_phase(0.0) == "on"
-    assert flash_phase(0.14) == "on"
-    assert flash_phase(0.15) == "off"
-    assert flash_phase(0.29) == "off"
-    assert flash_phase(0.3) == "on"
-    assert flash_phase(0.44) == "on"
-    assert flash_phase(0.45) == "off"
-    assert flash_phase(0.59) == "off"
+    assert flash_phase(0.0) == "active"
+    assert flash_phase(0.15) == "active"
+    assert flash_phase(CROSS_FLASH_S / 2) == "active"
+    assert flash_phase(CROSS_FLASH_S - 0.01) == "active"
     assert flash_phase(CROSS_FLASH_S) == "steady"
     assert flash_phase(100.0) == "steady"
+    assert crossing_pulse(0.0) == pytest.approx(1.0)
+    assert 0.0 < crossing_pulse(CROSS_FLASH_S / 2) < 1.0
+    assert crossing_pulse(CROSS_FLASH_S) == 0.0
 
 
 def test_l6_item_1_crossing_starts_the_flash_for_that_root_at_the_observed_time() -> None:
-    from locard.tui.views import RowAnimations
+    from locard.tui.views import CROSS_FLASH_S, RowAnimations
 
     anim = RowAnimations()
     low, high = _rows_of(2.0), _rows_of(12.0)
@@ -190,8 +207,8 @@ def test_l6_item_1_crossing_starts_the_flash_for_that_root_at_the_observed_time(
     anim.observe([low], 0.0)
     assert anim.flash(key, 0.0) == "none"
     anim.observe([high], 5.0)
-    assert [anim.flash(key, 5.0 + dt) for dt in (0.0, 0.15, 0.3, 0.6, 50.0)] == [
-        "on", "off", "on", "steady", "steady",
+    assert [anim.flash(key, 5.0 + dt) for dt in (0.0, 0.15, 0.3, CROSS_FLASH_S, 50.0)] == [
+        "active", "active", "active", "steady", "steady",
     ]
     assert anim.flash(ProcKey(999, 1), 5.0) == "none"  # an unknown root never flashes
 
@@ -213,7 +230,7 @@ def test_l6_item_1_crossing_is_detected_once_per_root_and_a_restart_flashes_agai
     anim.observe([low], 20.0)
     assert anim.flash(key, 20.0) == "none"
     anim.observe([high], 21.0)
-    assert anim.flash(key, 21.0) == "on"
+    assert anim.flash(key, 21.0) == "active"
 
 
 def test_l6_item_1_a_root_already_over_the_threshold_at_the_first_frame_does_not_flash() -> None:
@@ -332,10 +349,9 @@ def test_l6_item_3_new_segment_starts_from_zero_and_removed_ones_are_dropped() -
 
 
 def test_l6_item_3_bar_draws_each_segment_from_its_shown_bits() -> None:
-    from locard.tui.views import SOLID, evidence_text
+    from locard.tui.views import METER_FULL, METER_HALF, evidence_text
 
-    root = _two_detector_root(8.0, 6.0)  # total 14 over a threshold of 10: crossed, solid glyphs
-    loop_glyph, taint_glyph = SOLID[0], SOLID[1]
+    root = _two_detector_root(8.0, 6.0)  # total 14 over a threshold of 10: crossed
     full, default, zero, half = _render(
         lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "taint": 6.0}),
         lambda w: evidence_text(w, root, [], 0),
@@ -343,8 +359,18 @@ def test_l6_item_3_bar_draws_each_segment_from_its_shown_bits() -> None:
         lambda w: evidence_text(w, root, [], 0, shown_segments={"agent_loop": 8.0, "taint": 3.0}),
     )
     assert full == default  # at the target the bar is today's bar
+    bar_chars = (METER_FULL, METER_HALF)
+    full_filled = [style for ch, style in _meter_cell_styles(full) if ch in bar_chars]
+    loop_style = full_filled[0]
+    taint_styles = [s for s in full_filled if s != loop_style]
+    assert taint_styles, "taint segment should have a distinct style from agent_loop"
+    taint_style = taint_styles[0]
     counts = [
-        (_meter(t[0]).count(loop_glyph), _meter(t[0]).count(taint_glyph)) for t in (zero, half, full)
+        (
+            sum(1 for ch, s in _meter_cell_styles(t) if ch in bar_chars and s == loop_style),
+            sum(1 for ch, s in _meter_cell_styles(t) if ch in bar_chars and s == taint_style),
+        )
+        for t in (zero, half, full)
     ]
     assert counts[0][1] == 0 and counts[0][0] > 0  # new segment: nothing drawn yet
     assert 0 < counts[1][1] < counts[2][1]  # grows

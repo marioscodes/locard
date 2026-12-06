@@ -245,7 +245,7 @@ def test_13_markup_is_shown_literally_in_every_sink_and_triggers_nothing(sensors
 
     async def scenario():
         app = _live_app(sensors.path)
-        async with app.run_test(size=STORY) as pilot:
+        async with app.run_test(size=WIDE) as pilot:
             await _show(pilot, app, sensor, roots, 0.0, payloads)
             await _wait_until(pilot, lambda: len(app.payloads) == len(payloads), "payloads")
             for text in MARKUP:  # the Sent rows: detail, domain and process

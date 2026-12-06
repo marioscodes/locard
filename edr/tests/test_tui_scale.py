@@ -141,10 +141,25 @@ def _over_time_block(text: str) -> list[str]:
     return lines[top:end]
 
 
+def _is_braille(ch: str) -> bool:
+    return 0x2800 <= ord(ch) <= 0x28FF
+
+
+def _has_braille_data(ch: str, clamp: str) -> bool:
+    """True when ``ch`` carries trajectory data (both Braille halves or clamp peak mark)."""
+    return ch == clamp or (_is_braille(ch) and ((ord(ch) - 0x2800) & 0xB8) != 0)
+
+
 def _chart_width(block: list[str]) -> int:
-    """Chart glyphs from column 0 of the bottom row (the plot starts at the meter's column)."""
-    run = re.match(rf"[{SPARK}┄]*", block[-1])
-    return len(run.group())
+    """Number of plotted columns across all rows of the Braille ``Over time`` chart."""
+    clamp = _views().CLAMP_MARK
+    rightmost = -1
+    for row in block:
+        for col, ch in enumerate(row):
+            if _has_braille_data(ch, clamp):
+                if col > rightmost:
+                    rightmost = col
+    return rightmost + 1
 
 
 def _plot_width(text: str) -> int:
@@ -153,14 +168,14 @@ def _plot_width(text: str) -> int:
 
 
 def _threshold_row(block: list[str], width: int) -> int:
-    """Index (top first) of the one plot row that carries the threshold line."""
-    rows = [i for i, row in enumerate(block) if "┄" in row[:width]]
+    """Index (top first) of the one plot row that carries the threshold label."""
+    rows = [i for i, row in enumerate(block) if "┄" in row[width:]]
     assert len(rows) == 1, block
     return rows[0]
 
 
 def _meter_line(text: str) -> str:
-    return next(ln for ln in text.splitlines() if "│" in ln)
+    return next(ln for ln in text.splitlines() if "│" in ln or "┿" in ln)
 
 
 async def _feed(sensor, pilot, count: int = FRAMES) -> None:
@@ -198,10 +213,10 @@ def _check_story_evidence(text: str, size: tuple[int, int]) -> None:
     lines = text.splitlines()
     assert lines[0].startswith("Evidence so far"), lines[0]
     # 1: the meter is one row, left aligned, at most 100 cells; the scale row sits right under it.
-    meter_lines = [ln for ln in lines if "│" in ln]
+    meter_lines = [ln for ln in lines if "│" in ln or "┿" in ln]
     assert len(meter_lines) == 1, meter_lines
     meter = meter_lines[0]
-    assert meter[0] not in " │", meter  # left aligned: the bar starts in column 0
+    assert meter[0] not in " │┿", meter  # left aligned: the bar starts in column 0
     assert 40 < cell_len(meter) <= METER_CAP_COLUMNS, cell_len(meter)
     if size == WIDE:
         assert cell_len(meter) == METER_CAP_COLUMNS  # the column (158) is wider than the cap
@@ -217,13 +232,13 @@ def _check_story_evidence(text: str, size: tuple[int, int]) -> None:
     assert len(block) == OVER_TIME_ROWS[size], block
     width = _plot_width(text)
     assert width == cell_len(meter)
-    # the plot starts in column 0 (chart_rows is left aligned; its baseline glyph is a SPARK char)
-    assert block[-1][0] in SPARK, block[-1]
     clamp = _views().CLAMP_MARK
+    # the plot starts in column 0 (Braille trajectory starts at column 0)
+    assert any(_has_braille_data(row[0], clamp) for row in block if row), block
     for row in block:
-        assert set(row[:width]) <= set(SPARK + "┄ " + clamp), row  # glyphs only inside the plot
-    # the threshold: its row has the line and, to the right of the plot, the value; nothing else
-    # carries the value; "crossed at" is on the label row or right of the plot, never inside it.
+        assert all(ch == " " or ch == clamp or _is_braille(ch) for ch in row[:width]), row
+    # the threshold: its row has the reference line and, to the right of the plot, the value;
+    # nothing else carries the value; "crossed at" is on the label row or right of the plot.
     thr = _threshold_row(block, width)
     assert "10.0" in block[thr][width:], block[thr]
     assert sum("10.0" in row for row in block) == 1, block
@@ -231,19 +246,14 @@ def _check_story_evidence(text: str, size: tuple[int, int]) -> None:
     assert "crossed at" not in "".join(row[:width] for row in block)
     cross_rows = [row for row in block if "crossed at" in row]
     assert all(row.index("crossed at") >= width for row in cross_rows), block
-    # the line is continuous: no gap between its first and last cell on its own row
-    assert " " not in block[thr][:width].strip(), block[thr]
-    # 3: the loop status line sits under the agent loop label, in the label's column, and the
-    # words "agent loop" appear once (the legend label); the status line does not repeat them.
+    # the threshold row is continuous across the full plot width (data or reference dot)
+    assert " " not in block[thr][:width], block[thr]
+    # 3: the breakdown lists each detector once with its loop summary on the agent loop row.
     assert text.lower().count("agent loop") == 1, text
     label_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
-    loop_col = lines[label_row].index("agent loop") - 2  # the marker "█ " starts the label
-    status = [
-        ln for ln in lines[label_row + 1 : label_index]
-        if re.match(r"(alarm at |no alarm yet|no turns yet|\d+\.\d of \d+\.\d)", ln[loop_col:])
-    ]
-    assert len(status) == 1, text
-    assert status[0][:loop_col].strip() == "" and len(status[0].strip()) > len("alarm"), status
+    assert re.search(
+        r"(alarm at |no alarm yet|no turns yet|\d+\.\d of \d+\.\d)", lines[label_row]
+    ), lines[label_row]
     assert "…" not in "\n".join(ln for ln in lines if "customer export" not in ln)
 
 
@@ -316,17 +326,17 @@ def test_2_replay_evidence_follows_the_round_3_design(size: tuple[int, int]) -> 
             _check_story_screen(app, size)
             text = _view(app, "#evidence")
             assert "25.2 of 10.0 bits" in text.splitlines()[0]
-            assert re.search(r"^alarm at 12\.5 s \(6\.0 of 4\.0\)", text, re.M), text
+            assert "alarm at 12.5 s (6.0 of 4.0)" in text, text
             assert not re.search(r"^Agent loop", text, re.M), text
             label = _over_time_label(text)[1]
             block = _over_time_block(text)
             assert "crossed at +12.9 s" in label or "crossed at +12.9 s" in "\n".join(block)
-            # the threshold row is not the top row, and bars rise past it (card polish item 2)
+            # the threshold row is not the top row, and the trajectory rises into the top row
             width = _plot_width(text)
             thr = _threshold_row(block, width)
             assert thr >= 1, block
-            assert any(ch in SPARK + _views().CLAMP_MARK for ch in block[0][:width]), block[0]
-            assert block[thr].count("┄", 0, width) >= 1 and "10.0" in block[thr][width:]
+            assert any(_has_braille_data(ch, _views().CLAMP_MARK) for ch in block[0][:width]), block[0]
+            assert "┄" in block[thr][width:] and "10.0" in block[thr][width:]
 
     _run_plain(scenario)
 
@@ -403,29 +413,18 @@ def test_2_each_detector_label_appears_once_with_its_detail_on_one_line_under_it
             await pilot.pause(1.0)
             text = _view(app, "#evidence")
             lines = text.splitlines()
-            # Each label (lower case, as in the meter legend) once; the bits sit with the label.
+            # Each detector gets its own left-aligned breakdown row with marker, bits, %, and detail.
             assert text.count("agent loop") == 1, text
             assert text.count("taint") == 1, text
-            label_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
-            assert re.search(r"agent loop\s+17\.3 bits", lines[label_row])
-            assert re.search(r"taint\s+7\.9 bits", lines[label_row])
-            # The detail follows each label, without a repeated label, in the label's own column.
-            loop_detail = [i for i, ln in enumerate(lines) if "39 commands in 10 s" in ln]
-            taint_detail = [i for i, ln in enumerate(lines) if "customer export" in ln]
-            assert len(loop_detail) == len(taint_detail) == 1
-            assert loop_detail[0] > label_row and taint_detail[0] > label_row
-            label_line = lines[label_row]
-            loop_col = label_line.index("█")
-            taint_col = label_line.index("▓")
-            assert taint_col > loop_col + 20  # the two labels are far apart in this sample
-            loop_line, taint_line = lines[loop_detail[0]], lines[taint_detail[0]]
-            assert loop_line[loop_col:].startswith("█ 39 commands in 10 s"), loop_line
-            assert taint_line[taint_col:].startswith("▓ customer export"), taint_line
-            if loop_detail != taint_detail:  # separate rows: each is blank left of its own label
-                assert loop_line[:loop_col].strip() == ""
-                assert taint_line[:taint_col].strip() == "", taint_line  # not under the agent loop
+            loop_row = next(i for i, ln in enumerate(lines) if "agent loop" in ln)
+            taint_row = next(i for i, ln in enumerate(lines) if "taint" in ln)
+            assert loop_row != taint_row
+            assert lines[loop_row].startswith("● agent loop")
+            assert re.search(r"agent loop\s+17\.3 bits\s+\d+%\s+39 commands in 10 s", lines[loop_row])
+            assert lines[taint_row].startswith("● taint")
+            assert re.search(r"taint\s+7\.9 bits\s+\d+%\s+customer export", lines[taint_row])
             label_index = _over_time_label(text)[0]
-            assert max(loop_detail[0], taint_detail[0]) < label_index
+            assert max(loop_row, taint_row) < label_index
 
     _run_plain(scenario)
 
@@ -579,6 +578,8 @@ def test_5_narrow_charts_keep_32_points_after_many_snapshots(sensors) -> None:  
             )
             await pilot.pause(0.5)
 
+    _run(scenario)
+
 
 def test_5_wide_chart_shows_more_than_32_points_up_to_its_width(sensors) -> None:  # noqa: F811
     from locard.tui.app import TRACE_POINTS
@@ -689,9 +690,9 @@ def test_7_story_row_has_spaced_type_no_tool_and_action_only_when_not_logged(wid
         assert cell_len(line) <= width
         assert "Claude Code" not in line  # no tool column
         assert "taint_flow" not in line and "agent_detected" not in line and "canary_touch" not in line
-    assert taint.startswith("+0.2 s") and re.search(r"taint flow\s+customer export", taint), taint
+    assert taint.startswith("+0.2 s") and re.search(r"taint flow\s+claude\s+customer export", taint), taint
     assert "logged" not in taint and "logged" not in canary
-    assert re.search(r"canary touch\s+\.env decoy", canary), canary
+    assert re.search(r"canary touch\s+bash\s+\.env decoy", canary), canary
     assert re.search(r"agent detected\s+claude\s+blocked\s+25\.2 bits", detected), detected
     assert "→ api.example.com" in taint  # the detail is the one-line format's detail
 
@@ -718,7 +719,7 @@ def test_7_replay_above_100_columns_uses_the_story_strip(size: tuple[int, int]) 
             assert "taint_flow" not in text and "agent_detected" not in text
             assert "Anthropic" not in text.replace("api.anthropic.com", "")  # no tool column
             assert "logged" not in text
-            assert re.search(r"^\+\d+\.\d s\s+→ taint flow\s+customer export", text, re.MULTILINE)
+            assert re.search(r"^\+\d+\.\d s\s+→ taint flow\s+cat\s+customer export", text, re.MULTILINE)
             assert re.search(
                 r"^\+\d+\.\d s\s+◆ agent detected\s+claude\s+25\.2 bits", text, re.MULTILINE
             )

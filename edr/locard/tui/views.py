@@ -18,7 +18,14 @@ from textual.widgets import RichLog, Static
 
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
-from locard.snapshot import ActivityItem, MAX_SNAPSHOT_NODES, NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import (
+    ActivityItem,
+    MAX_SNAPSHOT_NODES,
+    NodeSnapshot,
+    RootSnapshot,
+    Snapshot,
+    escape_unsafe_text,
+)
 from locard.sources import NS_PER_S
 
 # L6b keeps the T1c minimums and sets the large-terminal breakpoints.
@@ -87,21 +94,9 @@ EVENT_MARKS = {
     "freeze": "⏸",
 }
 EVENT_FILTERS = ("all", "agent_detected", "taint_flow", "canary_touch", "local_model")
-_UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
-
-
 def display_safe(text: str) -> str:
     """Keep terminal controls and surrogate code points visible on one line."""
-    def escape(match: re.Match[str]) -> str:
-        char = match[0]
-        if char in "\n\r\t":
-            return {"\n": r"\n", "\r": r"\r", "\t": r"\t"}[char]
-        code = ord(char)
-        if 0xDC80 <= code <= 0xDCFF:  # Python's surrogateescape byte mapping.
-            code -= 0xDC00
-        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
-
-    return _UNSAFE.sub(escape, text)
+    return escape_unsafe_text(text)
 
 
 def would_detect_at(
