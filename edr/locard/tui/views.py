@@ -55,6 +55,14 @@ APP_FLASH_S = 0.8
 FADE_IN_S = 0.3
 FREEZE_SHIMMER_S = 0.5
 SPARK_SCROLL_S = 0.25
+# L9 fixed Over time chart scale, idle display defaults, and top-down tree reveal pacing.
+CHART_SCALE_FACTOR = 1.5  # Threshold sits at 2/3 of the plot height; never rescales at crossing.
+CLAMP_MARK = "▴"  # Single-cell peak marker for values above CHART_SCALE_FACTOR * threshold.
+REVEAL_MAX_S = 0.5  # Cap on initial root tree reveal duration (design choice; tune on 1x).
+REVEAL_ROW_S = 0.03  # Per-row reveal step (design choice; tune on 1x).
+IDLE_THRESHOLD_BITS = 10.0  # Default meter scale when no enrolled root supplies a threshold.
+IDLE_HEADLINE = "Watching — no AI agent yet"
+NOTHING_SENT = "nothing sent yet"
 EVENT_MARKS = {
     "taint_flow": "→",
     "agent_detected": "◆",
@@ -102,7 +110,7 @@ def search_matches(roots: Iterable[RootSnapshot], query: str) -> list[ProcKey]:
 
 def feed_row(item: ActivityItem, first_ns: int, width: int, signal: Style | None = None) -> Text:
     elapsed = (item.ts_ns - first_ns) / NS_PER_S
-    row = Text(f"{elapsed:+.1f} s  {display_safe(item.kind)}  {display_safe(item.text)}")
+    row = Text(f"{elapsed:+.1f} s  {display_safe(item.kind):<7}  {display_safe(item.text)}")
     if item.label is not None:
         row.append(f"  {display_safe(item.label)}", signal)
     row.truncate(width, overflow="ellipsis")
@@ -155,18 +163,50 @@ def chart_rows(
         base = row * len(SPARK)
         cells = []
         for value in levels:
-            if (
-                mark_level is not None
-                and mark_level // len(SPARK) == row
-                and value < mark_level
-            ):
-                cells.append("┄")
-            elif value < base:
-                cells.append(" ")
+            on_mark = mark_level is not None and mark_level // len(SPARK) == row
+            if value < base or (on_mark and value == 0 and mark_level > 0):
+                cells.append("┄" if on_mark else " ")
             else:
                 cells.append(SPARK[min(value - base, len(SPARK) - 1)])
         chart.append("".join(cells))
     return chart
+
+
+def story_chart(
+    values: Sequence[float], width: int, rows: int, threshold: float,
+) -> tuple[list[str], int]:
+    """Draw the fixed-scale Over time chart (top = 1.5 x threshold) and return its threshold row."""
+    scale = CHART_SCALE_FACTOR * threshold
+    window = list(values)[-width:] if width > 0 else []
+    chart = chart_rows(window, width, rows, scale, mark=threshold)
+    if rows > 0 and scale > 0 and window:
+        top = list(chart[0])
+        for index, value in enumerate(window):
+            if value > scale:
+                top[index] = CLAMP_MARK
+        chart[0] = "".join(top)
+    if rows > 1 and scale > 0:
+        mark_level = round(min(1.0, max(0.0, threshold / scale)) * (rows * len(SPARK) - 1))
+        thr_row = rows - 1 - mark_level // len(SPARK)
+    else:
+        thr_row = 0
+    return chart, thr_row
+
+
+def reveal_duration(rows: int) -> float:
+    return min(REVEAL_MAX_S, REVEAL_ROW_S * max(0, rows))
+
+
+def reveal_rows(total: int, elapsed_s: float) -> int:
+    """Return how many top-down tree rows are visible elapsed_s after a root first appears."""
+    if total <= 0:
+        return 0
+    if elapsed_s <= 0:
+        return 1
+    duration = reveal_duration(total)
+    if elapsed_s >= duration:
+        return total
+    return 1 + int((elapsed_s / duration) * (total - 1))
 
 
 def flash_phase(elapsed_s: float) -> str:
@@ -222,6 +262,7 @@ class RowAnimations:
         self._fading: dict[ProcKey, float] = {}
         self._flashing: dict[ProcKey, float] = {}
         self._frozen: dict[ProcKey, float] = {}
+        self._revealing: dict[ProcKey, tuple[float, float]] = {}
 
     def observe(
         self, roots: Iterable[RootSnapshot], now_s: float, frozen: Iterable[ProcKey] = (),
@@ -232,13 +273,22 @@ class RowAnimations:
         self._flashing = {
             key: start for key, start in self._flashing.items() if now_s < start + self._flash_s
         }
+        self._revealing = {
+            key: (start, dur)
+            for key, (start, dur) in self._revealing.items()
+            if now_s < start + dur
+        }
         for root in roots:
             key = root.key
             if key not in self._seen:
                 first_root = not self._seen
                 self._seen.add(key)
-                if self._animate and not self._baseline and (not self._fade_first_only or first_root):
-                    self._fading[key] = now_s
+                if self._animate and not self._baseline:
+                    if not self._fade_first_only or first_root:
+                        self._fading[key] = now_s
+                    child_count = max(0, len(root.nodes) - 1)
+                    if child_count > 1:
+                        self._revealing[key] = (now_s, reveal_duration(child_count))
             if root.total_bits >= root.threshold_bits and key not in self._detected:
                 self._detected.add(key)
                 if self._animate and not self._baseline:
@@ -267,11 +317,22 @@ class RowAnimations:
             return None
         return shimmer_column(now_s - start, width)
 
+    def reveal_limit(self, key: ProcKey, total: int, now_s: float) -> int | None:
+        entry = self._revealing.get(key)
+        if not self._animate or entry is None or total <= 1:
+            return None
+        start, _ = entry
+        elapsed = now_s - start
+        if elapsed >= reveal_duration(total):
+            return None
+        return reveal_rows(total, elapsed)
+
     def active(self, now_s: float) -> bool:
         return self._animate and (
             any(now_s < start + FADE_IN_S for start in self._fading.values())
             or any(now_s < start + self._flash_s for start in self._flashing.values())
             or any(now_s < start + FREEZE_SHIMMER_S for start in self._frozen.values())
+            or any(now_s < start + dur for start, dur in self._revealing.values())
         )
 
 
@@ -356,6 +417,11 @@ def agents_text(
         if len(rows) > limit:
             limit = max(0, limit - 1)
         visible = rows[:limit]
+        hidden = len(root.nodes) - 1 - sum(counts.values()) - sum(count for _, _, count in visible)
+        if anim is not None:
+            shown = anim.reveal_limit(root.key, len(visible), now_s)
+            if shown is not None:
+                visible = visible[:shown]
         frozen_path = _ancestors_of(root.nodes, frozen)
         for node, branch, count in visible:
             if row_keys is not None:
@@ -376,7 +442,6 @@ def agents_text(
                     text, branch + name + suffix, start, trace, anim, node.key,
                     now_s, widget.size.width,
                 )
-        hidden = len(root.nodes) - 1 - sum(counts.values()) - sum(count for _, _, count in visible)
         if hidden > 0:
             row += 1
             overflow = f"  +{hidden} more"
@@ -751,21 +816,23 @@ def evidence_text(
     pane_rows: int = 0,
     story: bool = False,
     terminal_rows: int = 0,
+    events: int = 0,
+    events_s: float = 0.0,
+    event_rates: Iterable[float] = (),
 ) -> Text:
     quiet = widget.get_component_rich_style("quiet")
     rule = widget.get_component_rich_style("rule")
     signal = widget.get_component_rich_style("signal")
+    trace = widget.get_component_rich_style("trace")
+    column_width = widget.size.width
+    if root is None:
+        return _idle_evidence_text(
+            column_width, story, events, events_s, event_rates, quiet, rule, trace, signal,
+        )
+
     title = "Evidence so far" if story else "Evidence"
     text = Text(title, no_wrap=True, overflow="ellipsis")
     text.stylize(quiet)
-    if root is None:
-        if story:
-            text.append("\n\n")
-            text.append("· agent loop\n", quiet)
-            text.append(_loop_summary_line(None, first_ns, quiet, signal))
-        else:
-            text.append(f"\n\n{LOOP_LABEL}no turns yet", quiet)
-        return text
 
     total, threshold = root.total_bits, root.threshold_bits
     ratio = total / threshold if threshold > 0 else 0
@@ -780,7 +847,6 @@ def evidence_text(
 
     bits = evidence_segments(root)
     glyphs = {detector: SOLID[i] if crossed else "░" for i, detector in enumerate(bits)}
-    column_width = widget.size.width
     if story:
         # Reserve room to the right of the plot for the threshold label, and one cell for "│".
         thr_suffix_len = len(f"  ┄ {threshold:.1f}")
@@ -912,7 +978,63 @@ def _sparkline(
     return text
 
 
-def _style_chart_row(row: str, *, is_bottom: bool, quiet: Style, trace: Style) -> Text:
+def _idle_evidence_text(
+    column_width: int,
+    story: bool,
+    events: int,
+    events_s: float,
+    event_rates: Iterable[float],
+    quiet: Style,
+    rule: Style,
+    trace: Style,
+    signal: Style,
+) -> Text:
+    counts = f"events/s {events_s:.0f}   events {events}   roots 0"
+    if not story:
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append(IDLE_HEADLINE, quiet)
+        line.append("   ")
+        line.append(counts, quiet)
+        if column_width > 0:
+            line.truncate(column_width, overflow="ellipsis")
+        return line
+
+    text = Text(no_wrap=True, overflow="ellipsis")
+    headline = Text(IDLE_HEADLINE, no_wrap=True, overflow="ellipsis")
+    counts_line = Text(counts, style=quiet, no_wrap=True, overflow="ellipsis")
+    if column_width > 0:
+        headline.truncate(column_width, overflow="ellipsis")
+        counts_line.truncate(column_width, overflow="ellipsis")
+    text.append(headline)
+    text.append("\n")
+    text.append(counts_line)
+    text.append("\n\n")
+
+    thr_suffix_len = len(f"  ┄ {IDLE_THRESHOLD_BITS:.1f}")
+    max_meter = min(STORY_METER_MAX_WIDTH, max(2, column_width - thr_suffix_len))
+    width = max(1, max_meter - 1)
+    marker = round(width / METER_CAP)
+    text.append("─" * marker, rule)
+    text.append("│", signal)
+    text.append("─" * (width - marker), rule)
+    text.append("\n")
+    text.append(_meter_scale_row(width, marker, IDLE_THRESHOLD_BITS, 0.0, (), quiet, signal))
+
+    rates = list(event_rates)
+    if rates:
+        plot_width = width + 1
+        spark_chart = chart_rows(rates, plot_width, 2, max(rates))
+        text.append("\n\n")
+        for index, row in enumerate(spark_chart):
+            if index:
+                text.append("\n")
+            text.append(_style_chart_row(row, is_bottom=(index == 1), quiet=quiet, trace=trace))
+    return text
+
+
+def _style_chart_row(
+    row: str, *, is_bottom: bool, quiet: Style, trace: Style, signal: Style | None = None,
+) -> Text:
     # Leave blank cells unstyled so SVG screenshots preserve column offsets.
     line = Text(row)
     if is_bottom:
@@ -921,6 +1043,8 @@ def _style_chart_row(row: str, *, is_bottom: bool, quiet: Style, trace: Style) -
     else:
         line.highlight_regex(f"[{SPARK}]+", trace)
     line.highlight_regex("┄+", quiet)
+    if CLAMP_MARK in row:
+        line.highlight_regex(re.escape(CLAMP_MARK) + "+", signal or trace)
     return line
 
 
@@ -1030,20 +1154,7 @@ def _story_chart_row(
         return Text()
 
     threshold = root.threshold_bits
-    peak = max(values)
-    if rows > 1 and threshold > 0 and peak > threshold:
-        # Keep the threshold strictly below the top row so a crossing rises past the line.
-        inside_scale = threshold * (rows * len(SPARK) - 1) / ((rows - 1) * len(SPARK) - 1)
-        scale = max(peak, inside_scale)
-    else:
-        scale = max(threshold, peak)
-
-    chart = chart_rows(values, plot_width, rows, scale, mark=threshold)
-    if rows > 1 and scale > 0:
-        mark_level = round(min(1.0, max(0.0, threshold / scale)) * (rows * len(SPARK) - 1))
-        thr_row = rows - 1 - mark_level // len(SPARK)
-    else:
-        thr_row = 0
+    chart, thr_row = story_chart(values, plot_width, rows, threshold)
 
     column_width = widget.size.width
     label = Text(OVER_TIME_LABEL, style=quiet)
@@ -1069,7 +1180,9 @@ def _story_chart_row(
         text.append("\n")
         if index == thr_row and len(row) < plot_width:
             row = row + pad_char * (plot_width - len(row))
-        text.append(_style_chart_row(row, is_bottom=(index == bottom), quiet=quiet, trace=trace))
+        text.append(_style_chart_row(
+            row, is_bottom=(index == bottom), quiet=quiet, trace=trace, signal=signal,
+        ))
         if index == thr_row:
             text.append(thr_suffix)
     return text
@@ -1286,15 +1399,44 @@ class Sent(RichLog):
         self._story = False
         self._format_width = 0
         self._event_filter = "all"
+        self._placeholder = False
+
+    def on_mount(self) -> None:
+        self._show_placeholder()
+
+    def on_resize(self) -> None:
+        if not self._entries and not self._placeholder:
+            self._show_placeholder()
+
+    def _show_placeholder(self) -> None:
+        if self._entries or not self.is_mounted:
+            return
+        width = self._format_width or self.size.width
+        if width <= 0:
+            return
+        super().clear()
+        self.write(
+            Text(NOTHING_SENT, style=self.get_component_rich_style("quiet")),
+            width=width,
+            scroll_end=False,
+            animate=False,
+        )
+        self._placeholder = True
 
     def set_format(self, story: bool, width: int, event_filter: str = "all") -> None:
-        if (story, width, event_filter) == (self._story, self._format_width, self._event_filter):
-            return
+        changed = (story, width, event_filter) != (self._story, self._format_width, self._event_filter)
         self._story = story
         self._format_width = width
         self._event_filter = event_filter
+        if not self._entries:
+            if changed or not self._placeholder:
+                self._show_placeholder()
+            return
+        if not changed:
+            return
         at_end, y = self.is_vertical_scroll_end, self.scroll_offset.y
         super().clear()
+        self._placeholder = False
         for entry in self._entries:
             self._write_entry(entry, scroll_end=False)
         if at_end:
@@ -1303,6 +1445,9 @@ class Sent(RichLog):
             self.scroll_to(y=y, animate=False)
 
     def add(self, entry: tuple[float, dict] | _FreezeRow | Text) -> None:
+        if self._placeholder:
+            super().clear()
+            self._placeholder = False
         self._entries.append(entry)
         self._write_entry(entry)
 
@@ -1350,7 +1495,10 @@ class Sent(RichLog):
 
     def clear(self) -> Self:
         self._entries.clear()
-        return super().clear()
+        self._placeholder = False
+        result = super().clear()
+        self._show_placeholder()
+        return result
 
 
 def freeze_text(

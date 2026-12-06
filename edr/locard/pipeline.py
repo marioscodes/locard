@@ -475,7 +475,7 @@ class Pipeline:
         if isinstance(ev, Exec):
             kind = "exec"
             text = _activity_argv_prefix(ev.argv)
-        elif isinstance(ev, Connect) and ev.family != "AF_UNIX" and ev.addr:
+        elif isinstance(ev, Connect) and ev.family != "AF_UNIX" and ev.addr and ev.port > 0:
             kind = "connect"
             text, label = self._activity_destination(ev, node.key)
         elif isinstance(ev, FileOpen):
