@@ -302,24 +302,10 @@ def resolve_settings(
         settings = Settings(
             server_url=_pick("server_url", args, env, toml_data, DEFAULT_SERVER_URL, _parse_str),
             state_dir=state_dir,
-            config_dir=_pick(
-                "config_dir",
-                args,
-                env,
-                toml_data,
-                None,
-                lambda v, n: None if v is None else _parse_path(v, n),
-            ),
+            config_dir=_pick("config_dir", args, env, toml_data, None, _parse_path),
             id_key_file=_pick("id_key_file", args, env, toml_data, None, _parse_path),
             source=_pick("source", args, env, toml_data, DEFAULT_SOURCE, _parse_str),
-            input_path=_pick(
-                "input_path",
-                args,
-                env,
-                toml_data,
-                None,
-                lambda v, n: None if v is None else _parse_path(v, n),
-            ),
+            input_path=_pick("input_path", args, env, toml_data, None, _parse_path),
             reorder_ms=_pick("reorder_ms", args, env, toml_data, DEFAULT_REORDER_MS, _parse_int),
             tick_s=_pick("tick_s", args, env, toml_data, DEFAULT_TICK_S, _parse_float),
             eof_drain_s=_pick("eof_drain_s", args, env, toml_data, DEFAULT_EOF_DRAIN_S, _parse_int),
@@ -337,12 +323,7 @@ def resolve_settings(
                 "proc_min_gap_s", args, env, toml_data, DEFAULT_PROC_MIN_GAP_S, _parse_float
             ),
             proc_pid1_comm=_pick(
-                "proc_pid1_comm",
-                args,
-                env,
-                toml_data,
-                DEFAULT_PROC_PID1_COMM,
-                lambda v, n: None if v is None else _parse_str(v, n),
+                "proc_pid1_comm", args, env, toml_data, DEFAULT_PROC_PID1_COMM, _parse_str
             ),
             # E125: LOCARD_CANARY_MANIFEST overrides; default follows the resolved state dir.
             canary_manifest=_pick(

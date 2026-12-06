@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
+from locard._io import write_atomic
 from locard.canary import kernel_dev
 from locard.config import config_path
 from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
@@ -195,24 +196,8 @@ def _has_symlinked_parent(home: Path, rel: Path) -> Path | None:
 
 def _write_manifest_atomic(manifest_path: Path, entries: list[dict[str, Any]]) -> None:
     """Write ``canaries.json`` atomically via a sibling temp file and ``os.replace``."""
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=manifest_path.parent,
-        prefix=".canaries.",
-        suffix=".tmp",
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"canaries": entries}, f, indent=2)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp_path, MANIFEST_MODE)
-        os.replace(tmp_path, manifest_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    payload = (json.dumps({"canaries": entries}, indent=2) + "\n").encode("utf-8")
+    write_atomic(manifest_path, payload, mode=MANIFEST_MODE)
 
 
 def _entry_status(entry: dict[str, Any]) -> str:

@@ -66,6 +66,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from locard._io import write_atomic
+
 log = logging.getLogger(__name__)
 
 # Wait before the next flush may try again: start at 1 s, double after each failure, never more
@@ -121,6 +123,18 @@ class Registration:
         return (
             f"Registration(agent_id={self.agent_id!r}, token='***', "
             f"hash_key='***', policy_version={self.policy_version})"
+        )
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> Registration:
+        """Build a Registration from a JSON object; raises KeyError/TypeError/ValueError."""
+        if not isinstance(raw, dict):
+            raise TypeError("registration must be a JSON object")
+        return cls(
+            agent_id=str(raw["agent_id"]),
+            token=str(raw["token"]),
+            hash_key=str(raw["hash_key"]),
+            policy_version=int(raw["policy_version"]),
         )
 
 
@@ -254,28 +268,17 @@ class ServerClient:
 
     def _attempt(self, events: list[dict[str, Any]]) -> BatchResult | str:
         """The one attempt: a BatchResult if the server decided, else a text saying what failed."""
-        reregistered = False
-        while True:  # runs twice at most: the second time only after a successful re-register
-            token = self._require_registration().token
-            try:
-                status, answer = self._request("POST", "/api/events", events, token)
-            except ClientError as exc:
-                return str(exc)
-            if status == 200:
-                result = self._batch_result(events, answer)
-                return result if result is not None else "POST /api/events: HTTP 200 with a bad body"
-            if status == 400:
-                log.error("server refused a batch of %d events (HTTP 400); dropped", len(events))
-                return BatchResult(delivered=0, dropped=len(events))
-            if status == 401 and not reregistered:
-                log.warning("server does not know our token (HTTP 401); registering again")
-                try:
-                    self._register()
-                except ClientError as exc:
-                    return f"re-register failed: {exc}"
-                reregistered = True  # only now: a failed register must not block the next try
-                continue
-            return f"POST /api/events: HTTP {status}"
+        try:
+            status, answer = self._request_with_reauth("POST", "/api/events", events)
+        except ClientError as exc:
+            return str(exc)
+        if status == 200:
+            result = self._batch_result(events, answer)
+            return result if result is not None else "POST /api/events: HTTP 200 with a bad body"
+        if status == 400:
+            log.error("server refused a batch of %d events (HTTP 400); dropped", len(events))
+            return BatchResult(delivered=0, dropped=len(events))
+        return f"POST /api/events: HTTP {status}"
 
     # ------------------------------------------------------------------ internals
 
@@ -322,12 +325,7 @@ class ServerClient:
         if status not in (200, 201) or not isinstance(answer, dict):
             raise ClientError(f"POST /api/agents/register: HTTP {status}")
         try:
-            reg = Registration(
-                agent_id=str(answer["agent_id"]),
-                token=str(answer["token"]),
-                hash_key=str(answer["hash_key"]),
-                policy_version=int(answer["policy_version"]),
-            )
+            reg = Registration.from_dict(answer)
         except (KeyError, TypeError, ValueError):
             raise ClientError("POST /api/agents/register: answer is missing fields") from None
         self._save_state(reg)
@@ -335,13 +333,18 @@ class ServerClient:
         log.info("registered with the server as agent %s", reg.agent_id)
         return reg
 
-    def _call_with_auth(self, method: str, path: str, body: Any) -> dict[str, Any]:
-        """One authenticated call; on 401 register again once and repeat it. Raises ClientError."""
+    def _request_with_reauth(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+        """Send one authenticated request; on 401 register again once and repeat it."""
         status, answer = self._request(method, path, body, self._require_registration().token)
         if status == 401:
             log.warning("server does not know our token (HTTP 401); registering again")
             self._register()
             status, answer = self._request(method, path, body, self._require_registration().token)
+        return status, answer
+
+    def _call_with_auth(self, method: str, path: str, body: Any) -> dict[str, Any]:
+        """One authenticated call; on 401 register again once and repeat it. Raises ClientError."""
+        status, answer = self._request_with_reauth(method, path, body)
         if status != 200 or not isinstance(answer, dict):
             raise ClientError(f"{method} {path}: HTTP {status}")
         return answer
@@ -374,12 +377,7 @@ class ServerClient:
         """Read the saved registration, or None if there is none or it is unreadable."""
         try:
             saved = json.loads(self._state_path.read_text(encoding="utf-8"))
-            return Registration(
-                agent_id=str(saved["agent_id"]),
-                token=str(saved["token"]),
-                hash_key=str(saved["hash_key"]),
-                policy_version=int(saved["policy_version"]),
-            )
+            return Registration.from_dict(saved)
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError):
@@ -388,8 +386,6 @@ class ServerClient:
 
     def _save_state(self, reg: Registration) -> None:
         """Write the registration with mode 0600, via a temp file so a crash never leaves half a file."""
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._state_path.with_name(self._state_path.name + ".tmp")
         content = json.dumps(
             {
                 "agent_id": reg.agent_id,
@@ -398,16 +394,8 @@ class ServerClient:
                 "policy_version": reg.policy_version,
             }
         ).encode("utf-8")
-        # 0o600: only the owner may read it, because it holds the token. os.open sets the mode
-        # at creation, so the file is never readable by others, not even for a moment.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.fchmod(fd, 0o600)  # in case an old temp file existed with other permissions
-            os.write(fd, content)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, self._state_path)
+        # 0o600: only the owner may read it, because it holds the token.
+        write_atomic(self._state_path, content, mode=0o600)
 
 
 def _parse_json(raw: bytes) -> Any:

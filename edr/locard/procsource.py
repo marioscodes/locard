@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from locard.canary import CanaryRules, load_canary_rules
+from locard.config import config_path
 from locard.detectors.taint import SensitiveRules, load_sensitive_rules
 from locard.enroll import AiSignalRules, load_ai_signal_rules
 from locard.events import (
@@ -972,13 +973,9 @@ def _diff_snapshots(
 
 
 def _load_allowed_env_names(config_dir: Path | None) -> frozenset[str]:
-    rules = (
-        load_ai_signal_rules(
-            path=config_dir / "ai_signals.toml",
-            domains_path=config_dir / "ai_domains.toml",
-        )
-        if config_dir is not None
-        else load_ai_signal_rules()
+    rules = load_ai_signal_rules(
+        path=config_path("ai_signals.toml", config_dir),
+        domains_path=config_path("ai_domains.toml", config_dir),
     )
     return frozenset(name for rule in rules.env_keys for name in rule.names)
 
@@ -1316,10 +1313,9 @@ def build_canary_watch(
     ``sensitive.toml`` and re-resolves both lists every ``RESOLVE_EVERY_S``, so it is built even
     when nothing exists yet.
     """
-    rules = (
-        load_canary_rules(path=config_dir / "canaries.toml", manifest_path=manifest_path)
-        if config_dir is not None
-        else load_canary_rules(manifest_path=manifest_path)
+    rules = load_canary_rules(
+        path=config_path("canaries.toml", config_dir),
+        manifest_path=manifest_path,
     )
     def resolve_canaries() -> list[Path]:
         return resolve_canary_paths(rules)
@@ -1329,11 +1325,7 @@ def build_canary_watch(
     resolve_sensitive: Callable[[], list[Path]] | None = None
     sensitive_paths: list[Path] = []
     if sensitive:
-        sensitive_rules = (
-            load_sensitive_rules(path=config_dir / "sensitive.toml")
-            if config_dir is not None
-            else load_sensitive_rules()
-        )
+        sensitive_rules = load_sensitive_rules(path=config_path("sensitive.toml", config_dir))
 
         def resolve_sensitive() -> list[Path]:
             return resolve_sensitive_paths(sensitive_rules)

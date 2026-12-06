@@ -83,6 +83,9 @@ UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 # Minimum policy version in edr/schema/event.schema.json.
 MIN_POLICY_VERSION = 1
 
+# Placeholder UUID matching UUID_PATTERN for dry-run and offline replay modes (T20/T22).
+PLACEHOLDER_AGENT_ID = "00000000-0000-4000-8000-000000000000"
+
 NS_PER_SECOND = 1_000_000_000
 NS_PER_MILLISECOND = 1_000_000
 

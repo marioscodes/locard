@@ -46,7 +46,7 @@ def pseudonymise(identity: str, key: bytes | None, known: frozenset[str]) -> str
 
 def load_known(config_dir: Path | None = None) -> frozenset[str]:
     """Load exact identities so deployments explicitly control which names are readable."""
-    path = config_dir / _CONFIG_FILE if config_dir is not None else config_path(_CONFIG_FILE)
+    path = config_path(_CONFIG_FILE, config_dir)
     with path.open("rb") as file:
         data = tomllib.load(file)
 

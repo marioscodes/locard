@@ -43,12 +43,11 @@ from typing import IO
 
 from .events import AnyEvent, Fork
 from .reader import ReadStats, parse_lines, replay
+from .report import NS_PER_SECOND as NS_PER_S
 
 log = logging.getLogger(__name__)
 
 Source = Iterator[AnyEvent | None]  # None = nothing arrived for poll_s (an idle tick)
-
-NS_PER_S = 1_000_000_000
 
 # E82: each looped replay pass (and each further file when rebasing) starts 1 s after the
 # previous one's last event, so its process keys are new and time keeps increasing.

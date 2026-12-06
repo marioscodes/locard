@@ -42,6 +42,7 @@ from locard.canaries_admin import add_canaries_arguments, cmd_canaries
 from locard.client import EventQueue, ServerClient
 from locard.config import ENV_VAR as CONFIG_ENV_VAR
 from locard.config import config_path
+from locard.config import config_path
 from locard.enroll import read_file_head
 from locard.events import AnyEvent, ProcKey
 from locard.pipeline import Pipeline
@@ -77,7 +78,7 @@ FROZEN_STATE_FILE = "frozen.json"
 
 def _load_response(config_dir: Path | None) -> ResponseConfig:
     """Read ``response.toml`` from ``config_dir`` (same rule as the other rule files) or the default."""
-    return load_response_config(config_dir / "response.toml" if config_dir is not None else None)
+    return load_response_config(config_path("response.toml", config_dir))
 
 
 def thaw(
@@ -390,11 +391,9 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         def _freeze_enabled() -> bool:
             return response_cfg.freeze and policy.mode == "block"
 
-        live_pipeline: list[Pipeline] = []
-
         def _push_policy_domains(domains: Mapping[str, Sequence[str]]) -> None:
-            if live_pipeline:
-                live_pipeline[0].set_policy_domains(domains)
+            if pipeline_holder:
+                pipeline_holder[-1].set_policy_domains(domains)
 
         def _build_pipeline(aid: str) -> Pipeline:
             def _freeze_agent(key: ProcKey) -> str:
@@ -423,7 +422,6 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if chosen_source == "proc":
                 seed_ai_domains(pipeline.netmap, pipeline.ai_rules, time.time_ns())
             pipeline_holder[:] = [pipeline]
-            live_pipeline[:] = [pipeline]
             return pipeline
 
         stop_requested = False
