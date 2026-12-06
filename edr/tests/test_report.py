@@ -1,38 +1,18 @@
 """Tests for report.py: building and validating agent-event payloads."""
 
 import json
-from pathlib import Path
 
-from jsonschema import Draft202012Validator, FormatChecker
 import pytest
-from referencing import Registry, Resource
 
 from locard.report import Evidence, build_event
+from tests._support import EVENT_VALIDATOR as VALIDATOR, SCHEMA_DIR
 
-SCHEMAS = Path(__file__).resolve().parents[1] / "schema"
-BASE = "https://locard.example/schema/"
-AGENT_EVENT_SCHEMA = json.loads((SCHEMAS / "event.schema.json").read_text())
+AGENT_EVENT_SCHEMA = json.loads((SCHEMA_DIR / "event.schema.json").read_text())
 SCHEMA_PROPERTIES = set(AGENT_EVENT_SCHEMA["properties"])
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 EVENT_ID = "3f9a2c71-5b8e-4d0a-9c6f-1e2d3b4a5c6d"
 TS_NS = 1_763_286_067_123_999_999
-
-
-def _validator() -> Draft202012Validator:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text())))
-        for p in SCHEMAS.glob("*.schema.json")
-    ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(
-        {"$ref": BASE + "event.schema.json#"},
-        registry=registry,
-        format_checker=FormatChecker(),
-    )
-
-
-VALIDATOR = _validator()
 
 
 def _build(**overrides: object) -> dict:

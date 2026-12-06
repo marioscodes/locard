@@ -23,41 +23,21 @@ from __future__ import annotations
 import json
 import math
 import re
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 from locard.events import AnyEvent, ProcKey
+from tests._support import EDR_ROOT, EVENT_VALIDATOR as VALIDATOR, copy_config_dir
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://locard.example/schema/"
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
 MS = 10**6
 
 BITS_PER_BURST = 2 * 3.0 / math.log(2)  # delta * S / ln 2 with S = 3 (z = 4, k = 1), about 8.66
 JOINT = 1.5
-
-
-def _validator() -> Draft202012Validator:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in SCHEMAS.glob("*.schema.json")
-    ]
-    return Draft202012Validator(
-        {"$ref": BASE + "event.schema.json#"},
-        registry=Registry().with_resources(resources),
-        format_checker=FormatChecker(),
-    )
-
-
-VALIDATOR = _validator()
 
 
 # --- configuration and running -----------------------------------------------------------------
@@ -72,8 +52,7 @@ def _config(
     threshold: float | None = None,
 ) -> Path:
     """A copy of ``config/`` in tmp_path with the given behaviour.toml (absent when None)."""
-    cfg = tmp_path / name
-    shutil.copytree(EDR_ROOT / "config", cfg)
+    cfg = copy_config_dir(tmp_path / name)
     (cfg / "behaviour.toml").unlink(missing_ok=True)
     if behaviour is not None:
         (cfg / "behaviour.toml").write_text(behaviour, encoding="utf-8")

@@ -22,6 +22,7 @@ from locard.netmap import NetMap
 from locard.pipeline import Pipeline
 from locard.sources import SourceStats
 from locard.tree import ProcessTree
+from tests._support import FakeClock
 from tests.factories import connect, dns_answer, exec_, fork, open_
 
 _TCP_HEADER = (
@@ -40,17 +41,6 @@ class _StopPolls(Exception):
 
 # Where the fake clock starts (seconds since 1970). Poll k happens at this plus the sleeps so far.
 _CLOCK_START = 1_700_000_000.0
-
-
-class _FakeClock:
-    def __init__(self, start: float = _CLOCK_START) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
 
 
 def _proc_source(*args: Any, **kwargs: Any) -> Any:
@@ -178,7 +168,7 @@ def _run_polls(
 
     ``source_kwargs`` go to ``proc_source`` unchanged (``canary_watch``, ``own_pid``).
     """
-    clock = _FakeClock()
+    clock = FakeClock(_CLOCK_START)
     sleeps: list[float] = []
     polls: list[list[AnyEvent]] = [[] for _ in range(stop_after_sleeps)]
     callbacks = on_sleep or {}
@@ -1788,7 +1778,7 @@ def test_watch_adds_file_created_later(tmp_path: Path) -> None:
     from locard.procsource import RESOLVE_EVERY_S, InotifyCanaryWatch
 
     export = tmp_path / "customers.csv"
-    clock = _FakeClock()
+    clock = FakeClock(_CLOCK_START)
 
     def resolve() -> list[Path]:
         return [export] if export.exists() else []
@@ -1863,7 +1853,7 @@ def test_same_poll_enroll_then_hit_attributes_to_agent(tmp_path: Path) -> None:
             ),
         )  # fmt: skip
 
-    clock = _FakeClock()
+    clock = FakeClock(_CLOCK_START)
     callbacks = {0: agent_starts_and_connects, 1: agent_connects_again}
     sleeps: list[float] = []
 

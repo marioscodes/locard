@@ -4,44 +4,23 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from locard.events import AnyEvent, ProcKey
 from locard.reader import replay
 from locard.tree import Node
+from tests._support import EDR_ROOT, EVENT_VALIDATOR as VALIDATOR, copy_config_dir
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 from tests.recordings import meta_paths, recording_paths
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
 RECORDINGS_DIR = EDR_ROOT / "recordings"
-SCHEMAS = EDR_ROOT / "schema"
-BASE = "https://locard.example/schema/"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 SEC = 10**9
-
-
-def _validator() -> Draft202012Validator:
-    resources = [
-        (BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
-        for p in SCHEMAS.glob("*.schema.json")
-    ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(
-        {"$ref": BASE + "event.schema.json#"},
-        registry=registry,
-        format_checker=FormatChecker(),
-    )
-
-
-VALIDATOR = _validator()
 
 
 def _make_pipeline(**kwargs: Any) -> Any:
@@ -387,8 +366,10 @@ def test_replay_all_payloads_validate() -> None:
 
 
 def test_canary_open_not_passed_to_taint(tmp_path: Path) -> None:
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "identity.toml"):
-        shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
+    copy_config_dir(
+        tmp_path,
+        files=("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "identity.toml"),
+    )
     (tmp_path / "canaries.toml").write_text(
         """\
 canary_bits = 20
@@ -910,8 +891,7 @@ def test_absolute_ollama_blob_path() -> None:
 def test_pipeline_live_alarms_only_on_manifest_decoys(tmp_path: Path) -> None:
     from locard.canary import kernel_dev
 
-    cfg_dir = tmp_path / "cfg"
-    shutil.copytree(EDR_ROOT / "config", cfg_dir)
+    cfg_dir = copy_config_dir(tmp_path / "cfg")
     (cfg_dir / "canaries.toml").write_text(
         "\n".join(
             [
@@ -1167,10 +1147,7 @@ def test_action_taken_is_logged_when_no_freeze_was_attempted() -> None:
 
 def _lineage_config_dir(tmp_path: Path, *, with_model: bool) -> Path:
     """Tmp copy of config/*.toml (never the real lineage_model.json) with a pinned lineage.toml."""
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    for toml_path in (EDR_ROOT / "config").glob("*.toml"):
-        shutil.copy2(toml_path, config_dir / toml_path.name)
+    config_dir = copy_config_dir(tmp_path / "config", files="*.toml")
     param = 'source = "test: pinned value for the wiring test"'
     (config_dir / "lineage.toml").write_text(
         f"[tau]\nvalue = 3.0\n{param}\n\n[min_edges]\nvalue = 3\n{param}\n\n"
@@ -1258,8 +1235,10 @@ CANARY_LABEL = "aws_credentials_backup"
 
 def _mock_ai_config(tmp_path: Path) -> Path:
     """A config dir whose AI domains also list ``mock-ai`` (the demo overlay, E74)."""
-    for name in ("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "canaries.toml", "identity.toml"):
-        shutil.copy2(EDR_ROOT / "config" / name, tmp_path / name)
+    copy_config_dir(
+        tmp_path,
+        files=("ai_signals.toml", "ai_domains.toml", "sensitive.toml", "fusion.toml", "canaries.toml", "identity.toml"),
+    )
     with open(tmp_path / "ai_domains.toml", "a", encoding="utf-8") as f:
         f.write('\n[domains."mock-ai"]\nvendor = "MockAI"\nsource = "test: demo overlay (E74)"\n')
     return tmp_path
@@ -1411,8 +1390,7 @@ def test_policy_domain_never_enrolls() -> None:
 
 
 def test_local_toml_wins(tmp_path: Path) -> None:
-    cfg_dir = tmp_path / "cfg"
-    shutil.copytree(EDR_ROOT / "config", cfg_dir)
+    cfg_dir = copy_config_dir(tmp_path / "cfg")
     (cfg_dir / "ai_domains.toml").write_text(
         '[domains."x.example"]\nvendor = "Local"\nenroll = true\nsource = "test: local list wins"\n',
         encoding="utf-8",
@@ -1584,8 +1562,7 @@ def test_malformed_policy_entries_skipped(caplog: pytest.LogCaptureFixture) -> N
 def test_pipeline_config_dir_sets_identity_rules(tmp_path):
     from tests.test_tree import _identity_toml_without_python, _train_identity
 
-    config_dir = tmp_path / "config"
-    shutil.copytree(EDR_ROOT / "config", config_dir)
+    config_dir = copy_config_dir(tmp_path / "config")
     _identity_toml_without_python(tmp_path).replace(config_dir / "identity.toml")
 
     common = dict(agent_id=AGENT_ID, policy_version=lambda: 1)

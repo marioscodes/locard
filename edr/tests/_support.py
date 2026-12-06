@@ -1,0 +1,184 @@
+"""Shared test infrastructure: paths, cached schema validators, fake clock, Tracee serializer, and config copies."""
+
+from __future__ import annotations
+
+import functools
+import json
+import shutil
+from collections.abc import Iterable
+from datetime import datetime, timezone
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
+from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork
+
+EDR_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = EDR_ROOT.parent
+CONFIG_DIR = EDR_ROOT / "config"
+SCHEMA_DIR = EDR_ROOT / "schema"
+GIF_SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-gif-sample.ndjson"
+
+SCHEMA_BASE = "https://locard.example/schema/"
+
+SEC = 10**9
+BASE_TS = 1_700_000_000 * SEC
+
+
+@functools.lru_cache(maxsize=1)
+def load_schema_registry() -> Registry:
+    """Load and cache all JSON schemas under ``SCHEMA_DIR``."""
+    resources = [
+        (SCHEMA_BASE + p.name, Resource.from_contents(json.loads(p.read_text(encoding="utf-8"))))
+        for p in sorted(SCHEMA_DIR.glob("*.schema.json"))
+    ]
+    return Registry().with_resources(resources)
+
+
+@functools.lru_cache(maxsize=None)
+def get_validator(schema_name: str, pointer: str = "") -> Draft202012Validator:
+    """Return a cached Draft 2020-12 validator with format checking for ``schema_name``."""
+    return Draft202012Validator(
+        {"$ref": f"{SCHEMA_BASE}{schema_name}#{pointer}"},
+        registry=load_schema_registry(),
+        format_checker=FormatChecker(),
+    )
+
+
+EVENT_VALIDATOR = get_validator("event.schema.json")
+
+
+class FakeClock:
+    """Deterministic callable clock for tests."""
+
+    def __init__(self, start: float = 0.0, *, step: float = 0.0) -> None:
+        self.now = start
+        self._step = step
+
+    def __call__(self) -> float:
+        if self._step:
+            self.now += self._step
+        return self.now
+
+    def advance(self, dt: float) -> float:
+        self.now += dt
+        return self.now
+
+
+def ns_to_iso(ns: int) -> str:
+    """Format a nanosecond epoch timestamp as a Tracee ISO-8601 UTC string."""
+    secs, rem = divmod(ns, SEC)
+    stamp = datetime.fromtimestamp(secs, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{stamp}.{rem:09d}Z"
+
+
+def to_tracee_line(ev: AnyEvent) -> str:
+    """Serialize a factory-built event as a Tracee JSON line compatible with reader.parse_event."""
+    raw: dict[str, object] = {
+        "timestamp": ev.ts_ns,
+        "processId": ev.pid,
+        "threadId": ev.tid,
+        "parentProcessId": ev.ppid,
+        "hostProcessId": ev.pid,
+        "hostThreadId": ev.tid,
+        "hostParentProcessId": ev.ppid,
+        "userId": ev.uid,
+        "processName": ev.comm,
+        "containerId": ev.container_id,
+        "threadStartTime": ev.thread_start_ns,
+        "processEntityId": ev.entity_id,
+        "parentEntityId": ev.parent_entity_id,
+    }
+    if isinstance(ev, Fork):
+        event_name = "sched_process_fork"
+        args: dict[str, object] = {
+            "parent_pid": ev.parent_pid,
+            "parent_tid": ev.parent_tid,
+            "parent_start_time": ns_to_iso(ev.parent_start_ns),
+            "child_pid": ev.child_pid,
+            "child_tid": ev.child_tid,
+            "start_time": ns_to_iso(ev.child_start_ns),
+        }
+    elif isinstance(ev, Exec):
+        event_name = "sched_process_exec"
+        args = {
+            "pathname": ev.pathname,
+            "argv": list(ev.argv),
+            "interpreter_pathname": ev.interpreter,
+            "pwd": ev.cwd,
+            "dev": ev.dev,
+            "inode": ev.inode,
+            "ctime": ev.ctime,
+            "sha256": ev.sha256,
+        }
+    elif isinstance(ev, Exit):
+        event_name = "sched_process_exit"
+        args = {
+            "exit_code": ev.exit_code,
+            "signal_code": ev.signal,
+            "process_group_exit": ev.process_exit,
+        }
+    elif isinstance(ev, FileOpen):
+        event_name = "security_file_open"
+        args = {
+            "pathname": ev.pathname,
+            "flags": ev.flags,
+            "dev": ev.dev,
+            "inode": ev.inode,
+        }
+    elif isinstance(ev, Connect):
+        event_name = "security_socket_connect"
+        if ev.family == "AF_UNIX":
+            remote_addr: dict[str, object] = {"sa_family": ev.family, "sun_path": ev.unix_path}
+        elif ev.family == "AF_INET6":
+            remote_addr = {"sa_family": ev.family, "sin6_addr": ev.addr, "sin6_port": str(ev.port)}
+        else:
+            remote_addr = {"sa_family": ev.family, "sin_addr": ev.addr, "sin_port": str(ev.port)}
+        args = {"sockfd": 3, "type": "SOCK_STREAM", "remote_addr": remote_addr}
+    elif isinstance(ev, Dns):
+        event_name = "net_packet_dns"
+        args = {
+            "proto_dns": {
+                "QR": 1 if ev.is_response else 0,
+                "questions": [{"name": q, "type": "A"} for q in ev.questions],
+                "answers": [
+                    {
+                        "name": a.name,
+                        "type": a.type,
+                        "IP": a.value if a.type in ("A", "AAAA") else "",
+                        "CNAME": a.value if a.type == "CNAME" else "",
+                    }
+                    for a in ev.answers
+                ],
+            }
+        }
+    else:
+        raise TypeError(f"unsupported event type: {type(ev).__name__}")
+
+    raw["eventName"] = event_name
+    raw["args"] = [{"name": k, "type": "x", "value": v} for k, v in args.items()]
+    return json.dumps(raw)
+
+
+def write_tracee_ndjson(path: Path, events: Iterable[AnyEvent]) -> Path:
+    """Write ``events`` as Tracee NDJSON lines to ``path`` and return ``path``."""
+    path.write_text("".join(to_tracee_line(ev) + "\n" for ev in events), encoding="utf-8")
+    return path
+
+
+def copy_config_dir(dst: Path, *, files: Iterable[str] | str | None = None) -> Path:
+    """Copy shipped config files from ``CONFIG_DIR`` into ``dst``.
+
+    When ``files`` is None, copies the entire ``CONFIG_DIR`` tree.
+    When ``files`` is a glob string (e.g. ``"*.toml"``), copies matching files.
+    When ``files`` is an iterable of filenames, copies those specific files.
+    """
+    if files is None:
+        shutil.copytree(CONFIG_DIR, dst, dirs_exist_ok=True)
+        return dst
+    dst.mkdir(parents=True, exist_ok=True)
+    sources = CONFIG_DIR.glob(files) if isinstance(files, str) else (CONFIG_DIR / name for name in files)
+    for src in sources:
+        shutil.copy2(src, dst / src.name)
+    return dst

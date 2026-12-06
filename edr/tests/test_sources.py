@@ -8,40 +8,47 @@ import os
 import select
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork, ProcKey
+from locard.events import AnyEvent, Fork, ProcKey
 from locard.reader import read_events
 from locard.settings import Settings
 from locard.sources import SourceStats, drop_pids, pick_source, reorder, replay_source, tracee_source
 from locard.tree import ProcessTree
+from tests._support import (
+    EDR_ROOT,
+    SEC,
+    FakeClock,
+    to_tracee_line as _to_tracee_line,
+    write_tracee_ndjson as _write_ndjson,
+)
 from tests.factories import exec_, exit_, fork, open_
 from tests.recordings import recording_paths
 
 MS = 1_000_000
-SEC = 1_000_000_000
 
-RECORDINGS_DIR = Path(__file__).resolve().parents[1] / "recordings"
+RECORDINGS_DIR = EDR_ROOT / "recordings"
 RECORDINGS = recording_paths(RECORDINGS_DIR, "*.ndjson")
 
 
-class _FakeClock:
+class _FakeClock(FakeClock):
     def __init__(self, on_sleep: Callable[[float], None] | None = None) -> None:
-        self.elapsed = 0.0
+        super().__init__(start=1_000_000.0)
+        self._start = 1_000_000.0
         self.sleeps: list[float] = []
         self.on_sleep = on_sleep
 
-    def now(self) -> float:
-        return 1_000_000.0 + self.elapsed
+    @property
+    def elapsed(self) -> float:
+        return self.now - self._start
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
-        self.elapsed += seconds
+        self.advance(seconds)
         if self.on_sleep is not None:
             self.on_sleep(self.elapsed)
 
@@ -67,7 +74,7 @@ def test_pick_source_waits_for_tracee_file(tmp_path: Path) -> None:
         proc_root=_matching_proc_root(tmp_path),
         proc_pid1_comm="agent-sim",
         wait_s=15.0,
-        now=clock.now,
+        now=clock,
         sleep=clock.sleep,
     ) == "tracee"
     assert clock.sleeps == [1.0, 1.0, 1.0]
@@ -80,7 +87,7 @@ def test_pick_source_gives_up_after_wait(tmp_path: Path) -> None:
         proc_root=_matching_proc_root(tmp_path),
         proc_pid1_comm="agent-sim",
         wait_s=15.0,
-        now=clock.now,
+        now=clock,
         sleep=clock.sleep,
     ) == "proc"
     assert clock.elapsed == pytest.approx(15.0)
@@ -90,7 +97,7 @@ def test_pick_source_ignores_stale_file(tmp_path: Path, caplog: pytest.LogCaptur
     tracee_path = tmp_path / "tracee.ndjson"
     tracee_path.touch()
     clock = _FakeClock()
-    mtime = clock.now() - 600.0
+    mtime = clock() - 600.0
     os.utime(tracee_path, (mtime, mtime))
 
     with caplog.at_level(logging.INFO):
@@ -99,7 +106,7 @@ def test_pick_source_ignores_stale_file(tmp_path: Path, caplog: pytest.LogCaptur
             proc_root=_matching_proc_root(tmp_path),
             proc_pid1_comm="agent-sim",
             max_age_s=120.0,
-            now=clock.now,
+            now=clock,
             sleep=clock.sleep,
         )
     assert chosen != "tracee"
@@ -110,7 +117,7 @@ def test_pick_source_fresh_file_immediate(tmp_path: Path) -> None:
     tracee_path = tmp_path / "tracee.ndjson"
     tracee_path.touch()
     clock = _FakeClock()
-    mtime = clock.now() - 5.0
+    mtime = clock() - 5.0
     os.utime(tracee_path, (mtime, mtime))
 
     assert pick_source(
@@ -118,7 +125,7 @@ def test_pick_source_fresh_file_immediate(tmp_path: Path) -> None:
         proc_root=tmp_path / "no-proc",
         wait_s=15.0,
         max_age_s=120.0,
-        now=clock.now,
+        now=clock,
         sleep=clock.sleep,
     ) == "tracee"
     assert clock.sleeps == []
@@ -188,102 +195,6 @@ def test_cli_tracee_flags_parsed(
         assert isinstance(settings.tracee_max_age_s, float)
         assert settings.tracee_wait_s == wait_s
         assert settings.tracee_max_age_s == max_age_s
-
-
-def _ns_to_iso(ns: int) -> str:
-    secs, rem = divmod(ns, SEC)
-    stamp = datetime.fromtimestamp(secs, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    return f"{stamp}.{rem:09d}Z"
-
-
-def _to_tracee_line(ev: AnyEvent) -> str:
-    """Serialize a factory-built event as a Tracee JSON line compatible with reader.parse_event."""
-    raw: dict[str, object] = {
-        "timestamp": ev.ts_ns,
-        "hostProcessId": ev.pid,
-        "hostThreadId": ev.tid,
-        "hostParentProcessId": ev.ppid,
-        "userId": ev.uid,
-        "processName": ev.comm,
-        "threadStartTime": ev.thread_start_ns,
-        "processEntityId": ev.entity_id,
-        "parentEntityId": ev.parent_entity_id,
-        "containerId": ev.container_id,
-    }
-    if isinstance(ev, Fork):
-        event_name = "sched_process_fork"
-        args: dict[str, object] = {
-            "parent_pid": ev.parent_pid,
-            "parent_tid": ev.parent_tid,
-            "parent_start_time": _ns_to_iso(ev.parent_start_ns),
-            "child_pid": ev.child_pid,
-            "child_tid": ev.child_tid,
-            "start_time": _ns_to_iso(ev.child_start_ns),
-        }
-    elif isinstance(ev, Exec):
-        event_name = "sched_process_exec"
-        args = {
-            "pathname": ev.pathname,
-            "argv": list(ev.argv),
-            "interpreter_pathname": ev.interpreter,
-            "pwd": ev.cwd,
-            "dev": ev.dev,
-            "inode": ev.inode,
-            "ctime": ev.ctime,
-            "sha256": ev.sha256,
-        }
-    elif isinstance(ev, Exit):
-        event_name = "sched_process_exit"
-        args = {
-            "exit_code": ev.exit_code,
-            "signal_code": ev.signal,
-            "process_group_exit": ev.process_exit,
-        }
-    elif isinstance(ev, FileOpen):
-        event_name = "security_file_open"
-        args = {
-            "pathname": ev.pathname,
-            "flags": ev.flags,
-            "dev": ev.dev,
-            "inode": ev.inode,
-        }
-    elif isinstance(ev, Connect):
-        event_name = "security_socket_connect"
-        if ev.family == "AF_UNIX":
-            sa: dict[str, object] = {"sa_family": "AF_UNIX", "sun_path": ev.unix_path}
-        elif ev.family == "AF_INET6":
-            sa = {"sa_family": "AF_INET6", "sin6_addr": ev.addr, "sin6_port": str(ev.port)}
-        else:
-            sa = {"sa_family": ev.family, "sin_addr": ev.addr, "sin_port": str(ev.port)}
-        args = {"remote_addr": sa}
-    elif isinstance(ev, Dns):
-        event_name = "net_packet_dns"
-        args = {
-            "proto_dns": {
-                "QR": 1 if ev.is_response else 0,
-                "questions": [{"name": q} for q in ev.questions],
-                "answers": [
-                    {
-                        "name": a.name,
-                        "type": a.type,
-                        "IP": a.value if a.type in ("A", "AAAA") else "",
-                        "CNAME": a.value if a.type == "CNAME" else "",
-                    }
-                    for a in ev.answers
-                ],
-            }
-        }
-    else:
-        raise TypeError(f"unsupported event type: {type(ev).__name__}")
-
-    raw["eventName"] = event_name
-    raw["args"] = [{"name": k, "type": "x", "value": v} for k, v in args.items()]
-    return json.dumps(raw)
-
-
-def _write_ndjson(path: Path, events: list[AnyEvent]) -> Path:
-    path.write_text("".join(_to_tracee_line(ev) + "\n" for ev in events), encoding="utf-8")
-    return path
 
 
 def _keys_in(events: list[AnyEvent]) -> set[ProcKey]:

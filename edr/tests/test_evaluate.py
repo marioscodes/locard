@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import tools.evaluate as evaluate_mod
+from tests._support import BASE_TS, EDR_ROOT, REPO_ROOT, SEC, copy_config_dir, write_tracee_ndjson
 from tools.evaluate import (
     RecordingResult,
     assign_split,
@@ -25,8 +26,7 @@ from tools.evaluate import (
     wilson_interval,
 )
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = EDR_ROOT.parent / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
+SAMPLE = REPO_ROOT / "eval" / "edr" / "samples" / "claude-taint-sample.ndjson"
 
 NS_PER_S = 1_000_000_000
 NS_PER_HOUR = 3600 * NS_PER_S
@@ -906,18 +906,12 @@ def test_prospective_never_in_fit_or_tune_tune_agent_loop() -> None:
 
 
 def test_replay_lineage_follows_root_merges(tmp_path: Path) -> None:
-    import shutil
-
     from locard.detectors.lineage import LineageModel, save_lineage_model
     from locard.pipeline import Pipeline
     from locard.reader import replay
     from tests.factories import connect, dns_answer, exec_, fork
-    from tests.test_lineage import BASE_TS, SEC, _to_tracee_line
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    for toml_path in (EDR_ROOT / "config").glob("*.toml"):
-        shutil.copy2(toml_path, config_dir / toml_path.name)
+    config_dir = copy_config_dir(tmp_path / "config", files="*.toml")
     param = 'source = "test: pinned"'
     (config_dir / "lineage.toml").write_text(
         f"[tau]\nvalue = 3.0\n{param}\n\n[min_edges]\nvalue = 2\n{param}\n\n[weight]\nvalue = 12.0\n{param}\n",
@@ -953,7 +947,7 @@ def test_replay_lineage_follows_root_merges(tmp_path: Path) -> None:
         exec_(t=t + 50 * SEC + 1, proc=(301, t + 50 * SEC), path="/usr/bin/nc", argv=["nc"]),
     ]
     ndjson = tmp_path / "merge.ndjson"
-    ndjson.write_text("\n".join(_to_tracee_line(ev) for ev in events) + "\n", encoding="utf-8")
+    write_tracee_ndjson(ndjson, events)
 
     live = Pipeline(agent_id="00000000-0000-4000-8000-000000000000", policy_version=lambda: 1,
                     config_dir=config_dir, detectors=None)
@@ -1002,7 +996,6 @@ def test_save_split_table_keeps_loaded_families(tmp_path: Path) -> None:
 
 def _write_tail_recording(tmp_path: Path) -> tuple[Path, dict]:
     from tests.factories import connect, dns_answer, exec_, fork
-    from tests.test_lineage import BASE_TS, _to_tracee_line
 
     root = (100, BASE_TS)
     events = [
@@ -1015,17 +1008,14 @@ def _write_tail_recording(tmp_path: Path) -> tuple[Path, dict]:
         ts_ns = BASE_TS + NS_PER_S - 5 + index
         events.append(fork(ts_ns, root, (200 + index, ts_ns)))
 
-    recording = tmp_path / "tail.ndjson"
-    recording.write_text("".join(_to_tracee_line(event) + "\n" for event in events), encoding="utf-8")
+    recording = write_tracee_ndjson(tmp_path / "tail.ndjson", events)
     meta_path = recording.with_suffix(".meta.json")
     meta_path.write_text(json.dumps(_scripted_meta("agent", "claude", 1)), encoding="utf-8")
     return recording, json.loads(meta_path.read_text(encoding="utf-8"))
 
 
 def _tail_config(config_dir: Path, window_s: int) -> Path:
-    config_dir.mkdir()
-    for path in (EDR_ROOT / "config").glob("*.toml"):
-        shutil.copy2(path, config_dir / path.name)
+    copy_config_dir(config_dir, files="*.toml")
     # Pin a single-window alarm while keeping the production fusion threshold.
     params = dict(window_s=window_s, median=0, mad=0, sigma_min=1, c=6, delta=2, h=4)
     (config_dir / "agent_loop.toml").write_text(

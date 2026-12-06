@@ -19,8 +19,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from referencing import Registry, Resource
 
 from locard.client import (
     BatchResult,
@@ -30,32 +28,12 @@ from locard.client import (
     ServerClient,
     registration_info,
 )
+from tests._support import SCHEMA_DIR, FakeClock as _BaseFakeClock, get_validator as validator_for
 
-SCHEMA_DIR = Path(__file__).resolve().parents[1] / "schema"
-SCHEMA_BASE = "https://locard.example/schema/"
 AGENT_ID = "8d116ece-1738-47d9-bd9c-172411e20b8f"
 TOKEN_1 = "stk_test_token_one_0123456789abcdef0123456789abcdef"
 TOKEN_2 = "stk_test_token_two_fedcba9876543210fedcba9876543210"
 HASH_KEY = "9c" * 32
-
-
-def _build_registry() -> Registry:
-    resources = [
-        (SCHEMA_BASE + path.name, Resource.from_contents(json.loads(path.read_text())))
-        for path in SCHEMA_DIR.glob("*.schema.json")
-    ]
-    return Registry().with_resources(resources)
-
-
-_REGISTRY = _build_registry()
-
-
-def validator_for(schema_file: str, pointer: str = "") -> Draft202012Validator:
-    return Draft202012Validator(
-        {"$ref": f"{SCHEMA_BASE}{schema_file}#{pointer}"},
-        registry=_REGISTRY,
-        format_checker=FormatChecker(),
-    )
 
 
 @dataclass
@@ -204,21 +182,14 @@ def _make_event(n: int = 0, *, agent_id: str = AGENT_ID) -> dict[str, Any]:
     }
 
 
-class FakeClock:
-    def __init__(self, start: float = 1794823200.0) -> None:  # 2026-11-16T10:00:00Z
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
+def FakeClock(start: float = 1794823200.0) -> _BaseFakeClock:  # 2026-11-16T10:00:00Z
+    return _BaseFakeClock(start=start)
 
 
 def _make_client(
     fake_server: FakeServer,
     tmp_path: Path,
-    clock: FakeClock | None = None,
+    clock: _BaseFakeClock | None = None,
 ) -> ServerClient:
     return ServerClient(
         fake_server.url,

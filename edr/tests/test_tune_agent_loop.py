@@ -8,12 +8,11 @@ from pathlib import Path
 import pytest
 
 import tools.tune_agent_loop as tune_mod
+from tests._support import CONFIG_DIR, copy_config_dir
 from tools.evaluate import RecordingResult, save_split_table
 from tools.fit_lineage import wilson_weight
 from tools.tune_agent_loop import GridRow, pick, score_grid
 
-EDR_ROOT = Path(__file__).resolve().parents[1]
-CONFIG_DIR = EDR_ROOT / "config"
 NS_PER_HOUR = 3600 * 1_000_000_000
 
 
@@ -145,11 +144,7 @@ def _fake_evaluate(calls: list[dict]):
 
 
 def _tmp_config(tmp_path: Path) -> Path:
-    dest = tmp_path / "config"
-    dest.mkdir()
-    for src in CONFIG_DIR.iterdir():
-        (dest / src.name).write_bytes(src.read_bytes())
-    return dest
+    return copy_config_dir(tmp_path / "config")
 
 
 def test_write_config_changes_only_h(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
