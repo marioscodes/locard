@@ -3,6 +3,9 @@ $quiet: #6B7480;
 $rule: #343A44;
 $trace: #7FB8C9;
 $signal: #E0A33B;
+$steel: #9BA8B8;
+$slate: #9893C4;
+$frost: #DCEBF2;
 
 Screen {
     background: ansi_default;
@@ -124,3 +127,6 @@ VerticalScroll, #events {
 .rule { color: $rule; }
 .trace { color: $trace; }
 .signal { color: $signal; }
+.steel { color: $steel; }
+.slate { color: $slate; }
+.frost { color: $frost; }
