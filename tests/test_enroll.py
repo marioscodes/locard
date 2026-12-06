@@ -550,7 +550,7 @@ def test_all_loaders_honour_config_env(tmp_path: Path, monkeypatch: pytest.Monke
         encoding="utf-8",
     )
     (tmp_path / "sensitive.toml").write_text(
-        'taint_bits = 5\n\n[sensitive."tmp secret"]\npaths = ["~/tmp_secret.txt"]\nsource = "test"\n',
+        'taint_bits = 5\n\n[sensitive."tmp secret"]\npaths = ["~/tmp_secret.txt"]\ntier = 1\nfreeze = true\nsource = "test"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("LOCARD_CONFIG", str(tmp_path))
