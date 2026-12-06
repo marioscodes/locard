@@ -737,3 +737,34 @@ def test_sensor_manifest_unreadable_no_crash(
         r for r in caplog.records if r.levelno >= logging.WARNING and "canaries.json" in r.getMessage()
     ]
     assert len(manifest_warnings) == 1
+
+
+# --- P16 / O2: CanaryWatch delegates chain construction to ProcessTree.chain ---
+
+
+def test_canary_chain_delegates_to_tree_chain(tmp_path: Path) -> None:
+    from locard.canary import MAX_CHAIN_LENGTH
+
+    toml_path = _three_canaries_toml(tmp_path)
+    rules = load_canary_rules(toml_path)
+    tree = ProcessTree()
+    watch = CanaryWatch(rules, tree, root_of=lambda key: None)
+
+    # Build a 20-process chain (> MAX_CHAIN_LENGTH = 16) to verify order and truncation.
+    keys = [ProcKey(100 + i, 1 + i) for i in range(20)]
+    tree.apply(exec_(t=1, proc=keys[0], path="/usr/bin/p0", argv=["p0"]))
+    for i in range(1, len(keys)):
+        tree.apply(fork(t=i * 2, parent=keys[i - 1], child=keys[i]))
+        tree.apply(exec_(t=i * 2 + 1, proc=keys[i], path=f"/usr/bin/p{i}", argv=[f"p{i}"]))
+
+    ev = open_(t=100, proc=keys[-1], path="/home/dev/.aws/credentials.old")
+    node = tree.apply(ev)
+    assert node is not None
+    touch = watch.observe(ev, node)
+
+    assert touch is not None
+    expected = tuple(tree.chain(node.key, MAX_CHAIN_LENGTH))
+    assert touch.chain == expected
+    assert len(touch.chain) == MAX_CHAIN_LENGTH
+    assert touch.chain == tuple(f"p{i}" for i in range(4, 20))
+

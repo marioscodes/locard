@@ -1720,3 +1720,35 @@ def test_unenrolled_process_reading_then_connecting_on_other_port_gives_no_taint
     payloads += pipeline.feed(connect(t=12, proc=proc, addr="127.0.0.1", port=5173))
 
     assert _taint_payloads(payloads) == []
+
+
+# --- P16 / S3: Pipeline(config_dir=None) preserves tree._default_rules() cache ---
+
+
+def test_pipeline_default_config_dir_preserves_identity_rules_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import locard.pipeline as pipeline_mod
+    from locard import tree as tree_mod
+
+    tree_mod._default_rules.cache_clear()
+    calls = 0
+    real_loader = pipeline_mod.load_identity_rules
+
+    def spy_loader(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return real_loader(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_mod, "load_identity_rules", spy_loader)
+
+    p1 = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=None)
+    p2 = _make_pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=None)
+
+    assert calls == 0
+    assert p1.tree._identity_rules is None
+    assert p2.tree._identity_rules is None
+    assert p1.tree.apply(exec_(t=1, proc=ProcKey(10, 1), path="/usr/bin/python3", argv=["python3", "train.py"])).identity == "python3:train"
+    assert p2.tree.apply(exec_(t=1, proc=ProcKey(11, 2), path="/usr/bin/python3", argv=["python3", "train.py"])).identity == "python3:train"
+    assert tree_mod._default_rules.cache_info().hits >= 1
+

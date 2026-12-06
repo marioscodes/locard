@@ -390,3 +390,27 @@ def test_seed_rejects_ports_outside_1_to_65535(bad_ports):
     with pytest.raises(ValueError):
         nm.seed("api.openai.com", ["10.0.0.5"], 100, ports=bad_ports)
     assert nm.names_for("10.0.0.5", 100, PROC, port=443) == frozenset()
+
+
+# --- P16 / D5: shared IP and domain helpers ---
+
+
+def test_netmap_parse_ip_and_match_domain():
+    import ipaddress
+
+    from locard.netmap import match_domain, normalize_domain, parse_ip
+
+    assert parse_ip("::ffff:127.0.0.1") == ipaddress.IPv4Address("127.0.0.1")
+    assert parse_ip("10.0.0.1") == ipaddress.IPv4Address("10.0.0.1")
+    assert parse_ip("::1") == ipaddress.IPv6Address("::1")
+    assert parse_ip("not-an-ip") is None
+
+    assert normalize_domain("API.OpenAI.COM.") == "api.openai.com"
+    assert normalize_domain("example.com...") == "example.com"
+
+    domains = ("api.openai.com", "api.anthropic.com")
+    assert match_domain("API.OpenAI.COM.", domains) == "api.openai.com"
+    assert match_domain("eu.api.openai.com", domains) == "api.openai.com"
+    assert match_domain("evilapi.openai.com", domains) is None
+    assert match_domain("api.openai.com.evil.net", domains) is None
+

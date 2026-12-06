@@ -1034,3 +1034,29 @@ def test_seeded_loopback_connect_to_seed_port_enrolls():
 
     assert sig is not None and sig.kind == "ai_domain"
     assert enroll.root_of(n) == n
+
+
+# --- P16 / D2: leading-double-slash path normalization in enroll.py ---
+
+
+def test_enroll_leading_double_slash_path_matches_workspace_rule():
+    """P16 D2 bug-fix: //home/dev/... folds leading // and matches the same ~/ rule as /home/dev/...."""
+    tree1, netmap1, enroll1 = _new_enrollment()
+    tree2, netmap2, enroll2 = _new_enrollment()
+    p1 = ProcKey(100, 1)
+    p2 = ProcKey(200, 2)
+
+    _step(tree1, netmap1, enroll1, exec_(t=10, proc=p1, path="/usr/bin/ollama", argv=["ollama", "serve"]))
+    sig_single = _step(
+        tree1, netmap1, enroll1, open_(t=11, proc=p1, path="/home/dev/.ollama/models/blobs/sha256-ab12")
+    )
+
+    _step(tree2, netmap2, enroll2, exec_(t=10, proc=p2, path="/usr/bin/ollama", argv=["ollama", "serve"]))
+    sig_double = _step(
+        tree2, netmap2, enroll2, open_(t=11, proc=p2, path="//home/dev/.ollama/models/blobs/sha256-ab12")
+    )
+
+    assert sig_single == Signal(kind="model_file", label="gguf", key=p1, ts_ns=11)
+    assert sig_double == Signal(kind="model_file", label="gguf", key=p2, ts_ns=11)
+    assert enroll2.root_of(p2) == p2
+
