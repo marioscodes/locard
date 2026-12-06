@@ -315,7 +315,11 @@ def test_13_raw_control_characters_and_surrogates_are_escaped_on_one_row(sensors
 
     def on_one_row(selector: str, field: str) -> None:
         safe = views.display_safe(field)
-        assert any(safe in ln for ln in _view(app, selector).splitlines()), (selector, safe)
+        if selector == "#events":  # the log scrolls: check every logged row, not only the visible ones
+            lines = [strip.text for strip in app.query_one("#events").lines]
+        else:
+            lines = _view(app, selector).splitlines()
+        assert any(safe in ln for ln in lines), (selector, safe)
 
     async def scenario():
         nonlocal app

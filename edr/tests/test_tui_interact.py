@@ -170,6 +170,10 @@ def _payloads_until(ts_ns: int) -> list[dict]:
     return out
 
 
+def _without_ids(payloads: list[dict]) -> list[dict]:
+    return [{k: v for k, v in p.items() if k != "event_id"} for p in payloads]
+
+
 def _replay(**kwargs):
     return _app_class()(GIF_SAMPLE, speed=kwargs.pop("speed", FROZEN), **kwargs)
 
@@ -495,7 +499,8 @@ def test_3_right_then_left_returns_to_the_same_state_and_matches_a_fresh_replay(
             await _moved(pilot, app, start_clock, forward=True)
             assert abs(_elapsed(app) - 10.0) <= 1.0  # ticks come every second, so the gap is small
             assert app.snapshot == _reference_at(GIF_SAMPLE, app.snapshot_ns)
-            assert app.payloads == _payloads_until(app.replay_clock_ns)
+            # event_id is a fresh UUID per pipeline run; every other field must match
+            assert _without_ids(app.payloads) == _without_ids(_payloads_until(app.replay_clock_ns))
             clock = app.replay_clock_ns
             await pilot.press("left")
             await _moved(pilot, app, clock, forward=False)
