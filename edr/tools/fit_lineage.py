@@ -43,6 +43,7 @@ from locard.enroll import AiSignalRules, Enrollment, load_ai_signal_rules
 from locard.events import AnyEvent, Dns, Exec, ProcKey
 from locard.netmap import NetMap
 from locard.reader import replay
+from locard.stats import wilson_interval
 from locard.tree import ProcessTree
 
 logger = logging.getLogger(__name__)
@@ -70,22 +71,6 @@ class _RecordingData:
     scenario: str
     events: tuple[AnyEvent, ...]
     edges: tuple[_ExtractedEdge, ...]
-
-
-def wilson_interval(k: int, n: int, *, z: float = 1.96) -> tuple[float, float]:
-    """Return ``(lower, upper)`` 95% (for ``z=1.96``, standard normal quantile) Wilson interval."""
-    if n <= 0:
-        raise ValueError(f"n must be > 0, got {n}")
-    if k < 0 or k > n:
-        raise ValueError(f"k must satisfy 0 <= k <= n, got k={k}, n={n}")
-    if z <= 0.0 or not math.isfinite(z):
-        raise ValueError(f"z must be finite and > 0, got {z}")
-
-    z2 = z * z
-    denom = n + z2
-    center = (k + 0.5 * z2) / denom
-    margin = (z / denom) * math.sqrt(k * (n - k) / n + 0.25 * z2)
-    return max(0.0, center - margin), min(1.0, center + margin)
 
 
 @dataclass(frozen=True)
