@@ -139,34 +139,66 @@ func TestSlowSocketClientDroppedWithoutBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer healthy.Close()
+	healthyAck := make(chan struct{}, 16)
 	healthyDone := make(chan int, 1)
 	go func() {
 		sc := bufio.NewScanner(healthy)
 		count := 0
 		for sc.Scan() {
 			count++
+			healthyAck <- struct{}{}
 		}
 		healthyDone <- count
 	}()
+
+	// Wait for healthy client to receive the replayed sensor_hello.
+	select {
+	case <-healthyAck:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("healthy client did not receive sensor_hello")
+	}
 
 	slow, err := net.DialTimeout("unix", sockPath, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer slow.Close()
-	time.Sleep(50 * time.Millisecond)
+	// Wait until both clients are registered.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		n := len(w.clients)
+		w.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
-	const totalLoss = 200
+	// Emit ~2 KiB records paced to the healthy reader so healthy never overflows,
+	// while the unread slow client fills its kernel socket buffer + 64-frame queue and is evicted.
+	payload := record.SensorByeData{Reason: strings.Repeat("a", 2048)}
+	emitted := 0
 	start := time.Now()
-	for i := 0; i < totalLoss; i++ {
-		env := record.NewEnvelope(0, record.TypeSensorLoss, int64(50_000_000_000+i), nil, record.SensorLossData{
-			WindowNS: 1_000_000_000,
-		})
+	for i := 0; i < 600; i++ {
+		env := record.NewEnvelope(0, record.TypeSensorBye, int64(50_000_000_000+i), nil, payload)
 		if err := w.Emit(env); err != nil {
 			t.Fatalf("Emit(%d): %v", i, err)
 		}
+		emitted++
+		select {
+		case <-healthyAck:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("healthy client stalled at frame %d", i)
+		}
+		w.mu.Lock()
+		remaining := len(w.clients)
+		w.mu.Unlock()
+		if remaining == 1 && w.SocketDropsTotal() > 0 {
+			break
+		}
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("Emit blocked on slow client (%v)", elapsed)
 	}
 	if drops := w.SocketDropsTotal(); drops == 0 {
@@ -185,7 +217,7 @@ func TestSlowSocketClientDroppedWithoutBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotHealthy := <-healthyDone
-	if gotHealthy != 1+totalLoss {
-		t.Fatalf("healthy client received %d lines, want %d (hello + %d loss)", gotHealthy, 1+totalLoss, totalLoss)
+	if gotHealthy != 1+emitted {
+		t.Fatalf("healthy client received %d lines, want %d (hello + %d emitted)", gotHealthy, 1+emitted, emitted)
 	}
 }
