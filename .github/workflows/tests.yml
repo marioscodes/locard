@@ -8,11 +8,83 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  sensor:
-    name: sensor tests (Python ${{ matrix.python }})
+  changes:
+    name: detect changed areas
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      sensor_bpf: ${{ steps.filter.outputs.sensor_bpf }}
+      python_core: ${{ steps.filter.outputs.python_core }}
+      python_tui: ${{ steps.filter.outputs.python_tui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "sensor_bpf=true" >> "$GITHUB_OUTPUT"
+            echo "python_core=true" >> "$GITHUB_OUTPUT"
+            echo "python_tui=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            CHANGED="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          else
+            BEFORE="${{ github.event.before }}"
+            if [[ -z "$BEFORE" || "$BEFORE" == "0000000000000000000000000000000000000000" ]]; then
+              echo "sensor_bpf=true" >> "$GITHUB_OUTPUT"
+              echo "python_core=true" >> "$GITHUB_OUTPUT"
+              echo "python_tui=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            CHANGED="$(git diff --name-only "$BEFORE" "${{ github.sha }}")"
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          sensor_bpf=false
+          python_core=false
+          python_tui=false
+
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            case "$f" in
+              .github/workflows/tests.yml)
+                sensor_bpf=true; python_core=true; python_tui=true ;;
+              sensor/*|tools/check_bpf_helpers.py|tests/test_bpf_helpers.py|schema/sensor-record.schema.json|schema/examples/sensor-record.json)
+                sensor_bpf=true ;;
+            esac
+            case "$f" in
+              locard/tui/*|locard/tui_*.py|locard/snapshot.py|locard/replaying.py|locard/pipeline.py|locard/__main__.py|tests/test_tui*.py|tests/_tui_support.py|pyproject.toml)
+                python_tui=true ;;
+            esac
+            case "$f" in
+              locard/*|config/*|schema/*|tools/*|tests/*|docs/*|eval/*|dev/*|compose.yaml|Dockerfile|pyproject.toml|AGENTS.md|README.md)
+                python_core=true ;;
+            esac
+          done <<< "$CHANGED"
+
+          echo "sensor_bpf=$sensor_bpf" >> "$GITHUB_OUTPUT"
+          echo "python_core=$python_core" >> "$GITHUB_OUTPUT"
+          echo "python_tui=$python_tui" >> "$GITHUB_OUTPUT"
+
+  python-core:
+    name: python core tests (Python ${{ matrix.python }})
+    needs: changes
+    if: needs.changes.outputs.python_core == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +97,44 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install Locard with test dependencies
-        run: pip install -e ".[test,tui]" "setuptools>=68" wheel
+        run: pip install -e ".[test]" "setuptools>=68" wheel
       # Tests that need raw Tracee recordings (kept out of git) or a VM skip themselves; -rs lists why.
-      - name: Run the test suite
-        run: python -m pytest -q -rs
+      - name: Run non-TUI test suite
+        run: python -m pytest -q -rs --ignore-glob='tests/test_tui*.py'
+
+  python-tui:
+    name: python TUI tests (Python 3.11)
+    needs: changes
+    if: needs.changes.outputs.python_tui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install Locard with test and TUI dependencies
+        run: pip install -e ".[test,tui]" "setuptools>=68" wheel
+      - name: Run TUI test suite
+        run: python -m pytest -q -rs tests/test_tui*.py
+
+  sensor-bpf:
+    name: custom eBPF sensor (C + Go)
+    needs: changes
+    if: needs.changes.outputs.sensor_bpf == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: sensor/go.mod
+      - name: Install BPF clang toolchain and libbpf headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libbpf-dev
+      - name: Compile BPF objects and verify observe-only helper allowlist
+        run: make -C sensor check-helpers
+      - name: Run Go sensor unit tests and build static binary
+        run: make -C sensor test build && ./sensor/bin/locard-sensor --dry-run
