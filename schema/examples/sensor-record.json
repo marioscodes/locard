@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "type": "sensor_hello",
+  "seq": 1,
+  "ts_boot_ns": 50000000000,
+  "data": {
+    "stream_id": "63a95355-4849-4ad0-8565-d54672b203a8",
+    "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+    "boot_epoch_ns": 1765000000000000000,
+    "realtime_ns": 1765000050000000000,
+    "sensor_version": "0.1.0-k1",
+    "kernel": "7.3.5-100.fc43.x86_64",
+    "arch": "x86_64",
+    "sensor_pid": 4200,
+    "sensor_start_boot_ns": 49000000000,
+    "host_ns": {
+      "mnt": 4026531841,
+      "pid": 4026531836,
+      "net": 4026531840,
+      "user": 4026531837
+    },
+    "hooks_ok": ["noop"],
+    "hooks_failed": []
+  }
+}

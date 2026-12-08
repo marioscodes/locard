@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://locard.example/schema/sensor-record.schema.json",
+  "title": "Locard local eBPF sensor NDJSON record (v1)",
+  "description": "Local-only tagged-union NDJSON record emitted by locard-sensor to stdout or a mode-0600 Unix socket. Never sent over the network (E34). 64-bit integers must be serialized as lexical JSON integers (no fractional part).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "type", "seq", "ts_boot_ns", "data"],
+  "properties": {
+    "v": { "const": 1 },
+    "type": {
+      "type": "string",
+      "enum": [
+        "sensor_hello",
+        "sensor_heartbeat",
+        "sensor_loss",
+        "sensor_bye",
+        "proc_snapshot",
+        "fork",
+        "exec",
+        "exit",
+        "file_open",
+        "file_op",
+        "file_summary",
+        "file_fail",
+        "connect",
+        "bind_listen",
+        "net_turn",
+        "conn_summary",
+        "dns",
+        "tls_sni",
+        "priv_alert"
+      ]
+    },
+    "seq": { "$ref": "#/$defs/uint64" },
+    "ts_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+    "cpu": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "truncated": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "uniqueItems": true
+    },
+    "proc": { "$ref": "#/$defs/proc_context" },
+    "data": { "type": "object" }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "sensor_hello" } } }, "then": { "not": { "required": ["proc"] }, "properties": { "data": { "$ref": "#/$defs/sensor_hello_data" } } } },
+    { "if": { "properties": { "type": { "const": "sensor_heartbeat" } } }, "then": { "not": { "required": ["proc"] }, "properties": { "data": { "$ref": "#/$defs/sensor_heartbeat_data" } } } },
+    { "if": { "properties": { "type": { "const": "sensor_loss" } } }, "then": { "not": { "required": ["proc"] }, "properties": { "data": { "$ref": "#/$defs/sensor_loss_data" } } } },
+    { "if": { "properties": { "type": { "const": "sensor_bye" } } }, "then": { "not": { "required": ["proc"] }, "properties": { "data": { "$ref": "#/$defs/sensor_bye_data" } } } },
+    { "if": { "properties": { "type": { "const": "proc_snapshot" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/proc_snapshot_data" } } } },
+    { "if": { "properties": { "type": { "const": "fork" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/fork_data" } } } },
+    { "if": { "properties": { "type": { "const": "exec" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/exec_data" } } } },
+    { "if": { "properties": { "type": { "const": "exit" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/exit_data" } } } },
+    { "if": { "properties": { "type": { "const": "file_open" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/file_open_data" } } } },
+    { "if": { "properties": { "type": { "const": "file_op" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/file_op_data" } } } },
+    { "if": { "properties": { "type": { "const": "file_summary" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/file_summary_data" } } } },
+    { "if": { "properties": { "type": { "const": "file_fail" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/file_fail_data" } } } },
+    { "if": { "properties": { "type": { "const": "connect" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/connect_data" } } } },
+    { "if": { "properties": { "type": { "const": "bind_listen" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/bind_listen_data" } } } },
+    { "if": { "properties": { "type": { "const": "net_turn" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/net_turn_data" } } } },
+    { "if": { "properties": { "type": { "const": "conn_summary" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/conn_summary_data" } } } },
+    { "if": { "properties": { "type": { "const": "dns" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/dns_data" } } } },
+    { "if": { "properties": { "type": { "const": "tls_sni" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/tls_sni_data" } } } },
+    { "if": { "properties": { "type": { "const": "priv_alert" } } }, "then": { "required": ["proc"], "properties": { "data": { "$ref": "#/$defs/priv_alert_data" } } } }
+  ],
+  "$defs": {
+    "uint64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "int64_nonneg": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "int64": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 },
+    "pid": {
+      "description": "Linux PID/TID upper bound (PID_MAX_LIMIT = 4194304 in include/linux/threads.h; sure: verified).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4194304
+    },
+    "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "base64": { "type": "string", "pattern": "^[A-Za-z0-9+/]*={0,2}$" },
+    "namespaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mnt": { "$ref": "#/$defs/uint64" },
+        "pid": { "$ref": "#/$defs/uint64" },
+        "net": { "$ref": "#/$defs/uint64" },
+        "user": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "proc_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "tid", "ppid", "proc_start_boot_ns", "uid", "euid", "cgroup_id", "comm"],
+      "properties": {
+        "pid": { "$ref": "#/$defs/pid" },
+        "tid": { "$ref": "#/$defs/pid" },
+        "ppid": { "$ref": "#/$defs/pid" },
+        "proc_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "thread_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "euid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "cgroup_id": { "$ref": "#/$defs/uint64" },
+        "comm": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "sensor_hello_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream_id", "boot_id", "boot_epoch_ns", "realtime_ns",
+        "sensor_version", "kernel", "arch", "sensor_pid",
+        "sensor_start_boot_ns", "host_ns", "hooks_ok", "hooks_failed"
+      ],
+      "properties": {
+        "stream_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "boot_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "boot_epoch_ns": { "$ref": "#/$defs/int64" },
+        "realtime_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "sensor_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kernel": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "arch": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "sensor_pid": { "$ref": "#/$defs/pid" },
+        "sensor_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "host_ns": { "$ref": "#/$defs/namespaces" },
+        "hooks_ok": { "type": "array", "items": { "type": "string" } },
+        "hooks_failed": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "sensor_heartbeat_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["boot_epoch_ns", "realtime_ns"],
+      "properties": {
+        "boot_epoch_ns": { "$ref": "#/$defs/int64" },
+        "realtime_ns": { "$ref": "#/$defs/int64_nonneg" }
+      }
+    },
+    "sensor_loss_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ringbuf_drops_total", "map_drops_total", "socket_drops_total", "window_ns"],
+      "properties": {
+        "ringbuf_drops_total": { "$ref": "#/$defs/uint64" },
+        "map_drops_total": { "$ref": "#/$defs/uint64" },
+        "socket_drops_total": { "$ref": "#/$defs/uint64" },
+        "packet_drops_total": { "$ref": "#/$defs/uint64" },
+        "window_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "culprit_pid": { "$ref": "#/$defs/pid" },
+        "culprit_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" }
+      }
+    },
+    "sensor_bye_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "proc_snapshot_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "ppid", "proc_start_boot_ns", "comm"],
+      "properties": {
+        "pid": { "$ref": "#/$defs/pid" },
+        "ppid": { "$ref": "#/$defs/pid" },
+        "proc_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "ppid_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "euid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "comm": { "type": "string", "maxLength": 64 },
+        "exe_path": { "type": "string" },
+        "exe_path_b64": { "$ref": "#/$defs/base64" },
+        "argv": { "type": "array", "items": { "type": "string" } },
+        "cwd": { "type": "string" },
+        "ns": { "$ref": "#/$defs/namespaces" }
+      }
+    },
+    "fork_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parent_pid", "parent_tid", "parent_start_boot_ns", "child_pid", "child_tid", "child_start_boot_ns"],
+      "properties": {
+        "parent_pid": { "$ref": "#/$defs/pid" },
+        "parent_tid": { "$ref": "#/$defs/pid" },
+        "parent_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "child_pid": { "$ref": "#/$defs/pid" },
+        "child_tid": { "$ref": "#/$defs/pid" },
+        "child_ppid": { "$ref": "#/$defs/pid" },
+        "child_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "ns": { "$ref": "#/$defs/namespaces" }
+      }
+    },
+    "exec_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exe_path", "argv", "argc", "cwd", "dev", "inode"],
+      "properties": {
+        "exe_path": { "type": "string" },
+        "exe_path_b64": { "$ref": "#/$defs/base64" },
+        "filename": { "type": "string" },
+        "filename_b64": { "$ref": "#/$defs/base64" },
+        "script_path": { "type": "string" },
+        "script_path_b64": { "$ref": "#/$defs/base64" },
+        "interpreter": { "type": "string" },
+        "argv": { "type": "array", "items": { "type": "string" } },
+        "argv_b64": { "type": "array", "items": { "$ref": "#/$defs/base64" } },
+        "argc": { "type": "integer", "minimum": 0 },
+        "cwd": { "type": "string" },
+        "cwd_b64": { "$ref": "#/$defs/base64" },
+        "dev": { "$ref": "#/$defs/uint64" },
+        "inode": { "$ref": "#/$defs/uint64" },
+        "ctime_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "inode_mode": { "type": "integer", "minimum": 0 },
+        "exe_nlink": { "type": "integer", "minimum": 0 },
+        "exe_fileless": { "type": "boolean" },
+        "sha256": { "type": "string" },
+        "ppid_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "auid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "pgid": { "$ref": "#/$defs/pid" },
+        "sid": { "$ref": "#/$defs/pid" },
+        "stdin_kind": { "type": "string", "enum": ["tty", "pipe", "null", "sock", "file", "unknown"] },
+        "stdin_path": { "type": "string" },
+        "stdin_dev": { "$ref": "#/$defs/uint64" },
+        "stdin_ino": { "$ref": "#/$defs/uint64" },
+        "env_keys": { "type": "array", "items": { "type": "string", "pattern": "^[^=]{1,64}$" } },
+        "ns": { "$ref": "#/$defs/namespaces" },
+        "ns_pid": { "$ref": "#/$defs/pid" }
+      }
+    },
+    "exit_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit_code", "signal", "process_exit"],
+      "properties": {
+        "exit_code": { "type": "integer" },
+        "signal": { "type": "integer", "minimum": 0 },
+        "exit_status": { "type": "integer" },
+        "process_exit": { "type": "boolean" }
+      }
+    },
+    "file_open_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pathname", "open_flags", "flags", "path_resolved", "dev", "inode"],
+      "properties": {
+        "pathname": { "type": "string" },
+        "pathname_b64": { "$ref": "#/$defs/base64" },
+        "open_flags": { "type": "integer", "minimum": 0 },
+        "flags": { "type": "array", "items": { "type": "string" } },
+        "path_resolved": { "type": "boolean" },
+        "in_execve": { "type": "boolean" },
+        "dev": { "$ref": "#/$defs/uint64" },
+        "inode": { "$ref": "#/$defs/uint64" },
+        "inode_mode": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "file_op_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "pathname", "ret"],
+      "properties": {
+        "op": { "type": "string", "enum": ["unlink", "rename", "chmod", "link", "symlink"] },
+        "pathname": { "type": "string" },
+        "pathname_b64": { "$ref": "#/$defs/base64" },
+        "dst_path": { "type": "string" },
+        "dst_path_b64": { "$ref": "#/$defs/base64" },
+        "dev": { "$ref": "#/$defs/uint64" },
+        "inode": { "$ref": "#/$defs/uint64" },
+        "mode": { "type": "integer", "minimum": 0 },
+        "nlink_after": { "type": "integer", "minimum": 0 },
+        "ret": { "type": "integer" }
+      }
+    },
+    "file_summary_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "proc_start_boot_ns", "first_ts_boot_ns", "last_ts_boot_ns", "window_ns", "dir_prefix", "count"],
+      "properties": {
+        "pid": { "$ref": "#/$defs/pid" },
+        "proc_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "first_ts_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "last_ts_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "window_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "dir_prefix": { "type": "string" },
+        "count": { "$ref": "#/$defs/uint64" },
+        "ro_count": { "$ref": "#/$defs/uint64" },
+        "wo_count": { "$ref": "#/$defs/uint64" },
+        "rw_count": { "$ref": "#/$defs/uint64" },
+        "dents_count": { "$ref": "#/$defs/uint64" },
+        "distinct_dirs": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "file_fail_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "proc_start_boot_ns", "first_ts_boot_ns", "last_ts_boot_ns", "window_ns", "dir_prefix", "errno", "count"],
+      "properties": {
+        "pid": { "$ref": "#/$defs/pid" },
+        "proc_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "first_ts_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "last_ts_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "window_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "dir_prefix": { "type": "string" },
+        "errno": { "type": "integer", "minimum": 1 },
+        "count": { "$ref": "#/$defs/uint64" },
+        "sample_path": { "type": "string" }
+      }
+    },
+    "connect_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sock_cookie", "family", "proto", "addr", "port", "ret"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "family": { "type": "string", "enum": ["AF_INET", "AF_INET6", "AF_UNIX"] },
+        "proto": { "type": "string", "enum": ["tcp", "udp", "unix"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "addr": { "type": "string" },
+        "port": { "$ref": "#/$defs/port" },
+        "unix_path": { "type": "string" },
+        "unix_path_b64": { "$ref": "#/$defs/base64" },
+        "mapped_v4": { "type": "boolean" },
+        "ret": { "type": "integer" }
+      }
+    },
+    "bind_listen_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sock_cookie", "family", "proto", "addr", "port"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "family": { "type": "string", "enum": ["AF_INET", "AF_INET6", "AF_UNIX"] },
+        "proto": { "type": "string", "enum": ["tcp", "udp", "unix"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "addr": { "type": "string" },
+        "port": { "$ref": "#/$defs/port" },
+        "ret": { "type": "integer" }
+      }
+    },
+    "net_turn_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sock_cookie", "proto", "dst_addr", "dst_port", "turn_index", "turn_dir"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "proto": { "type": "string", "enum": ["tcp", "udp"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "dst_addr": { "type": "string" },
+        "dst_port": { "$ref": "#/$defs/port" },
+        "turn_index": { "$ref": "#/$defs/uint64" },
+        "turn_dir": { "type": "string", "enum": ["tx_start", "rx_start"] },
+        "prev_tx_bytes": { "$ref": "#/$defs/uint64" },
+        "prev_rx_bytes": { "$ref": "#/$defs/uint64" },
+        "first_byte_latency_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "rx_duration_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "rx_chunks": { "$ref": "#/$defs/uint64" },
+        "idle_host_actions": { "$ref": "#/$defs/uint64" }
+      }
+    },
+    "conn_summary_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sock_cookie", "proto", "dst_addr", "dst_port", "tx_bytes", "rx_bytes", "duration_ns", "closed"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "proto": { "type": "string", "enum": ["tcp", "udp"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "dst_addr": { "type": "string" },
+        "dst_port": { "$ref": "#/$defs/port" },
+        "tx_bytes": { "$ref": "#/$defs/uint64" },
+        "rx_bytes": { "$ref": "#/$defs/uint64" },
+        "tx_pkts": { "$ref": "#/$defs/uint64" },
+        "rx_pkts": { "$ref": "#/$defs/uint64" },
+        "turn_count": { "$ref": "#/$defs/uint64" },
+        "duration_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "closed": { "type": "boolean" },
+        "errno": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "dns_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proto", "src_addr", "src_port", "dst_addr", "dst_port", "tx_id", "is_response", "rcode", "questions", "answers"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "proto": { "type": "string", "enum": ["udp", "tcp"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "dst_addr": { "type": "string" },
+        "dst_port": { "$ref": "#/$defs/port" },
+        "tx_id": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "is_response": { "type": "boolean" },
+        "rcode": { "type": "integer", "minimum": 0 },
+        "questions": { "type": "array", "items": { "type": "string" } },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type", "value"],
+            "properties": {
+              "name": { "type": "string" },
+              "type": { "type": "string" },
+              "value": { "type": "string" },
+              "ttl": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "tls_sni_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proto", "src_addr", "src_port", "dst_addr", "dst_port", "sni"],
+      "properties": {
+        "sock_cookie": { "$ref": "#/$defs/uint64" },
+        "proto": { "type": "string", "enum": ["tcp", "udp"] },
+        "src_addr": { "type": "string" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "dst_addr": { "type": "string" },
+        "dst_port": { "$ref": "#/$defs/port" },
+        "sni": { "type": "string" },
+        "alpn": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "priv_alert_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "ret"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "ptrace", "process_vm_readv", "process_vm_writev", "proc_mem_open",
+            "memfd_create", "execveat", "mprotect_rwx", "bpf_prog_load",
+            "cred_escalate", "raw_socket", "io_uring_setup", "unshare", "setns", "userfaultfd"
+          ]
+        },
+        "ret": { "type": "integer" },
+        "target_pid": { "$ref": "#/$defs/pid" },
+        "target_start_boot_ns": { "$ref": "#/$defs/int64_nonneg" },
+        "flags": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

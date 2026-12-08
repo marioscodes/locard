@@ -25,6 +25,7 @@ Paths in this table are relative to `locard/`.
 | `_io.py`, `_paths.py`, `_procfs.py` | Internal helpers for atomic file writes, path/label normalisation, and `/proc` parsing shared across modules. | `write_atomic()`, `normalize_path()`, `parse_stat_text()` |
 | `events.py` | Define the records shared by event sources and the pipeline. | `ProcKey`, `Fork`, `Exec`, `Exit`, `FileOpen`, `Connect`, `Dns`, `EnvKey` |
 | `reader.py` | Parse Tracee lines, count malformed input and sort offline recordings. | `parse_event()`, `parse_lines()`, `replay()` |
+| `sensor_reader.py` | Parse local `locard-sensor` NDJSON records into `events.py` types, track cumulative drop stats and sort replays by `(ts_boot_ns, seq)`. | `SensorReadStats`, `parse_sensor_lines()`, `replay_sensor()` |
 | `sources.py` | Select a source, stream Tracee or paced replay input, reorder events and filter PIDs. | `pick_source()`, `tracee_source()`, `replay_source()`, `reorder()`, `drop_pids()` |
 | `procsource.py` | Poll `/proc`, watch files with inotify and seed addresses for AI domains. | `proc_source()`, `InotifyCanaryWatch`, `seed_ai_domains()` |
 | `tree.py` | Track processes by PID and start time, keep parent links and derive identities from execs. | `ProcessTree.apply()`, `ProcessTree.chain()`, `ProcessTree.prune()`, `identity()` |
@@ -55,4 +56,4 @@ Paths in this table are relative to `locard/`.
 
 The rule files in `config/` cover AI signals and domains, decoys, sensitive file rules, process identities, wire identities and detector settings.
 
-[tools/scenarios.py](../tools/scenarios.py) runs labelled batches in the dev VM. [tools/fakeai.py](../tools/fakeai.py) serves canned AI replies for recordings. [tools/evaluate.py](../tools/evaluate.py) assigns splits and scores recordings. [tools/score_of_record.py](../tools/score_of_record.py) checks frozen config hashes and applies the pre-registered ship rule. The broad AI-loop labels are listed in [eval/LABELS.md](../eval/LABELS.md).
+[tools/scenarios.py](../tools/scenarios.py) runs labelled batches in the dev VM. [tools/fakeai.py](../tools/fakeai.py) serves canned AI replies for recordings. [tools/evaluate.py](../tools/evaluate.py) assigns splits and scores recordings. [tools/score_of_record.py](../tools/score_of_record.py) checks frozen config hashes and applies the pre-registered ship rule. [tools/check_bpf_helpers.py](../tools/check_bpf_helpers.py) enforces the observe-only BPF helper allowlist on compiled `.bpf.o` objects under `sensor/bpf/`. The broad AI-loop labels are listed in [eval/LABELS.md](../eval/LABELS.md).

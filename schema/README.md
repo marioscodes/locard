@@ -12,6 +12,7 @@ Each JSON Schema uses draft 2020-12 and describes a complete JSON payload.
 | `heartbeat.schema.json` | Status, timestamp, queue depth, and cumulative health counters sent to the heartbeat endpoint. |
 | `heartbeat-response.schema.json` | Policy version returned by the heartbeat endpoint. |
 | `policy.schema.json` | Effective policy version, `monitor` or `block` mode, and AI tool domains read by the sensor. |
+| [sensor-record.schema.json](sensor-record.schema.json) | **Local-only** tagged-union NDJSON record emitted by `locard-sensor` to stdout or a mode-0600 Unix socket (`v=1`, native 64-bit JSON integers, never sent over the network). |
 
 Outgoing payloads are strict and reject unknown fields. Incoming payloads describe
 the fields the sensor reads and accept additional fields as the server evolves.

@@ -15,3 +15,7 @@ scratch/
 
 # Local planning notes
 planning/
+
+# Custom eBPF sensor build artifacts (Stage K1+)
+sensor/bin/
+sensor/bpf/*.bpf.o
