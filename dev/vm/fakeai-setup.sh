@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fakeai-setup.sh: install the fake AI endpoint INSIDE the VM (T11c, E26). Run by Marios:
+# fakeai-setup.sh: install the fake AI endpoint INSIDE the VM (T11c, E26). Run by the maintainer:
 #   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh           install or update (safe to run again)
 #   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh --remove  undo everything this script did
 #   cd ~/panopticon && sudo ./dev/vm/fakeai-setup.sh off       fake DNS answers off (T14, E45)

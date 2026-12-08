@@ -104,7 +104,7 @@ def test_readme_links_the_team_platform() -> None:
     assert "https://github.com/Dit-Commit/panopticon" in readme
 
 
-# Keys added to shipped configs after the evaluation freeze (option 1, Marios, 4 Dec 2026).
+# Keys added to shipped configs after the evaluation freeze (option 1, maintainer, 4 Dec 2026).
 # Each entry: file -> dotted key paths, with the reason and the evidence that no scored
 # recording is affected. Anything else that differs from the frozen copy still fails.
 POST_FREEZE_KEYS: dict[str, tuple[str, ...]] = {
@@ -134,14 +134,14 @@ POST_FREEZE_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 # Keys removed from shipped configs after the evaluation freeze (P13, audit A4-2, decision D4,
-# Marios, 4 Dec 2026). Each must still be in the frozen copy and absent from the shipped file.
+# maintainer, 4 Dec 2026). Each must still be in the frozen copy and absent from the shipped file.
 POST_FREEZE_REMOVED: dict[str, tuple[str, ...]] = {
     # Unverified LM Studio port 1234: any local client of any service there was enrolled.
     # Port 1234 appears in 0 lines of every recording archive (fit/tune, held-out 1 and 2, desktop).
     "ai_signals.toml": ("local_ai.lm-studio",),
 }
 
-# Keys modified in shipped configs after the evaluation freeze (D6 / E184, Marios, 6 Dec 2026).
+# Keys modified in shipped configs after the evaluation freeze (D6 / E184, maintainer, 6 Dec 2026).
 # Each entry maps dotted key -> (frozen_value, shipped_value); both sides are checked exactly.
 POST_FREEZE_MODIFIED: dict[str, dict[str, tuple[object, object]]] = {
     # D6 / audit A6-2: drop over-broad **/*export*.csv while keeping **/customers*.csv.

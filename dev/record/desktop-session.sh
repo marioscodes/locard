@@ -89,7 +89,7 @@ This records, for the WHOLE machine, until it stops:
   - every file that is opened (names, not contents)
   - every network connection
 It runs Tracee in a privileged Docker container (it needs kernel access to see programs).
-The recording stays on this laptop until YOU send it to Marios.
+The recording stays on this laptop until YOU share it.
 TXT
     if [[ -z "$agent" ]]; then echo "Do not run an active AI agent meanwhile (completion and chat panels are fine)."
     else echo "This is the AGENT session: use your agent ($agent) for real work. Never put prompts or code in --notes."; fi
@@ -163,7 +163,7 @@ cmd_pack() {
     echo "size:    $(du -h "$archive" | cut -f1)"
     echo "sha256:  $(sha256sum "$archive" | cut -d' ' -f1)"
   fi
-  echo "send this file to Marios directly (not git, not a shared drive)"
+  echo "share this file directly with the maintainer (not git, not a shared drive)"
 }
 
 # The six event types Tracee records. Source: edr/tracee/policy.yaml (keep in sync).

@@ -68,7 +68,7 @@ def test_pack_dry_run(tmp_path: Path) -> None:
     assert f"{name}.tar." in r.stdout
     assert f"{name}.ndjson" in r.stdout
     assert f"{name}.meta.json" in r.stdout
-    assert "send this file to Marios directly (not git, not a shared drive)" in r.stdout
+    assert "share this file directly with the maintainer (not git, not a shared drive)" in r.stdout
 
 
 # --- T53 extension: agent session (E142) ---
@@ -221,7 +221,7 @@ def test_pack_dry_run_shows_verify_result(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stdout + r.stderr
     assert "missing: security_file_open" in r.stdout
     assert f"{REC_NAME}.tar." in r.stdout
-    assert "send this file to Marios directly" in r.stdout
+    assert "share this file directly with the maintainer" in r.stdout
 
 
 def test_stop_dry_run_with_name_does_not_stop(tmp_path: Path) -> None:

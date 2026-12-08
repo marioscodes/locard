@@ -14,7 +14,7 @@ Tracee runs in a privileged container. It records process starts with command-li
 
 ## Record your sessions
 
-First, work without an active AI agent. An active agent runs commands or edits files on its own. Inline completion and chat that only answers questions are fine. If you run an active agent during this session, tell Marios so he can relabel it.
+First, work without an active AI agent. An active agent runs commands or edits files on its own. Inline completion and chat that only answers questions are fine. If you run an active agent during this session, tell the maintainer so it can be relabeled.
 
 ```bash
 dev/record/desktop-session.sh start --who yourname --apps "vscode,firefox,git,docker" --minutes 30
@@ -29,7 +29,7 @@ dev/record/desktop-session.sh start --who yourname --apps "vscode,firefox,git,do
 
 Replace `yourname`, the app list, and `VERSION` with your own values. `--who` and `--agent` accept lowercase letters, digits, and hyphens, with a limit of 20 characters. Type `yes` at the confirmation prompt.
 
-About a minute into each session, run this in another terminal. It checks the newest recording by default. It should print `all six event types present`. If it prints `missing: ...`, stop the session and tell Marios.
+About a minute into each session, run this in another terminal. It checks the newest recording by default. It should print `all six event types present`. If it prints `missing: ...`, stop the session and tell the maintainer.
 
 ```bash
 dev/record/desktop-session.sh verify
@@ -41,4 +41,4 @@ dev/record/desktop-session.sh verify
 
 The recorder prints the archive path, size, and SHA-256 checksum. By default it saves the archive in `~/recordings/`. It uses `.tar.zst` when `zstd` is installed and `.tar.gz` otherwise. Each archive contains the raw events and the session metadata. To pack the newest session again, run `dev/record/desktop-session.sh pack`. Packing reports missing event types and still writes the archive.
 
-The archives stay on your laptop until you share them. Send one archive per session directly to Marios. Keep raw recordings out of git, shared drives, and group chats.
+The archives stay on your laptop until you share them. Send one archive per session directly to the maintainer. Keep raw recordings out of git, shared drives, and group chats.

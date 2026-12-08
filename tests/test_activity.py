@@ -1,6 +1,6 @@
 """Tests for L5: the live activity feed of an enrolled tree (revised test list, items 1-9, 11, 12).
 
-Card: planning/L5-activity-feed.md ("Revised test list" and decisions D1-D4, approved by Marios).
+Card: planning/L5-activity-feed.md ("Revised test list" and decisions D1-D4, approved by the maintainer).
 The frame codec (item 10) is in ``tests/test_activity_frame.py``.
 
 Public interface these tests pin (the implementer builds against it and never edits the tests):

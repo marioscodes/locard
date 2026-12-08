@@ -1,4 +1,4 @@
-"""Tests for the live-TUI frame codec (card L1, items 1-9; list approved by Marios, Sat 5 Dec).
+"""Tests for the live-TUI frame codec (card L1, items 1-9; list approved by the maintainer, Sat 5 Dec).
 
 Interface these tests assume (from planning/L1-snapshot-codec.md):
 

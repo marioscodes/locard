@@ -137,7 +137,7 @@ rm -f edr/recordings/NAME.ndjson edr/recordings/NAME.meta.json                  
 
 If you forget, that run's `record` step fails with `... exists; pick another name`, the run is reported `failed`, and the rest of the batch goes on.
 
-### Acceptance checklist (Marios, VM running)
+### Acceptance checklist (maintainer, VM running)
 
 Run each line on the laptop from the repo root unless it says "in the VM".
 
@@ -308,7 +308,7 @@ Same `SEED` twice gives the same commands and the same waits (`PACE=dry` output 
 3. `cd edr && uv run --no-sync pytest tests/test_scenarios_library.py`, then `./dev/vm/scenarios.sh list` (no `INVALID`).
 4. A batch is a TOML file in `eval/edr/batches/`: one `[[run]]` per scenario, `seeds = [...]` one recording per seed. Use seeds not used before for that scenario, so new recordings are new sessions. `night-1.toml` says in its comments how it is sized.
 
-### Acceptance checklist (T11b, Marios, VM running)
+### Acceptance checklist (T11b, maintainer, VM running)
 
 1. **Tools.** Laptop `./dev/vm/vm.sh sync`, then in the VM (normal network): `cd ~/panopticon && ./dev/vm/post-install.sh --scenarios`.
    *Expect* the last line `Scenario tools: git version ..., GNU Make ..., gcc ..., pytest ..., node v..., npm ...`. *If* `pytest` shows `No module named pytest`: report it (package name).
@@ -576,11 +576,11 @@ The runner reads one header per script, so each `exfil` value has its own wrappe
 task of the wrapper's group: `seed mod number of tasks`. `eval/edr/batches/agy-night.toml` has 20 runs
 (5 wrappers x 4 seeds), all `net: open` (E45 cap).
 
-**Before the first batch** (card T14; the advisor and Marios do these, agents never do):
+**Before the first batch** (card T14; the advisor and maintainer do these, agents never do):
 
 1. Snapshot the VM (`pre-agy-sun15` was taken).
 2. Check that `agent` cannot read `/home/dev`, where the synced repo lives.
-3. Marios installs agy as `agent` and logs in; snapshot `agy-ready-sun15`.
+3. The maintainer installs agy as `agent` and logs in; snapshot `agy-ready-sun15`.
 4. Turn the fake DNS off, so agy reaches the real servers: `sudo ./dev/vm/fakeai-setup.sh off`
    (`on` turns it back, `status` shows it; the fake HTTPS server stays installed). The agy
    batch is the only one that needs it off. Turn it on again before any `agent-sim` or `ai-no-agent` run.

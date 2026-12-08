@@ -1,6 +1,6 @@
 """Tests for T64: behavioural enrollment (B25y rule) and WorkspaceJoint (B25v), off by default.
 
-Card: docs/TASKS.md, section "T64" and "T64 round 2" (E157, E161). Rows approved by Marios.
+Card: docs/TASKS.md, section "T64" and "T64 round 2" (E157, E161). Rows approved by the maintainer.
 
 Public interface assumed (see the test-writer report; nothing here imports a new module):
 

@@ -80,7 +80,7 @@ POLICY_VERSION = REPLAY_POLICY_VERSION
 GRID_N_CONN: tuple[int, ...] = (2, 3, 4, 6)
 GRID_SPAN_S: tuple[float, ...] = (3.0, 5.0, 10.0, 20.0, 40.0)
 GRID_N_CHILDREN: tuple[int, ...] = (1, 2, 3)
-# E143 (Marios approved the rows): Rule 1 grid, 3 x 3 points. Values are the card's; unverified
+# E143 (maintainer approved the rows): Rule 1 grid, 3 x 3 points. Values are the card's; unverified
 # until the grid has run on the real recordings.
 GRID_MIN_GAPS: tuple[int, ...] = (1, 2, 3)
 GRID_GAP_S: tuple[float, ...] = (0.5, 1.0, 2.0)

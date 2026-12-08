@@ -1,6 +1,6 @@
 # Strict and broad labels used in the evaluation
 
-The table was checked against the scripts on 18 Nov 2026 before prospective scoring. Marios approved it that evening (E165).
+The table was checked against the scripts on 18 Nov 2026 before prospective scoring. The maintainer approved it that evening (E165).
 
 Rule (E156): `ai_loop: true` = the scenario, **by design**, makes >= 2 AI round-trips with actions (child processes) in between. One-shot AI use, or AI use with no actions in between, stays a negative under both labels. Under the **strict** label (the headline, and E153's ship rule) every `ai-no-agent` run is a negative, whatever this file says.
 

@@ -71,7 +71,7 @@ from locard._io import write_atomic
 log = logging.getLogger(__name__)
 
 # Wait before the next flush may try again: start at 1 s, double after each failure, never more
-# than 60 s. Source: the T8 card and E53 in docs/DECISIONS.md (approved by Marios). The values are a judgement call,
+# than 60 s. Source: the T8 card and E53 in docs/DECISIONS.md (approved by the maintainer). The values are a judgement call,
 # not measured: 60 s keeps a down server from being hammered and still recovers within a minute.
 BACKOFF_START_S = 1.0
 BACKOFF_MAX_S = 60.0

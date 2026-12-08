@@ -38,7 +38,7 @@ EDR_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = EDR_ROOT / "config"
 CONFIG_NAME = "agent_loop.toml"
 
-# E146/Q-b (Marios, Tue 17): three points on ~15 positives; finer steps would overfit. Sure: decided.
+# E146/Q-b (maintainer, Tue 17): three points on ~15 positives; finer steps would overfit. Sure: decided.
 DEFAULT_GRID = (2.0, 3.0, 4.0)
 # E147/Q-a: tuning positives are agy + Claude runs. Sure: decided.
 REAL_AGENTS = frozenset({"agy", "claude"})
