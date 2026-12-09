@@ -1,6 +1,6 @@
 # `locard-sensor` — Observe-Only CO-RE eBPF Collector
 
-`sensor/` contains Locard's native Linux eBPF collector, written in CO-RE C (`sensor/bpf/`) and compiled into a static Go binary (`CGO_ENABLED=0`, `cilium/ebpf`). It emits local NDJSON records matching [`schema/sensor-record.schema.json`](../schema/sensor-record.schema.json) on stdout and optionally over a same-UID Unix socket, which [`locard/sensor_reader.py`](../locard/sensor_reader.py) feeds directly into the Python detection pipeline.
+`sensor/` contains Locard's native Linux eBPF collector, written in CO-RE C (`sensor/bpf/`) and compiled into a static Go binary (`CGO_ENABLED=0`, `cilium/ebpf`). It emits local NDJSON records matching [`schema/sensor-record.schema.json`](../schema/sensor-record.schema.json) on stdout and optionally over a same-UID Unix socket. [`locard/sensor_reader.py`](../locard/sensor_reader.py) maps these records onto the pipeline's event types, but it is not yet wired into `locard run`: today the pipeline takes input from Tracee, `/proc`, or recordings.
 
 > **Status:** The scaffold, record/output plumbing, ELF64 observe-only gate, and `noop` CO-RE program are landed and tested in CI. Live process, file, and socket hooks are the next milestone.
 

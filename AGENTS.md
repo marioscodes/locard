@@ -7,7 +7,7 @@ Read this file before changing anything in the repository.
 Locard detects autonomous AI agent activity on Linux using process starts, file access and network connections.
 
 ```
-Tracee, locard-sensor (eBPF), /proc + inotify, or a recording
+Tracee, /proc + inotify, or a recording   (locard-sensor: in development, not wired yet)
   → process tree → enrollment & detectors → fusion → event builder
                                                       → stdout NDJSON / TUI
 ```

@@ -7,7 +7,7 @@
 [![tests](https://github.com/marioscodes/locard/actions/workflows/tests.yml/badge.svg)](https://github.com/marioscodes/locard/actions/workflows/tests.yml)
 [![license](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](pyproject.toml)
-[![eBPF](https://img.shields.io/badge/eBPF-CO--RE%20observe--only-2ea44f.svg)](sensor/)
+[![eBPF sensor](https://img.shields.io/badge/eBPF%20sensor-scaffold-lightgrey.svg)](sensor/)
 
 [What it detects](#what-it-detects) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Evaluation](#evaluation) · [Roadmap](#roadmap)
 
@@ -15,7 +15,7 @@
 
 ![Terminal replay showing the agent process tree, detector evidence, and emitted events](docs/assets/tui-demo.gif)
 
-Named after Edmond Locard's exchange principle (*every contact leaves a trace*), Locard never reads prompts, file contents, or environment variable values. It observes process executions, file opens, and network connections — via eBPF ([Tracee](https://github.com/aquasecurity/tracee) or Locard's own observe-only CO-RE collector under [`sensor/`](sensor/)) or unprivileged `/proc` polling — to flag autonomous agent loops, sensitive-file exposure to AI services, and decoy secret access.
+Named after Edmond Locard's exchange principle (*every contact leaves a trace*), Locard never records prompts, file contents, or environment variable values. It observes process executions, file opens, and network connections — via eBPF ([Tracee](https://github.com/aquasecurity/tracee)) or unprivileged `/proc` polling — to flag autonomous agent loops, sensitive-file exposure to AI services, and decoy secret access. A custom observe-only eBPF collector ([`sensor/`](sensor/)) is in development and not yet wired into the pipeline.
 
 ---
 
@@ -28,7 +28,7 @@ Named after Edmond Locard's exchange principle (*every contact leaves a trace*),
 | `canary_touch` | Any process opens a planted decoy secret file | Deterministic inode/path match ([`canaries.toml`](config/canaries.toml)) |
 | `local_model` | A process opens a local LLM weight file (GGUF, safetensors) | Filename rules confirmed by 8-byte magic header when readable |
 
-> **Privacy by construction:** No prompts, file contents, or environment values ever leave the monitored process. Sensitive files are reported by label (e.g. `customer export`), never by path, and outgoing process names are pseudonymised via [`wire_identities.toml`](config/wire_identities.toml).
+> **Privacy by construction:** Prompts, file contents, and environment values are never recorded or sent. The `/proc` source reads a process's environment only to check for listed AI key *names*, and the model-file check reads at most an 8-byte header. Sensitive files are reported by label (e.g. `customer export`), never by path. Process names outside the public allowlist in [`wire_identities.toml`](config/wire_identities.toml) are replaced by a keyed hash (HMAC-SHA256, per-deployment key), or by `?` when no key is set.
 
 ---
 
@@ -117,7 +117,7 @@ locard/     Python detection pipeline, detectors, sources, and Textual TUI (core
 sensor/     Custom observe-only eBPF collector (CO-RE C, static Go loader, and ELF64 helper verifier)
 config/     TOML rules (agent loop, sensitive files, canaries, fusion, identities) and Tracee policy
 schema/     JSON Schemas (draft 2020-12) for detection events and local eBPF records
-demo/       Docker Compose overlays, mock AI server, agent-sim container, and sample recordings
+demo/       Demo config, mock AI server, agent-sim container, and sample recordings (Compose file is at the root)
 docs/       Usage guide, code map, and visual assets
 tests/      Pytest suite
 .github/    CI workflows, PR template, CODEOWNERS, and Dependabot config
@@ -125,7 +125,7 @@ tests/      Pytest suite
 
 Root files include [`Makefile`](Makefile), [`Dockerfile`](Dockerfile), [`compose.yaml`](compose.yaml), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`SECURITY.md`](SECURITY.md).
 
-## Engineering & Roadmap
+## Roadmap
 
 Locard uses a role-separated, test-driven workflow ([`AGENTS.md`](AGENTS.md)) with independent model reviews on core detectors, schemas, and eBPF hooks.
 

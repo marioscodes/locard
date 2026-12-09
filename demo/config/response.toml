@@ -8,7 +8,7 @@
 
 [freeze]
 value = false
-source = "the default demo is log-only (agent-sim registers as Demo Workstation, whose policy is block); the freeze demo uses demo/config-freeze (EDR_CONFIG_DIR)"
+source = "the default demo is log-only (agent-sim registers as Demo Workstation, whose policy is block)"
 
 [protect]
 value = [

@@ -1,4 +1,4 @@
-# EDR sensor code map
+# Code map
 
 The sensor turns Linux process, file and network activity into detection events. The Python pipeline lives in `locard/`, and the custom observe-only eBPF collector lives in `sensor/`.
 
