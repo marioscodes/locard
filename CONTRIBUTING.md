@@ -23,7 +23,7 @@ For the full engineering workflow, coding conventions, and hard rules (including
 
 ## Pull Requests
 
-- Work on a dedicated branch; do not open PRs directly from `main`.
+- Work on a dedicated branch; do not open PRs directly from `main`. The maintainer also works on branches and merges to `main` once CI passes.
 - Keep changes focused and test-driven: add or update tests for every behaviour change.
 - **Core modules** (`locard/detectors/`, `locard/fusion.py`, `locard/stats.py`, `sensor/bpf/`, and the Go loader) require maintainer review before merge.
 - **eBPF changes** under `sensor/bpf/` must be **one hook per PR** (~100–200 lines), pass `make -C sensor check-helpers`, and include a completed copy of [`sensor/REVIEW_TEMPLATE.md`](sensor/REVIEW_TEMPLATE.md) in the PR description.
@@ -31,7 +31,7 @@ For the full engineering workflow, coding conventions, and hard rules (including
 
 ## Developer Certificate of Origin (DCO)
 
-All commits must include a `Signed-off-by:` trailer certifying that you have the right to submit the work under the project's [Apache 2.0 License](LICENSE):
+Contributions from anyone other than the maintainer must include a `Signed-off-by:` trailer certifying that you have the right to submit the work under the project's [Apache 2.0 License](LICENSE). Commits made before December 2026 predate this policy.
 
 ```bash
 git commit -s -m "your commit message"

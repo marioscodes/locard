@@ -76,6 +76,18 @@ This command removes the demo volumes, including any saved Tracee output.
 docker compose --profile ebpf down -v
 ```
 
+### Plant decoy canaries
+
+`canary_touch` fires when any process opens a decoy that Locard planted. The decoys are listed in [`canaries.toml`](../config/canaries.toml) (for example `~/.aws/credentials.old`); `~/` means every listed user's home directory.
+
+```bash
+python -m locard canaries plant alice bob   # create decoys (mode 0600) for these users
+python -m locard canaries list --paths      # show what was planted
+python -m locard canaries remove            # delete decoys that are still unmodified
+```
+
+Every planted file is recorded in `canaries.json` in the state directory (`--state-dir`, else `LOCARD_STATE_DIR`, else `/var/lib/locard`), with its inode and SHA-256. The sensor reads the same manifest, so it alarms only on decoys it planted. `plant` never overwrites an existing file, and `remove` skips any decoy whose inode or hash has changed.
+
 ## Configuration
 
 For the settings in the table, command-line flags take precedence over environment variables, then `sensor.toml`, then built-in defaults. The run command looks for `sensor.toml` in the directory chosen by `--config-dir`, `LOCARD_CONFIG_DIR`, or `LOCARD_CONFIG`, in that order. If `--config-dir` or `LOCARD_CONFIG_DIR` supplies the path, `run` exits with an error unless the path is a directory containing a `sensor.toml` file. With none set it uses the bundled config. A `config_dir` entry in `sensor.toml` can set the directory for the other rule files.

@@ -28,7 +28,7 @@ For eBPF programs under `sensor/bpf/`, every change is one hook per PR (~100–2
 
 ## Hard rules
 
-- **Branches:** Work on a task branch. Never commit directly to `main`, push, or merge without maintainer approval.
+- **Branches:** Work on a task branch; changes reach `main` by merge once CI passes. Never push or merge without maintainer approval.
 - **Privileged commands:** Never run `sudo`, `docker`, or `ssh` without explicit maintainer approval. Never read SSH keys, `.env` files, or tokens.
 - **Privacy:** Keep raw recordings out of git. Never put file contents, prompt text, or environment variable values from monitored processes on the wire. Report sensitive file hits by label and apply `wire_names.py` pseudonymisation to outgoing process names.
 - **Observe-only eBPF:** Programs under `sensor/bpf/` must pass `sensor/scripts/check_bpf_helpers.py` (no enforcement helpers, no LSM hooks, `bpf_ktime_get_boot_ns` only).
@@ -46,7 +46,7 @@ For eBPF programs under `sensor/bpf/`, every change is one hook per PR (~100–2
 
 ```bash
 # Python sensor & TUI
-uv venv --python 3.11 && uv pip install -e '.[test,tui]'
+uv venv --python 3.11 && uv pip install -e '.[test,tui,dev]'   # or: python3 -m venv .venv && pip install -e '.[test,tui,dev]'
 uv run --no-sync pytest
 uv run --no-sync pytest tests/test_tree.py -x
 

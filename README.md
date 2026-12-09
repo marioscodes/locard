@@ -87,7 +87,7 @@ docker compose logs -f edr
 
 ```bash
 python -m pytest -q
-make -C sensor check-helpers test build
+make -C sensor check-helpers test build   # needs clang, Go 1.22+, and libbpf headers (see sensor/README.md)
 ```
 
 ---
