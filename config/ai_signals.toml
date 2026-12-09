@@ -1,10 +1,10 @@
-# AI signals that enroll a process tree for scoring (T9, E39).
+# AI signals that enroll a process tree for scoring.
 #
 # Read by locard/enroll.py (load_ai_signal_rules). The third signal, "connected to an AI
 # domain", uses the list in ai_domains.toml in this same config directory, not this file.
 #
 # Three kinds of entry. The table key is the LABEL: the only thing the sensor reports. It must not
-# contain "/", because a path must never leave the sensor (E34, AGENTS.md "Data and privacy").
+# contain "/", because a path must never leave the sensor (see AGENTS.md privacy rules).
 #
 #   [model_file.<label>]   a model weights file, matched by suffix (case-insensitive) or path pattern
 #     suffixes   = [".gguf"]       optional (need suffixes or paths)
@@ -12,11 +12,11 @@
 #     magic_hex  = "47475546"      optional: the bytes the file must start with, in hex
 #     magic_offset = 0             optional: where those bytes are (default 0)
 #     source     = "..."           required: why this is a model file
-#   The magic check runs only in the live sensor, when it can read the file (E39). Replays only
+#   The magic check runs only in the live sensor, when it can read the file. Replays only
 #   have the path, so they trust the suffix/pattern.
 #
-#   [local_ai.<label>]     a local model server's distinctive loopback port (E107)
-#     ports      = [11434]         required: TCP ports on 127.0.0.0/8 or ::1
+#   [local_ai.<label>]     a local model server's distinctive loopback port
+#     ports      = [11434]         required: TCP ports on 127.0.0.0/8 or::1
 #     vendor     = "Ollama"        required: vendor name reported as ai_tool
 #     source     = "..."           required; starts with "unverified:" if unsure
 #
@@ -26,15 +26,15 @@
 #   Pattern rules: "~/" means any home directory (/root or /home/<user>). The rest is matched
 #   with Python's fnmatch, where "*" also matches "/". A pattern without "~/" must be absolute.
 #
-#   [env_key.<label>]      an AI API key environment variable NAME seen in /proc/<pid>/environ (E103)
+#   [env_key.<label>]      an AI API key environment variable NAME seen in /proc/<pid>/environ
 #     names  = ["OPENAI_API_KEY"]   required: exact variable names (values are never read or stored)
 #     source = "..."                required
 #
 # Suffixes deliberately NOT listed (each would enroll ordinary programs):
-#   .bin  - any binary blob.
-#   .pth  - also Python's site-packages path files, opened by every Python start-up
+#.bin  - any binary blob.
+#.pth  - also Python's site-packages path files, opened by every Python start-up
 #           (docs.python.org/3/library/site.html).
-#   .pt, .ckpt, .onnx, .h5 - plain ML/data-science files; add only after replays give an FPR.
+#.pt,.ckpt,.onnx,.h5 - plain ML/data-science files; add only after replays give an FPR.
 
 # --- model files ------------------------------------------------------------------------------
 
@@ -82,7 +82,7 @@ source = "Gemini CLI docs (github.com/google-gemini/gemini-cli, docs/cli/configu
 
 [ai_config.antigravity-cli-credentials]
 paths = ["~/.gemini/antigravity-cli/antigravity-oauth-token"]
-source = "E47 (4), verified: agy (Antigravity CLI) opens this file at start-up in all 5 recordings agy-manual-*-1 (Sun 15). Not matched by Gemini CLI's oauth_creds.json entry above"
+source = "verified: agy (Antigravity CLI) opens this file at start-up in all 5 recordings agy-manual-*-1. Not matched by Gemini CLI's oauth_creds.json entry above"
 
 [ai_config.aider-config]
 paths = ["*/.aider.conf.yml", "~/.aider.model.settings.yml"]
@@ -108,7 +108,7 @@ source = "GitHub Copilot CLI 1.0.112: login stored here (plaintext when no keyri
 paths = ["~/.cache/huggingface/token"]
 source = "huggingface_hub docs (huggingface.co/docs/huggingface_hub/package_reference/environment_variables): token stored at $HF_HOME/token, HF_HOME defaults to ~/.cache/huggingface"
 
-# --- AI API key environment variable names (E103) ---------------------------------------------
+# --- AI API key environment variable names ---------------------------------------------
 # Emitted only by degraded /proc polling (Tracee's exec-env stays off so secret values are never
 # recorded). Values are never read out, stored, or logged.
 
@@ -124,7 +124,7 @@ source = "Anthropic API docs (docs.anthropic.com/en/api/client-sdks): ANTHROPIC_
 names = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
 source = "Google GenAI SDK docs (ai.google.dev/gemini-api/docs/api-key): GEMINI_API_KEY and GOOGLE_API_KEY are the standard environment variables read by the google-genai SDK and Gemini CLI"
 
-# --- local model servers (loopback only, E107) ------------------------------------------------
+# --- local model servers (loopback only) --------------------------------------------------------
 
 [local_ai.ollama]
 ports = [11434]

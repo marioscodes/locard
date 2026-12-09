@@ -1,6 +1,6 @@
 """Locate the sensor's config files in a checkout or installed wheel.
 
-The rules live in data files (E23 R4) so a checkout can edit them in place and
+The rules live in data files so a checkout can edit them in place and
 an installed wheel can ship its own copy. Choose the directory before looking
 for a file, so an incomplete override or checkout fails at the missing file.
 
@@ -53,13 +53,13 @@ def config_path(name: str, config_dir: Path | None = None) -> Path:
 
 
 def read_sourced_table(data: Mapping[str, Any], cfg_path: Path, name: str) -> dict[str, Any]:
-    """Return the ``[name]`` TOML table after checking its E23 R4 ``source`` and ``value``."""
+    """Return the ``[name]`` TOML table after checking its ``source`` and ``value``."""
     entry = data.get(name)
     if not isinstance(entry, dict):
         raise ValueError(f"{cfg_path}: missing [{name}] table")
     source = entry.get("source")
     if not isinstance(source, str) or not source.strip():
-        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source' (E23 R4)")
+        raise ValueError(f"{cfg_path}: [{name}] is missing a non-empty 'source'")
     if "value" not in entry:
         raise ValueError(f"{cfg_path}: [{name}] is missing 'value'")
     return entry

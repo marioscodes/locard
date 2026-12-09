@@ -1,6 +1,6 @@
 """Serve live TUI frames over a Unix socket.
 
-What: same-UID clients receive L1 frames with raw local process identities.
+What: same-UID clients receive live JSON frames with raw local process identities.
 
 Why: each client has a bounded backlog and gets one non-blocking send per
 publish, so a slow TUI cannot hold up the sensor or another client.
@@ -24,7 +24,7 @@ from locard.tui_frame import MAX_PAYLOADS, MAX_ROOTS, FrameError, encode_frame
 
 log = logging.getLogger(__name__)
 
-# L2/E180: match the TUI refresh rate and bound per-client buffering and client count.
+# match the TUI refresh rate and bound per-client buffering and client count.
 FRAME_S = 0.1
 MAX_BACKLOG = 4096
 MAX_CLIENTS = 4
@@ -66,7 +66,7 @@ def _remove_stale_socket(path: Path) -> None:
         raise TuiSocketError(f"TUI socket {path}: existing path is not a socket")
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        # A live listener's accept queue may be full. Only ECONNREFUSED means stale (L2).
+        # A live listener's accept queue may be full. Only ECONNREFUSED means stale.
         probe.setblocking(False)
         try:
             probe.connect(str(path))
@@ -83,7 +83,7 @@ def _listen(path: Path) -> tuple[socket.socket, os.stat_result]:
         bound_entry = None
         try:
             listener.setblocking(False)
-            # Linux unix(7): bind applies the umask to 0777. L2 requires 0600 at creation.
+            # Linux unix(7): bind applies the umask to 0777, so force 0600 at creation.
             previous_umask = os.umask(0o177)
             try:
                 listener.bind(str(path))
@@ -105,7 +105,7 @@ def _trim_roots(snapshot: Snapshot) -> tuple[Snapshot, int]:
     dropped = len(snapshot.roots) - MAX_ROOTS
     if dropped <= 0:
         return snapshot, 0
-    # L2 keeps the strongest evidence and prefers the newer root on a tie.
+    # Keep the strongest evidence and prefer the newer root on a tie.
     roots = sorted(snapshot.roots, key=lambda root: (root.total_bits, root.key.start_ns), reverse=True)
     return replace(snapshot, roots=tuple(roots[:MAX_ROOTS])), dropped
 
@@ -228,7 +228,7 @@ class TuiServer:
         dropped_roots = 0
         for client in self._clients[:]:
             client.enqueue(payloads)
-            # L2 closes a slow client before sending on the second consecutive overflow.
+            # Close a slow client before sending on the second consecutive overflow.
             if client.overflow_streak >= 2:
                 log.debug("closing slow TUI client after consecutive backlog overflows")
                 self._drop_client(client)

@@ -1,4 +1,4 @@
-"""Agent-loop detector: CUSUM on new processes inside an enrolled tree (T23, E73, E75, E91).
+"""Agent-loop detector: CUSUM on new processes inside an enrolled tree.
 
 What: counts non-thread ``Fork`` events inside each enrolled process tree over fixed
 event-time windows (``window_s``), scores each window against a fitted non-agent
@@ -6,15 +6,15 @@ baseline using ``robust_z``, and accumulates an upper CUSUM statistic ``S``. Whe
 ``S > h``, emits one ``Finding`` in bits (``delta * S / ln 2``) and resets ``S = 0``.
 
 Why it is built this way:
-- **Process spawns as v1 turn signal (E75).** Real coding agents reuse one persistent
+- **Process spawns as v1 turn signal.** Real coding agents reuse one persistent
   HTTPS connection, so model calls are invisible to connection events; the visible
   loop footprint is spawning commands inside the enrolled tree.
 - **Event-time windows and ticks.** Windows close on ``ev.ts_ns`` or ``tick(now_ns)``
   so replay and live operation produce identical counts, and empty windows decay ``S``.
-- **Whole-excursion detail and root subject (E91).** Detail ``"<n> commands in <t> s"``
+- **Whole-excursion detail and root subject.** Detail ``"<n> commands in <t> s"``
   spans the whole excursion since ``S`` last left 0 so the text matches the accumulated
   bits. ``subject`` is the enrolled tree root because the alarm is about the agent and
-  the root outlives short-lived child commands (E84).
+  the root outlives short-lived child commands.
 """
 
 from __future__ import annotations
@@ -140,7 +140,7 @@ class AgentLoopDetector:
 
     def observe(self, ev: AnyEvent, node: Node, root: ProcKey | None) -> list[Finding]:
         """Advance expired windows to ``ev.ts_ns`` and count non-thread ``Fork``s in ``root``."""
-        del node  # root already identifies the enrolled tree; Finding.subject = root (E91).
+        del node  # root already identifies the enrolled tree; Finding.subject = root.
         findings = self.tick(ev.ts_ns)
         if root is not None:
             findings.extend(self.observe_root(ev, root))
@@ -174,7 +174,7 @@ class AgentLoopDetector:
         return findings
 
     def forget(self, root: ProcKey) -> None:
-        """Drop per-tree state when ``root`` is pruned or absorbed (E80, E84)."""
+        """Drop per-tree state when ``root`` is pruned or absorbed."""
         self._roots.pop(root, None)
 
     def _advance_root(self, root: ProcKey, state: _RootState, now_ns: int) -> list[Finding]:

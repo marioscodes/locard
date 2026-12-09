@@ -1190,89 +1190,6 @@ def test_action_taken_is_logged_when_no_freeze_was_attempted() -> None:
         VALIDATOR.validate(payload)
 
 
-# --- T38 wiring (E110, E116): default detectors include lineage when a model file exists ------
-
-
-def _lineage_config_dir(tmp_path: Path, *, with_model: bool) -> Path:
-    """Tmp copy of config/*.toml (never the real lineage_model.json) with a pinned lineage.toml."""
-    config_dir = copy_config_dir(tmp_path / "config", files="*.toml")
-    param = 'source = "test: pinned value for the wiring test"'
-    (config_dir / "lineage.toml").write_text(
-        f"[tau]\nvalue = 3.0\n{param}\n\n[min_edges]\nvalue = 3\n{param}\n\n"
-        f"[weight]\nvalue = 2.0\n{param}\n",
-        encoding="utf-8",
-    )
-    if with_model:
-        from locard.detectors.lineage import LineageModel, save_lineage_model
-
-        # Vocabulary is only "shell": every other program is the "other" bucket, and a child
-        # of an "other" parent is rare in the benign counts (P = 1/52, about 5.7 bits > tau).
-        model = LineageModel(
-            vocab=frozenset({"shell"}), n1={}, n0={("other", "shell"): 50}, alpha=5.0
-        )
-        save_lineage_model(model, config_dir / "lineage_model.json")
-    return config_dir
-
-
-def _spawn(pipeline: Any, t: int, parent: ProcKey, child: ProcKey, path: str) -> None:
-    pipeline.feed(fork(t=t, parent=parent, child=child))
-    pipeline.feed(exec_(t=t + 1, proc=child, path=path, argv=[path.rsplit("/", 1)[-1]]))
-
-
-def test_default_detectors_include_lineage(tmp_path: Path) -> None:
-    config_dir = _lineage_config_dir(tmp_path, with_model=True)
-    pipeline = _make_pipeline(
-        agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=config_dir, detectors=None
-    )
-    parent = ProcKey(100, 1)
-    lower = ProcKey(200, 10)
-
-    # Lower tree enrolls first and starts 2 of the 3 surprising kinds of program needed.
-    pipeline.feed(exec_(t=1, proc=parent, path="/usr/bin/bash", argv=["bash"]))
-    pipeline.feed(fork(t=5, parent=parent, child=lower))
-    pipeline.feed(exec_(t=10, proc=lower, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
-    pipeline.feed(dns_answer(11, lower, "api.anthropic.com", "1.2.3.4"))
-    pipeline.feed(connect(t=12, proc=lower, addr="1.2.3.4", port=443))
-    _spawn(pipeline, 20, lower, ProcKey(300, 20), "/usr/bin/curl")
-    _spawn(pipeline, 30, lower, ProcKey(301, 30), "/usr/bin/nc")
-    assert pipeline.stats.findings.get("lineage", 0) == 0
-
-    # An ancestor enrolls and absorbs the lower tree: its state must follow (E110).
-    pipeline.feed(dns_answer(40, parent, "api.openai.com", "5.6.7.8"))
-    pipeline.feed(connect(t=41, proc=parent, addr="5.6.7.8", port=443))
-    assert pipeline.enrollment.root_of(lower) == parent
-    assert pipeline.stats.findings.get("lineage", 0) == 0
-
-    # One more surprising kind under the merged root makes 3 distinct edges: one finding.
-    _spawn(pipeline, 50, parent, ProcKey(302, 50), "/usr/bin/base64")
-    assert pipeline.stats.findings.get("lineage") == 1
-
-
-def test_missing_lineage_model_runs_without_lineage(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    config_dir = _lineage_config_dir(tmp_path, with_model=False)
-    assert not (config_dir / "lineage_model.json").exists()
-
-    with caplog.at_level(logging.WARNING, logger="locard"):
-        pipeline = _make_pipeline(
-            agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=config_dir, detectors=None
-        )
-        root = ProcKey(100, 1)
-        pipeline.feed(exec_(t=1, proc=root, path="/usr/bin/node", argv=["node", "/usr/local/bin/claude"]))
-        pipeline.feed(dns_answer(2, root, "api.anthropic.com", "1.2.3.4"))
-        pipeline.feed(connect(t=3, proc=root, addr="1.2.3.4", port=443))
-        _spawn(pipeline, 10, root, ProcKey(300, 10), "/usr/bin/curl")
-        _spawn(pipeline, 20, root, ProcKey(301, 20), "/usr/bin/nc")
-        _spawn(pipeline, 30, root, ProcKey(302, 30), "/usr/bin/base64")
-
-    assert pipeline.stats.findings.get("lineage", 0) == 0
-    warnings = [
-        r for r in caplog.records
-        if r.levelno == logging.WARNING and "lineage" in r.getMessage().lower()
-    ]
-    assert len(warnings) == 1
-
 # --- T47b: inotify hits go to the agent tree (E137) -------------------------------------------
 
 AGENT_BIN = "/usr/bin/python3"
@@ -1622,7 +1539,7 @@ def test_pipeline_config_dir_sets_identity_rules(tmp_path):
 
 # --- P2: malformed input never crashes the sensor ------------------------------------------------
 
-P2_SAMPLE = EDR_ROOT / "eval" / "samples" / "claude-taint-sample.ndjson"
+P2_SAMPLE = EDR_ROOT / "demo" / "samples" / "claude-taint-sample.ndjson"
 
 
 def _p2_mutated(lines: list[str], event_name: str, mutate: Any, *, nth: int = 0) -> str:

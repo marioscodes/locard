@@ -1,4 +1,4 @@
-"""Common detector interface and Finding record for the sensor pipeline (T20).
+"""Common detector interface and Finding record for the sensor pipeline.
 
 What: defines ``Finding`` (one detection or signal from a detector) and the
 ``Detector`` protocol that every stateful detector implements.
@@ -7,10 +7,10 @@ Why it is built this way:
 - Detectors are decoupled from reporting and fusion. Each detector turns
   process-tree events into ``Finding`` records; ``Pipeline`` decides whether a
   finding is sent immediately (when ``event_type`` is set) or counted/fused
-  later (when ``event_type`` is ``None``, T24).
+  later (when ``event_type`` is ``None``).
 - Per-tree state lives inside each detector, so ``Pipeline.tick`` only needs to
-  call ``forget(root)`` when ``ProcessTree.prune`` removes an exited root (E80).
-- Labels and details are checked downstream by ``report.build_event`` (E34, E59).
+  call ``forget(root)`` when ``ProcessTree.prune`` removes an exited root.
+- Labels and details are checked downstream by ``report.build_event``.
 """
 
 from __future__ import annotations
@@ -31,10 +31,10 @@ class Finding:
     subject: ProcKey  # process whose chain is reported
     ts_ns: int
     bits: float
-    detail: str  # <= 120 chars, labels not paths (E34, E59)
-    event_type: str | None  # report.EDR_EVENT_TYPES to send now; None: fusion only (T24)
+    detail: str  # <= 120 chars, labels not paths
+    event_type: str | None  # report.EDR_EVENT_TYPES to send now; None: fusion only
     domain: str | None = None
-    ai_tool: str | None = None  # vendor (E70)
+    ai_tool: str | None = None  # vendor
 
 
 class Detector(Protocol):

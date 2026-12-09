@@ -45,7 +45,7 @@ class Event:
     pid: int  # process ID (thread group ID), as seen from the host
     tid: int  # thread ID that caused the event
     ppid: int  # parent PID *at the time of the event* (changes if the parent dies)
-    uid: int | None  # None when unknown (e.g. unreadable /proc/<pid>/status, E115)
+    uid: int | None  # None when unknown (e.g. unreadable /proc/<pid>/status)
     comm: str  # process name, max 15 chars, changes on exec
     thread_start_ns: int  # start time of thread `tid` (= process start only if tid == pid)
     entity_id: int  # Tracee's processEntityId: stable per process (see module docstring)
@@ -122,7 +122,7 @@ class Connect(Event):
 
 class DnsAnswer(NamedTuple):
     name: str  # the name this record answers for
-    type: str  # "A", "AAAA", "CNAME", ...
+    type: str  # "A", "AAAA", "CNAME",...
     value: str  # the IP for A/AAAA, the target for CNAME, "" otherwise
 
 
@@ -137,7 +137,7 @@ class Dns(Event):
 
 @dataclass(frozen=True, slots=True)
 class EnvKey(Event):
-    """Environment variable NAMES seen in /proc/<pid>/environ (E103).
+    """Environment variable NAMES seen in /proc/<pid>/environ.
 
     Carries variable names only and has no value field, so secret values can
     never enter the pipeline. Emitted only by the /proc polling source.

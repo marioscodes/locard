@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# plant-canaries.sh: thin wrapper over `python3 -m locard canaries plant`.
+# Usage:
+#   sudo ./dev/vm/plant-canaries.sh dev agent        # inside the VM, once before canary recordings
+#   ./dev/vm/plant-canaries.sh --home-root DIR USER...  # test / custom home root
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [[ -d "$REPO/locard" ]]; then
+  export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
+fi
+
+exec python3 -m locard canaries plant "$@"

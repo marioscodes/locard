@@ -1,8 +1,7 @@
-"""Pure, I/O-free detection pipeline wiring tree, netmap, enrollment and detectors (T20).
+"""Pure, I/O-free detection pipeline wiring tree, netmap, enrollment and detectors.
 
 What: ``Pipeline`` accepts one event at a time via ``feed(ev)`` and periodic time
-advances via ``tick(now_ns)``, returning validated ``agent-event`` payload dicts
-for ``EventQueue.put``.
+advances via ``tick(now_ns)``, returning validated ``agent-event`` payload dicts.
 
 Why it is built this way:
 - **No I/O and no wall clock.** Replay and the live sensor run the exact same
@@ -11,26 +10,25 @@ Why it is built this way:
   -> ``enrollment.observe`` -> canary (``FileOpen``) -> taint -> each extra
   detector -> findings with an ``event_type`` become payloads via
   ``report.build_event``.
-- **Enrollment as gate (E5, E39).** Canaries still alarm outside enrolled trees
-  (E40); taint runs tree-wide inside enrolled trees (E50) while protecting all
-  AI destinations in ``NetMap`` via ``rules.ai_destination_for`` (E66).
-- **Freeze hook, still no I/O (E106, E131, E182, D6).** ``responder`` and ``freeze_enabled`` are
+- **Enrollment as gate.** Canaries still alarm outside enrolled trees; taint runs tree-wide inside enrolled trees while protecting all
+  AI destinations in ``NetMap`` via ``rules.ai_destination_for``.
+- **Freeze hook, still no I/O.** ``responder`` and ``freeze_enabled`` are
   plain callables handed in by ``__main__``. For ``canary_touch`` and freeze-enabled
   ``sensitive_exposure`` (Tier-1 rules with ``freeze = true``) in an
   enrolled tree, and only when ``freeze_enabled()`` is True, the pipeline calls
   ``responder(trigger_key)`` and uses its outcome as ``action_taken``. When the pipeline
   skips the responder, ``action_taken`` is ``"logged"``. ``agent_detected`` and
   ``local_model`` never call it: they are statistical or informational, and a wrong freeze
-  stops someone's work (E106 (b)). The signals and the state file live in ``response.py``,
+  stops someone's work. The signals and the state file live in ``response.py``,
   so replay and tests run the same code with lambdas.
-- **Container-level wording in ``/proc`` mode (E137 (b)).** With ``--source proc`` an inotify
+- **Container-level wording in ``/proc`` mode.** With ``--source proc`` an inotify
   hit on a canary or sensitive file is attributed to the one live agent root
   (``live_agent_root``, see ``procsource.py``), not to the process that read it, which inotify
   cannot tell us. So ``attribution="container"`` changes only the evidence ``detail`` to name
   the *agent tree* and say "(container-level)"; the wire format (``events.py``, the contract)
   is unchanged. Tracee and replay keep ``"process"`` and today's text, because there the
   reader is known.
-- **Policy domains are destinations only (E133).** ``set_policy_domains`` adds the dashboard's
+- **Policy domains are destinations only.** ``set_policy_domains`` adds the dashboard's
   ``ai_tool_domains`` as taint destinations and NetMap-protected names. They never reach
   ``Enrollment`` (it only sees the local ``ai_domains.toml``), because chat sites that every
   browser visits must never enroll a process. Where the local list names a domain too, the
@@ -46,16 +44,10 @@ from pathlib import Path
 from typing import Literal
 
 from locard import report
-from locard.behaviour import Behaviour, LoopContext, load_behaviour
 from locard.canary import CanaryRules, CanaryWatch, Touch, load_canary_rules
 from locard.config import config_path
 from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from locard.detectors.base import Detector, Finding
-from locard.detectors.lineage import (
-    LineageDetector,
-    load_lineage_config,
-    load_lineage_model,
-)
 from locard.detectors.taint import (
     Flow,
     SensitiveRules,
@@ -88,19 +80,19 @@ from locard.snapshot import (
 )
 from locard.tree import Node, ProcessTree, load_identity_rules
 
-# E106 (b), D6: only these near-certain detections may freeze an agent (and for sensitive_exposure,
+# only these near-certain detections may freeze an agent (and for sensitive_exposure,
 # only when the matched rule has freeze = true).
 FREEZE_TRIGGERS = frozenset({"canary_touch", "sensitive_exposure"})
 
 log = logging.getLogger(__name__)
 
-# E137 (b): marker added to the evidence detail when inotify hits are attributed per container.
+# marker added to the evidence detail when inotify hits are attributed per container.
 CONTAINER_LEVEL = "(container-level)"
 
-# T20 frozen interface default (10 s); unverified interval between tree prune sweeps.
+# Default interval between tree prune sweeps (10 s, unverified).
 DEFAULT_PRUNE_EVERY_NS = 10 * 10**9
 
-# E16 (draft, unverified): 60 s grace period after process exit before pruning a tree.
+# Grace period after process exit before pruning a tree (60 s, unverified).
 DEFAULT_PRUNE_GRACE_NS = 60 * 10**9
 
 
@@ -123,29 +115,10 @@ def default_detectors(
     root_of: Callable[[ProcKey], ProcKey | None] | None = None,
     wire_name: Callable[[str], str] | None = None,
 ) -> tuple[Detector, ...]:
-    """Return the default detectors configured from ``config_dir`` (E90, E110, E116).
-
-    Always ``agent_loop``; plus ``lineage`` when ``<config_dir>/lineage_model.json`` exists.
-    The model is fitted offline (E135), so a fresh clone has none: then log ONE warning and run
-    without lineage rather than refuse to start. ``root_of`` lets lineage follow root merges.
-    ``wire_name`` gives lineage evidence the same reporting identities as process chains.
-    """
+    """Return the default detectors configured from ``config_dir``."""
+    del root_of, wire_name
     agent_loop_cfg = load_agent_loop_config(config_path("agent_loop.toml", config_dir))
-    detectors: list[Detector] = [AgentLoopDetector(agent_loop_cfg)]
-    try:
-        model = load_lineage_model(config_path("lineage_model.json", config_dir))
-    except FileNotFoundError:
-        log.warning("lineage model not found: running without the lineage detector")
-        return tuple(detectors)
-    detectors.append(
-        LineageDetector(
-            load_lineage_config(config_path("lineage.toml", config_dir)),
-            model,
-            root_of=root_of,
-            wire_name=wire_name,
-        )
-    )
-    return tuple(detectors)
+    return (AgentLoopDetector(agent_loop_cfg),)
 
 
 @dataclass
@@ -154,9 +127,9 @@ class PipelineStats:
 
     events: int = 0
     payloads: int = 0
-    enrolled_roots: int = 0  # cumulative count of roots ever enrolled (E84)
-    live_roots: int = 0  # currently live enrolled roots (E84)
-    dropped_payloads: int = 0  # findings dropped due to ValueError/KeyError (E84)
+    enrolled_roots: int = 0  # cumulative count of roots ever enrolled
+    live_roots: int = 0  # currently live enrolled roots
+    dropped_payloads: int = 0  # findings dropped due to ValueError/KeyError
     findings: dict[str, int] = field(default_factory=dict)
 
 
@@ -182,16 +155,16 @@ class Pipeline:
         """Initialise the detection pipeline.
 
         ``read_file`` is passed by live sources so ``Enrollment`` verifies model-file magic
-        bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic (E39, E126).
+        bytes (at most 8 bytes); replays pass ``None`` so replays stay deterministic.
         ``wire_name`` is applied before formatting evidence so truncation cannot expose a plain
         name. The tree keeps plain identities for detection and offline analysis.
         """
         self._agent_id = agent_id
-        # E131: freeze_enabled() combines response.toml `freeze` and the policy mode
+        # freeze_enabled() combines response.toml `freeze` and the policy mode
         # in __main__. Default: log only.
         self._responder = responder
         self._freeze_enabled = freeze_enabled
-        # E137 (b): "container" for --source proc (inotify hits go to the agent tree).
+        # "container" for --source proc (inotify hits go to the agent tree).
         if attribution not in ("process", "container"):
             raise ValueError(f"attribution must be 'process' or 'container', got {attribution!r}")
         self._attribution = attribution
@@ -223,11 +196,8 @@ class Pipeline:
         self._fusion_cfg: FusionConfig = fusion_cfg
 
         self.tree = ProcessTree(identity_rules=identity_rules)
-        behaviour = load_behaviour(config_dir)
-        self._behaviour = Behaviour(behaviour, self.tree) if behaviour.enabled or behaviour.loop_context else None
-        self._loop_context = LoopContext() if behaviour.loop_context else None
-        # E66: protect every AI destination (including enroll=false shared Google domains).
-        # E133: policy domains (set later by the runner) are checked after the local list.
+        # Protect every AI destination (including enroll=false shared domains).
+        # policy domains (set later by the runner) are checked after the local list.
         self._policy_domains: dict[str, str] = {}  # domain -> tool name from the policy
         self._netmap = NetMap(protect=lambda name: self._destination_for(name) is not None)
         self._enroll = Enrollment(
@@ -245,7 +215,7 @@ class Pipeline:
             root_of=self._enroll.root_of,
         )
         self._ledger = Ledger(fusion_cfg)
-        # E110: None = the defaults, built here because lineage needs enrollment's root_of.
+        # None = the defaults, built here because lineage needs enrollment's root_of.
         self._detectors = (
             default_detectors(config_dir, root_of=self._enroll.root_of, wire_name=self._wire_name)
             if detectors is None
@@ -258,7 +228,7 @@ class Pipeline:
         self.stats = PipelineStats()
 
     def set_policy_domains(self, domains: Mapping[str, Sequence[str]]) -> None:
-        """Replace the policy's AI-tool domains, used as taint destinations only (E133).
+        """Replace the policy's AI-tool domains, used as taint destinations only.
 
         ``domains`` is the policy's ``ai_tool_domains`` (``{"ChatGPT": ["chatgpt.com"]}``).
         Each call replaces the previous set, so a domain removed in the dashboard goes away.
@@ -276,13 +246,13 @@ class Pipeline:
                     log.warning("pipeline: skipping non-string policy domain for %r", tool)
                     continue
                 name = normalize_domain(host.strip())
-                # E145: the tool that comes first in sorted order owns a shared domain.
+                # the tool that comes first in sorted order owns a shared domain.
                 if name and (name not in found or tool < found[name]):
                     found[name] = tool
         self._policy_domains = found
 
     def _destination_for(self, name: str) -> str | None:
-        """Local ``ai_domains.toml`` first (it wins, E133), then the policy domains."""
+        """Local ``ai_domains.toml`` first (takes precedence), then the policy domains."""
         local = self._ai_rules.ai_destination_for(name)
         if local is not None:
             return local
@@ -290,12 +260,12 @@ class Pipeline:
 
     @property
     def netmap(self) -> NetMap:
-        """Public accessor for the sensor's IP-to-domain table (startup seeding, E100)."""
+        """Public accessor for the sensor's IP-to-domain table (used for startup seeding)."""
         return self._netmap
 
     @property
     def enrollment(self) -> Enrollment:
-        """Public accessor for enrollment, which ``Freezer.freeze`` needs to pick its target (E106 (d))."""
+        """Public accessor for enrollment, which ``Freezer.freeze`` needs to pick its target."""
         return self._enroll
 
     @property
@@ -304,7 +274,7 @@ class Pipeline:
         return self._ai_rules
 
     def live_agent_root(self) -> ProcKey | None:
-        """The one live enrolled root, or None when zero or several are live (E137 (a)).
+        """The one live enrolled root, or None when zero or several are live.
 
         ``__main__`` hands this to ``proc_source`` as ``attribute_to``. Exactly one, because with
         two agents an inotify hit could belong to either, and guessing would blame the wrong one.
@@ -317,30 +287,22 @@ class Pipeline:
         return live[0] if len(live) == 1 else None
 
     def feed(self, ev: AnyEvent) -> list[dict]:
-        """Process one event and return ``agent-event`` payloads ready for ``EventQueue.put``."""
+        """Process one event and return ``agent-event`` payload dicts."""
         self.stats.events += 1
         node = self.tree.apply(ev)
         if node is None:
-            return []  # E6, E35: thread Fork creates no process node
+            return []  # thread Fork creates no process node
 
         if isinstance(ev, Dns):
-            # E89 (T33): attribute DNS answers to the receiving process (node.key).
+            # Attribute DNS answers to the receiving process (node.key).
             self._netmap.apply(ev, node.key)
-
-        if self._loop_context is not None and isinstance(ev, Exec):
-            self._loop_context.forget(node.key)
 
         sig = self._enroll.observe(ev, node)
         if sig is not None:
             self._sync_enrolled_roots(node.key)
 
-        behaviour = self._behaviour
         payloads: list[dict] = []
-        if behaviour is not None:
-            payloads.extend(self._behavioural_enrollment(behaviour, ev, node))
         root = self._enroll.root_of(node.key)
-        if behaviour is not None and behaviour.cfg.enabled and root is None:
-            behaviour.remember(ev, node)
 
         if (
             sig is not None
@@ -361,11 +323,11 @@ class Pipeline:
                     self._record_finding(finding, chain=touch.chain, trigger=touch.key)
                 )
 
-        # E84: a canary FileOpen is never also passed to taint (even when deduped/allowlisted).
+        # a canary FileOpen is never also passed to taint (even when deduped/allowlisted).
         if canary_label is None:
             for flow in self._taint.observe(ev, node):
                 finding = self._taint_finding(flow)
-                # E106, D6: freeze from the process holding the AI connection only when flow.freeze is True.
+                # freeze from the process holding the AI connection only when flow.freeze is True.
                 payloads.extend(
                     self._record_finding(
                         finding,
@@ -384,14 +346,12 @@ class Pipeline:
         return payloads
 
     def tick(self, now_ns: int) -> list[dict]:
-        """Advance detector windows to ``now_ns`` and periodically prune exited trees (E80).
+        """Advance detector windows to ``now_ns`` and periodically prune exited trees.
 
         Every pruned key is forgotten in detectors (when it was an enrolled root) and in
         enrollment (for all pruned keys) so state stays bounded over long runs.
         """
         payloads: list[dict] = []
-        if self._behaviour is not None:
-            self._behaviour.expire(now_ns)
         for detector in self._detectors:
             for finding in detector.tick(now_ns):
                 payloads.extend(self._record_finding(finding))
@@ -404,20 +364,16 @@ class Pipeline:
             pruned = self.tree.prune(now_ns, self._prune_grace_ns)
             for key in pruned:
                 if key in self._enrolled_roots:
-                    # E95: forget detectors (incl. taint/canary/ledger) before enrollment.
+                    # Forget detectors (incl. taint/canary/ledger) before enrollment.
                     self._forget_root(key)
                 # Forget every pruned process in enrollment so _roots and _seen stay bounded.
                 self._enroll.forget(key)
-                if self._behaviour is not None:
-                    self._behaviour.forget(key)
-                if self._loop_context is not None:
-                    self._loop_context.forget(key)
             self.stats.live_roots = len(self._enrolled_roots)
 
         return payloads
 
     def root_of(self, key: ProcKey) -> ProcKey | None:
-        """Return the enrolled root for ``key``, or ``None`` if it is not enrolled (E90)."""
+        """Return the enrolled root for ``key``, or ``None`` if it is not enrolled."""
         return self._enroll.root_of(key)
 
     def snapshot(self, now_ns: int) -> Snapshot:
@@ -500,37 +456,6 @@ class Pipeline:
             host = f"[{host}]"
         return f"{host}:{ev.port}", "AI" if is_ai else None
 
-    def _behavioural_enrollment(self, behaviour: Behaviour, ev: AnyEvent, node: Node) -> list[dict]:
-        payloads: list[dict] = []
-        for candidate in behaviour.observe(ev, node):
-            root = self.root_of(candidate)
-            if self._loop_context is not None and root in (None, candidate):
-                self._loop_context.observe_workspace(candidate, ev.ts_ns)
-            if root is not None or not behaviour.cfg.enabled:
-                continue
-            previous_count = len(self._enrolled_roots)
-            self._enroll.observe_behaviour(candidate, ev.ts_ns)
-            self._sync_enrolled_roots(candidate)
-            prefix = behaviour.take(candidate, ev.ts_ns)
-            # B25x: an absorbed tree already has ledger evidence. Avoid double counting.
-            if not prefix or len(self._enrolled_roots) <= previous_count:
-                continue
-            for old, snapshot in prefix:
-                for detector in self._detectors:
-                    if isinstance(detector, AgentLoopDetector):
-                        findings = detector.observe_root(old, candidate)
-                    elif isinstance(detector, LineageDetector):
-                        findings = detector.observe(old, snapshot, candidate)
-                    else:
-                        continue
-                    for finding in findings:
-                        payloads.extend(self._record_finding(finding, emit_ns=ev.ts_ns))
-            for detector in self._detectors:
-                if isinstance(detector, AgentLoopDetector):
-                    for finding in detector.tick_root(candidate, ev.ts_ns):
-                        payloads.extend(self._record_finding(finding, emit_ns=ev.ts_ns))
-        return payloads
-
     def _forget_root(self, root: ProcKey, *, merged_into: ProcKey | None = None) -> None:
         """Tear down or merge per-root state across detectors, taint, canary, ledger, and activity."""
         for detector in self._detectors:
@@ -552,14 +477,12 @@ class Pipeline:
             self._ledger.forget(root)
             self._local_model_sent.discard(root)
         self._enrolled_roots.discard(root)
-        if self._loop_context is not None:
-            self._loop_context.forget(root)
 
     def _sync_enrolled_roots(self, key: ProcKey) -> None:
         """Keep ``self._enrolled_roots`` aligned with ``Enrollment`` top roots after a signal."""
         root = self._enroll.root_of(key)
         if root is not None and root not in self._enrolled_roots:
-            # E39, E84, E95: if an ancestor enrolled, lower roots merged into it; forget them.
+            # if an ancestor enrolled, lower roots merged into it; forget them.
             absorbed = [r for r in self._enrolled_roots if self._enroll.root_of(r) != r]
             for lower in absorbed:
                 self._forget_root(lower, merged_into=self._enroll.root_of(lower))
@@ -579,7 +502,7 @@ class Pipeline:
         return None
 
     def _local_model_finding(self, sig: Signal, root: ProcKey) -> Finding:
-        # E34, E59: sig.label is the model format (e.g. "gguf"), never a file path.
+        # sig.label is the model format (e.g. "gguf"), never a file path.
         detail = sig.label[: report.MAX_DETAIL_CHARS]
         return Finding(
             detector="model_load",
@@ -600,18 +523,18 @@ class Pipeline:
 
     def _canary_finding(self, touch: Touch, root: ProcKey | None) -> Finding:
         if self._attribution == "container":
-            # E137 (b): the tree, not the reader; E59: shorten the identity, keep the marker.
+            # the tree, not the reader; shorten the identity while keeping the marker.
             if root is not None:
                 name = self._tree_identity(root, touch.identity)
                 where = "opened in agent tree"
             else:
-                # E140 (1): no live agent tree, the hit fell back to the container's PID 1;
+                # no live agent tree, the hit fell back to the container's PID 1;
                 # never call that process an agent.
                 name = touch.identity
                 where = "opened in container of"
             detail = _fit(f"canary {touch.label} {where} ", self._wire_name(name), f" {CONTAINER_LEVEL}")
         else:
-            # E59: canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
+            # canary labels are <= 40 chars; trim trailing identity to fit 120 chars.
             name = self._wire_name(touch.identity)
             detail = f"canary {touch.label} opened by {name}"[: report.MAX_DETAIL_CHARS]
         return Finding(
@@ -627,9 +550,9 @@ class Pipeline:
         )
 
     def _taint_finding(self, flow: Flow) -> Finding:
-        # E34, E59: label -> reader -> domain contains no paths and is capped at 120 chars.
+        # label -> reader -> domain contains no paths and is capped at 120 chars.
         if self._attribution == "container":
-            # E137 (b): name the agent tree, not a reader process we cannot know in /proc mode.
+            # name the agent tree, not a reader process we cannot know in /proc mode.
             name = self._wire_name(self._tree_identity(flow.root, flow.reader))
             detail = _fit(
                 f"{flow.label} → agent tree ", name, f" {CONTAINER_LEVEL} → {flow.domain}"
@@ -646,17 +569,17 @@ class Pipeline:
             detail=detail,
             event_type="sensitive_exposure",
             domain=flow.domain,
-            # E133: a policy domain has no local vendor; its tool name comes from the policy.
+            # a policy domain has no local vendor; its tool name comes from the policy.
             ai_tool=self._ai_rules.vendor_for(flow.domain) or self._policy_domains.get(flow.domain),
         )
 
     def _respond(self, finding: Finding, trigger: ProcKey | None) -> str:
-        """Call the responder if this finding may freeze (E106, E131); return ``action_taken``."""
+        """Call the responder if this finding may freeze; return ``action_taken``."""
         if (
             self._responder is None
             or trigger is None
             or finding.event_type not in FREEZE_TRIGGERS
-            or finding.root is None  # E106: only inside an enrolled tree (E40 canaries may be outside)
+            or finding.root is None  # only inside an enrolled tree (canaries may trigger outside)
             or not self._freeze_enabled()
         ):
             return "logged"
@@ -670,8 +593,6 @@ class Pipeline:
         trigger: ProcKey | None = None,
         emit_ns: int | None = None,
     ) -> list[dict]:
-        if self._loop_context is not None:
-            finding = self._loop_context.adjust(finding, emit_ns)
         self.stats.findings[finding.detector] = self.stats.findings.get(finding.detector, 0) + 1
         payloads: list[dict] = []
 
@@ -679,8 +600,8 @@ class Pipeline:
             # Never freeze or count what cannot be reported: build the payload FIRST. If it cannot
             # be built (for example a policy domain whose tool key is empty), the responder is
             # not called and the ledger never sees the finding; _build_payload logs one warning.
-            # The payload starts as "logged" and then records the responder outcome (E182).
-            # agent_detected below never freezes (E106 (b)).
+            # The payload starts as "logged" and then records the responder outcome.
+            # agent_detected below never freezes.
             payload = self._build_payload(
                 finding,
                 action_taken="logged",
@@ -701,7 +622,7 @@ class Pipeline:
         agent_finding = self._ledger.add(finding)
         if agent_finding is not None and agent_finding.root is not None:
             evidence = self._ledger.evidence(agent_finding.root, agent_finding.ts_ns)
-            # E70, E93: agent_detected uses the root's chain and first AI-domain tool.
+            # agent_detected uses the root's chain and first AI-domain tool.
             enriched = Finding(
                 detector=agent_finding.detector,
                 root=agent_finding.root,
@@ -746,7 +667,7 @@ class Pipeline:
                 action_taken=action_taken,
             )
         except (ValueError, KeyError) as exc:
-            # E84: one bad finding (e.g. pruned subject or invalid payload) never stops the sensor.
+            # one bad finding (e.g. pruned subject or invalid payload) never stops the sensor.
             log.warning(
                 "pipeline: dropping finding from %s (%s): %s",
                 finding.detector,
@@ -761,7 +682,7 @@ class Pipeline:
 
 
 def _fit(prefix: str, name: str, suffix: str) -> str:
-    """``prefix + name + suffix`` within 120 chars, shortening ``name`` first (E59).
+    """``prefix + name + suffix`` within 120 chars, shortening ``name`` first.
 
     The marker in ``suffix`` must survive, so the identity is what gets cut; the final slice
     is a guard for an unusually long label or domain.

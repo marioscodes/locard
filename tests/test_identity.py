@@ -517,7 +517,7 @@ def test_shipped_rules_list_node_long_value_flags():
 # P12 item 12
 def test_committed_samples_use_no_listed_long_value_flag():
     # If this fails, a sample uses a flag the card now skips: report it, do not edit.
-    samples = Path(__file__).resolve().parents[1] / "eval" / "samples"
+    samples = Path(__file__).resolve().parents[1] / "demo" / "samples"
     paths = sorted(samples.glob("*.ndjson"))
     assert paths
     for path in paths:

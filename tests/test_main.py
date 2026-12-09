@@ -84,7 +84,7 @@ def test_locard_config_without_sensor_toml_starts_on_defaults(
     monkeypatch.setenv("LOCARD_CONFIG", str(rules))
     assert _run(tmp_path) == 0
     assert len(started) == 1
-    assert started[0].server_url == "http://server:8080"
+    assert started[0].reorder_ms == 100
 
 
 @pytest.mark.parametrize("via", ["flag", "env"])

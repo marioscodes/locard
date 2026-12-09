@@ -1,39 +1,38 @@
-"""Degraded-mode /proc polling and inotify file watcher (T30, T47b, E79, E88, E100-E103, E108, E111, E137).
+"""Degraded-mode /proc polling and inotify file watcher.
 
 What:
 - ``proc_source`` polls a ``/proc`` tree (real or fake in tests) on an exponential backoff
   schedule and emits ``events.py`` objects (``Fork``, ``Exec``, ``Exit``, ``FileOpen``,
   ``Connect``, ``EnvKey``) by diffing consecutive process snapshots.
 - ``InotifyCanaryWatch`` uses Linux ``inotify`` via stdlib ``ctypes`` to detect ``IN_OPEN``
-  on planted canaries and ``IN_ACCESS`` on files matching ``sensitive.toml`` without extra privileges
-  (E101, E102, E137, E168). ``resolve_sensitive_paths`` finds those files with a bounded walk of the
+  on planted canaries and ``IN_ACCESS`` on files matching ``sensitive.toml`` without extra privileges. ``resolve_sensitive_paths`` finds those files with a bounded walk of the
   homes, and the watch re-resolves every ``RESOLVE_EVERY_S`` so files created later are added.
 - ``seed_ai_domains`` resolves listed AI domains with a 2 s timeout and seeds private/loopback
-  addresses on port 443 into ``NetMap`` (E108); ``resolve_canary_paths`` and ``build_canary_watch`` wire
-  E101 startup helpers for ``__main__``.
+  addresses on port 443 into ``NetMap``; ``resolve_canary_paths`` and ``build_canary_watch`` wire
+  startup helpers for ``__main__``.
 
 Why it is built this way:
-- **Zero privileges (E88).** In the default Docker Compose stack, ``edr`` shares
-  ``agent-sim``'s PID namespace (``pid: "service:agent-sim"``) with the same UID (S1 A) and
+- **Zero privileges.** In the default Docker Compose stack, ``edr`` shares
+  ``agent-sim``'s PID namespace (``pid: "service:agent-sim"``) with the same UID and
   no ``cap_add``. No eBPF, no ``SYS_PTRACE``.
-- **Values never leave ``environ`` (E103, E111).** Reading ``/proc/<pid>/environ`` slices only
+- **Values never leave ``environ``.** Reading ``/proc/<pid>/environ`` slices only
   the variable name before ``=``, keeps only names listed in ``ai_signals.toml``, and emits
   ``EnvKey(names=...)``, which has no value field.
-- **No fabricated DNS events (E102, E108).** ``/proc`` cannot see DNS packets; startup seeds
+- **No fabricated DNS events.** ``/proc`` cannot see DNS packets; startup seeds
   private/loopback AI endpoints (e.g. ``mock-ai``) via ``NetMap.seed()`` and ``Connect``
   comes from outgoing socket inodes in ``net/tcp{,6}``.
-- **Known blind spots (T30 card).** Processes, file opens, and connects shorter than the poll
+- **Known blind spots.** Processes, file opens, and connects shorter than the poll
   gap (50 ms–1 s) are missed; model weights mmapped and closed are missed; UDP/QUIC traffic is
   missed; ``environ`` reflects exec-time environment only (not later ``setenv`` or config
   files); ``setproctitle`` rewrites of ``cmdline`` trigger a synthetic ``Exec``; parent of a
   process whose parent never appeared in ``/proc`` is unknown.
-- **Who an inotify hit is blamed on (E101, E137).** inotify reports an open or access without
+- **Who an inotify hit is blamed on.** inotify reports an open or access without
   identifying the process, and short-lived processes like ``cat``/``head`` can exit before the
   next scan. The rule: when **exactly one** enrolled agent tree is live (``attribute_to``, which
   ``__main__`` wires to ``Pipeline.live_agent_root``), the hit goes to that agent's root;
   with zero or several, to the container's root process as before. Why exactly one: with one
-  agent in the container it is the only candidate that can send data to an AI (measured in
-  T47-C: taint 6/6, 0 false flows on the ``coding`` plan); with two we would be guessing, so we
+  agent in the container it is the only candidate that can send data to an AI (verified on
+  the ``coding`` plan: 6/6 taint flows caught, 0 false flows); with two we would be guessing, so we
   fall back and taint stays silent. Before this, PID 1 (``bash:loop``) was blamed, which read
   nothing and is never in the agent's tree, so taint could not fire and the freeze had no
   target. **Honest limit:** this is container-level attribution: we know the agent tree, not
@@ -88,12 +87,12 @@ from locard.sources import NS_PER_S, Source, SourceStats
 
 log = logging.getLogger(__name__)
 
-# T30 / E79: polling gap bounds. Both are unverified judgement calls balancing short-lived
+# polling gap bounds. Both are unverified judgement calls balancing short-lived
 # process/fd capture against idle CPU overhead.
 DEFAULT_MIN_GAP_S = 0.05
 DEFAULT_MAX_GAP_S = 1.0  # matches settings.DEFAULT_TICK_S so runner ticks/heartbeats stay timely
 
-# E108: per-domain DNS resolution timeout at startup (2 s) so unreachable names do not stall.
+# per-domain DNS resolution timeout at startup (2 s) so unreachable names do not stall.
 DEFAULT_DNS_TIMEOUT_S = 2.0
 
 _NS_PER_TICK = NS_PER_S // _CLK_TCK
@@ -106,7 +105,7 @@ _COMM_MAX_CHARS = 15
 _TCP_ACTIVE_STATES = frozenset({"01", "02"})
 _TCP_LISTEN_STATE = "0A"
 
-# Private and loopback IP ranges allowed for NetMap.seed (E108: RFC 1918, 127/8, ::1, fc00::/7).
+# Private and loopback IP ranges allowed for NetMap.seed (RFC 1918, 127/8, ::1, fc00::/7).
 _PRIVATE_V4_NETS = (
     ipaddress.IPv4Network("10.0.0.0/8"),
     ipaddress.IPv4Network("172.16.0.0/12"),
@@ -153,14 +152,14 @@ _IN_CLOEXEC = getattr(os, "O_CLOEXEC", 0o2000000)
 _INOTIFY_EVENT_HDR = struct.Struct("iIII")
 _INOTIFY_READ_SIZE = 4096
 
-# E137 / T47b card: how often the inotify watch re-resolves its paths, in seconds. Unverified
+# How often the inotify watch re-resolves its paths, in seconds. Unverified
 # guess: loop.sh copies customers.csv after the canary plant, so it can appear after `edr`
 # starts. A new file is watched at most ~30 s after it appears. Cost per re-resolve: tiny in the
 # demo home (< 100 entries); ~0.6 s at the MAX_WALK_ENTRIES bound on a dev laptop home (measured
-# once, T47b).
+# once).
 RESOLVE_EVERY_S = 30.0
 
-# E137 / T47b card: most directory entries one home walk looks at in resolve_sensitive_paths.
+# Maximum directory entries one home walk looks at in resolve_sensitive_paths.
 # Unverified guess: the demo home has < 100 entries; the bound keeps a large real home cheap.
 MAX_WALK_ENTRIES = 20_000
 
@@ -180,11 +179,11 @@ class InotifyCanaryWatch:
     """Watch canaries with ``IN_OPEN`` and sensitive files with ``IN_ACCESS``.
 
     Any canary open counts. Sensitive files require access because a write-only open is not
-    a read (E168). Attribution stays container-level (E101/E137).
+    a read. Attribution stays container-level.
     ``poll`` calls the optional ``resolve`` and ``resolve_sensitive`` callbacks every
-    ``resolve_every_s`` seconds of ``clock`` to pick up files created after startup (E137).
+    ``resolve_every_s`` seconds of ``clock`` to pick up files created after startup.
     Paths go back to ``proc_source`` as input for ``FileOpen`` events. The pipeline reports
-    only a label (E34).
+    only a label.
     """
 
     def __init__(
@@ -235,7 +234,7 @@ class InotifyCanaryWatch:
             watched[path] = mask
 
     def _maybe_resolve(self) -> None:
-        """Re-run both configured resolvers on the existing schedule (E137)."""
+        """Re-run both configured resolvers on the existing schedule."""
         if self._resolve is None and self._resolve_sensitive is None:
             return
         now = self._clock()
@@ -349,7 +348,7 @@ def _read_stat(
 
 
 def _read_uid(pid_dir: Path, stats: SourceStats) -> int | None:
-    """Return real UID from ``status``, or None if unknown/unreadable (E115)."""
+    """Return real UID from ``status``, or None if unknown/unreadable."""
     try:
         text = (pid_dir / "status").read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -456,7 +455,7 @@ def _read_fds(
 def _read_env_names(
     pid_dir: Path, stats: SourceStats, allowed_names: AbstractSet[str]
 ) -> tuple[str, ...] | None:
-    """Read ONLY listed AI key names from ``environ`` (E103, E111); values are never sliced."""
+    """Read ONLY listed AI key names from ``environ``; values are never sliced."""
     try:
         raw = (pid_dir / "environ").read_bytes()
     except OSError as exc:
@@ -772,7 +771,7 @@ def _make_env_key(snap: _ProcSnap, ts_ns: int) -> EnvKey:
 
 
 def _pick_container_root(curr: dict[ProcKey, _ProcSnap]) -> _ProcSnap | None:
-    """Choose the container's root process for inotify attribution (E101)."""
+    """Choose the container's root process for inotify attribution."""
     if not curr:
         return None
     live_pids = {s.key.pid for s in curr.values()}
@@ -785,11 +784,11 @@ def _pick_inotify_owner(
     curr: dict[ProcKey, _ProcSnap],
     attribute_to: Callable[[], ProcKey | None] | None,
 ) -> _ProcSnap | None:
-    """Process an inotify hit is attributed to (E137 (a)).
+    """Process an inotify hit is attributed to.
 
     ``attribute_to()`` is the pipeline's single live enrolled root (``Pipeline.live_agent_root``),
     or None when zero or several agent trees are live. When it names a process in this scan, the
-    hit goes to that agent's tree; otherwise to the container root as before (E101). inotify does
+    hit goes to that agent's tree; otherwise to the container root as before. inotify does
     not say who opened the file, so this is container-level attribution, never the reader.
     """
     if attribute_to is not None:
@@ -800,7 +799,7 @@ def _pick_inotify_owner(
 
 
 def _fork_exec_ts(snap: _ProcSnap, prev_poll_ns: int | None, now_ns: int) -> int:
-    """Process start timestamp clamped to [prev_poll_ns, now_ns] (E111 (1))."""
+    """Process start timestamp clamped to [prev_poll_ns, now_ns]."""
     if prev_poll_ns is None or snap.start_ns is None:
         return now_ns
     return max(prev_poll_ns, min(snap.start_ns, now_ns))
@@ -820,7 +819,7 @@ def _diff_snapshots(
     prev_by_pid = {s.key.pid: s for s in prev.values()}
     vanished = sorted(set(prev) - set(curr), key=lambda k: (k.pid, k.start_ns))
 
-    # 1. PID reuse: emit old process's Exit before the new process's Fork (E114 (3)).
+    # 1. PID reuse: emit old process's Exit before the new process's Fork.
     normal_exits: list[ProcKey] = []
     for old_key in vanished:
         new_snap = curr_by_pid.get(old_key.pid)
@@ -857,7 +856,7 @@ def _diff_snapshots(
                 old_fds = parent.file_fds
                 inherited_socks = parent.socket_inodes
             else:
-                # E13/E14 / reader.py convention: unknown parent introduces no Fork; Exec creates
+                # Match reader.py convention: unknown parent introduces no Fork; Exec creates
                 # an orphan node with parent=None and ppid_hint=snap.ppid.
                 old_fds = {}
                 inherited_socks = frozenset()
@@ -923,7 +922,7 @@ def proc_source(
 ) -> Source:
     """Poll ``proc_root`` on an exponential backoff schedule and yield ``events.py`` events.
 
-    ``attribute_to`` (E137): called on each inotify hit; see ``_pick_inotify_owner``.
+    ``attribute_to``: called on each inotify hit; see ``_pick_inotify_owner``.
     """
     if min_gap_s <= 0:
         raise ValueError(f"min_gap_s must be > 0, got {min_gap_s}")
@@ -953,7 +952,7 @@ def proc_source(
         prev = curr
         prev_poll_ns = now_ns
 
-        # Same-poll attribution (T47b fix round): hand the consumer this poll's process, connect
+        # Same-poll attribution: hand the consumer this poll's process, connect
         # and env events first, so the pipeline has enrolled a brand-new agent before we ask
         # ``attribute_to`` who owns the inotify hits. A generator resumes only after the consumer
         # has handled the last yield, so the lookup below sees the up-to-date pipeline.
@@ -980,7 +979,7 @@ def proc_source(
 
 
 def _homes() -> list[Path]:
-    """Home directories to look in: ``/root``, each ``/home/*`` and ``$HOME`` (E58)."""
+    """Home directories to look in: ``/root``, each ``/home/*`` and ``$HOME``."""
     homes: list[Path] = [Path("/root")]
     home_parent = Path("/home")
     if home_parent.is_dir():
@@ -1012,7 +1011,7 @@ def resolve_canary_paths(rules: CanaryRules) -> list[Path]:
             if cand in seen:
                 continue
             try:
-                # T45: Python 3.11 Path.exists() only swallows ENOENT/ENOTDIR/EBADF/ELOOP
+                # Python 3.11 Path.exists() only swallows ENOENT/ENOTDIR/EBADF/ELOOP
                 # (_IGNORED_ERRNOS in CPython 3.11 pathlib.py, verified); /root/... raises
                 # PermissionError as uid 1000, so skip unreadable candidates without crashing.
                 exists = cand.exists()
@@ -1029,11 +1028,11 @@ def _matches_sensitive(rules: SensitiveRules, path: str, home: Path) -> bool:
     """True if ``path`` (found under ``home``) matches any ``sensitive.toml`` rule."""
     norm = normalize_path(path)
     rel = posixpath.relpath(norm, str(home))
-    home_path = "~/" + rel  # "~/..." form for the rules' home patterns (E58)
+    home_path = "~/" + rel  # "~/..." form for the rules' home patterns
     return any(rule.matches(norm, home_path) for rule in rules.labels.values())
 
 
-# E140 (2): walk roots already warned about in this process, so the 30 s re-resolve does not
+# walk roots already warned about in this process, so the 30 s re-resolve does not
 # repeat the warning; tests load a fresh module copy to start clean.
 _walk_warned: set[Path] = set()
 
@@ -1081,7 +1080,7 @@ def _walk_matches(
 
 
 def _home_pattern_bases(rules: SensitiveRules) -> list[tuple[str, bool]]:
-    """For each ``~/...`` pattern: (fixed directory part, whether a glob follows it) (E140 (3)).
+    """For each ``~/...`` pattern: (fixed directory part, whether a glob follows it).
 
     ``~/.aws/credentials`` -> (".aws/credentials", False); ``~/.ssh/id_*`` -> (".ssh", True).
     Excludes are not bases: they only filter what ``_matches_sensitive`` accepts.
@@ -1107,20 +1106,20 @@ def _home_pattern_bases(rules: SensitiveRules) -> list[tuple[str, bool]]:
 def resolve_sensitive_paths(
     rules: SensitiveRules, *, homes: Sequence[Path] | None = None
 ) -> list[Path]:
-    """Existing files under the homes that match ``sensitive.toml``, for the inotify watch (E137).
+    """Existing files under the homes that match ``sensitive.toml``, for the inotify watch.
 
-    ``homes`` defaults to the homes ``resolve_canary_paths`` uses; tests pass their own (E140).
+    ``homes`` defaults to the homes ``resolve_canary_paths`` uses; tests pass their own.
     Two parts:
     1. A walk of each home. Directories whose name starts with ``.`` are skipped (``.git``,
        ``.cache``, virtualenvs: large, and a copy of the export there is not what the demo
        reads). Each home's walk stops after ``MAX_WALK_ENTRIES`` entries.
     2. ``~/...`` patterns (``~/.ssh/id_*``, ``~/.aws/credentials``) resolved directly, like
-       canaries (E140 (3)), so the hidden folders the walk skips are still watched: a plain path
+       canaries, so the hidden folders the walk skips are still watched: a plain path
        is checked as is; one with a glob lists only the folder before the glob, with the same
        bound.
-    A truncated walk warns at most once per call and once per folder per process (E140 (2)),
+    A truncated walk warns at most once per call and once per folder per process,
     and what was found so far is still returned. The paths only place inotify watches; they
-    are never reported (the pipeline sends the rule label, E34).
+    are never reported (the pipeline sends the rule label).
     """
     limit = MAX_WALK_ENTRIES  # read at call time so a test can lower it
     found: list[Path] = []
@@ -1156,7 +1155,7 @@ def resolve_sensitive_paths(
             base = home / rel if rel else home
             if not has_glob:
                 try:
-                    # Same guard as resolve_canary_paths (T45): unreadable /root raises.
+                    # Same guard as resolve_canary_paths: unreadable /root raises.
                     is_file = base.is_file()
                 except OSError:
                     continue
@@ -1173,7 +1172,7 @@ def resolve_sensitive_paths(
 
 
 def _is_private_or_loopback(addr: str) -> bool:
-    """True for RFC 1918, 127.0.0.0/8, ::1, and fc00::/7 (E108)."""
+    """True for RFC 1918, 127.0.0.0/8, ::1, and fc00::/7."""
     ip = parse_ip(addr)
     if ip is None:
         return False
@@ -1183,7 +1182,7 @@ def _is_private_or_loopback(addr: str) -> bool:
 
 
 def _resolve_private_addrs(domain: str, timeout_s: float) -> list[str]:
-    """Resolve ``domain`` with a bounded timeout and return only private/loopback IPs (E108)."""
+    """Resolve ``domain`` with a bounded timeout and return only private/loopback IPs."""
     result: list[list[tuple[object, ...]] | None] = [None]
 
     def _lookup() -> None:
@@ -1215,7 +1214,7 @@ def seed_ai_domains(
     *,
     timeout_s: float = DEFAULT_DNS_TIMEOUT_S,
 ) -> int:
-    """Resolve AI domains with a 2 s timeout and seed private/loopback IPs on port 443 (E108)."""
+    """Resolve AI domains with a 2 s timeout and seed private/loopback IPs on port 443."""
     seeded = 0
     for domain, _vendor in ai_rules.destinations:
         addrs = _resolve_private_addrs(domain, timeout_s)
@@ -1233,7 +1232,7 @@ def build_canary_watch(
 ) -> InotifyCanaryWatch | None:
     """Create an ``InotifyCanaryWatch`` for existing canary paths, or None if none exist.
 
-    With ``sensitive=True`` (``--source proc``, E137) the watch also covers files matching
+    With ``sensitive=True`` (``--source proc``) the watch also covers files matching
     ``sensitive.toml`` and re-resolves both lists every ``RESOLVE_EVERY_S``, so it is built even
     when nothing exists yet.
     """

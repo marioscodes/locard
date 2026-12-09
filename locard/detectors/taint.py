@@ -1,13 +1,13 @@
-"""Taint-lite: detect when an enrolled AI tree reads a sensitive file and talks to an AI domain (T18, E50).
+"""Taint-lite: detect when an enrolled AI tree reads a sensitive file and talks to an AI domain.
 
-The rule in plain words (E50):
+The rule in plain words:
     An enrolled process tree that reads a sensitive file and holds or makes a connection to an
     AI domain is a ``Flow``, whichever comes first and whichever processes in the tree do each.
 
 Why it is built this way:
 
-* **Tree-wide and order-free (E50).** Recordings of real agents (``agy-manual-*-1``,
-  ``claude-probe-*-1``; E47, E49) showed two patterns that break simple "process reads, then
+* **Tree-wide and order-free.** Recordings of real agents (``agy-manual-*-1``,
+  ``claude-probe-*-1``) showed two patterns that break simple "process reads, then
   that same process connects" taint:
   1. Both agents open persistent HTTPS connections at startup and reuse them across tool calls,
      never opening a new connection after reading a file (so "connect first, read later" is the
@@ -18,22 +18,22 @@ Why it is built this way:
 * **Why "holds a connection" means "connected and not exited".** Tracee has no socket-close
   event in ``edr/tracee/policy.yaml``. Because real agents keep one HTTP/2 connection open for
   the whole session, a process in the tree that connected to an AI domain and has not yet had
-  a whole-process exit (``Exit.process_exit=True``, E6) is treated as still holding that
+  a whole-process exit (``Exit.process_exit=True``) is treated as still holding that
   connection.
-* **Read first, connect later (E67).** If the sensitive read comes before any live AI
-  connection (such as ``agent-sim``'s ``per_request`` mode, E48), a connection to an AI domain
+* **Read first, connect later.** If the sensitive read comes before any live AI
+  connection (such as ``agent-sim``'s ``per_request`` mode), a connection to an AI domain
   in the same tree within ``read_first_window_ns`` (configured 120 s, unverified) completes the
   ``Flow`` at the connection's timestamp.
-* **Late enrollment (E63).** A sensitive read is remembered for ``read_first_window_ns`` even
+* **Late enrollment.** A sensitive read is remembered for ``read_first_window_ns`` even
   if the tree is not enrolled yet when the read happens, so a tree that enrolls shortly after
   (for example on that AI connection itself) still produces a ``Flow``.
-* **Every AI domain counts as a destination (E66, E92).** ``ai_destination_for`` is expected
+* **Every AI domain counts as a destination.** ``ai_destination_for`` is expected
   to be ``AiSignalRules.ai_destination_for`` (every domain in ``ai_domains.toml``, including
-  shared Google domains with ``enroll = false``, E61), returning the canonical domain name;
+  shared Google domains with ``enroll = false``), returning the canonical domain name;
   the enrollment gate already keeps benign processes on shared IPs out.
-* **Privacy (E34, E59).** Only the rule label (from ``config/sensitive.toml``) and safe process
+* **Privacy.** Only the rule label (from ``config/sensitive.toml``) and safe process
   identities leave this module in ``Flow``, never the file path. All tuned lists and constants
-  live in ``config/sensitive.toml`` with sources (E23 R4).
+  live in ``config/sensitive.toml`` with provenance sources.
 """
 
 from __future__ import annotations
@@ -60,13 +60,13 @@ log = logging.getLogger(__name__)
 
 NS_PER_SECOND = 1_000_000_000
 
-# Process chain limit in edr/schema/event.schema.json (E19).
+# Process chain limit in edr/schema/event.schema.json.
 MAX_CHAIN_LENGTH = 16
 
-# E59: longest allowed sensitive label, matching canary.py (chosen limit, unverified).
+# longest allowed sensitive label, matching canary.py (chosen limit, unverified).
 MAX_LABEL_CHARS = 40
 
-# D6: valid sensitive-file rule tiers (1 = credentials/keys, 2 = project/business, 3 = org opt-in).
+# valid sensitive-file rule tiers (1 = credentials/keys, 2 = project/business, 3 = org opt-in).
 VALID_TIERS = frozenset({1, 2, 3})
 
 
@@ -94,23 +94,23 @@ class SensitiveRules:
     """The parsed ``config/sensitive.toml``."""
 
     labels: dict[str, SensitiveRule]
-    bits: float = 8.0  # E69: configured 8 bits (unverified)
-    read_first_window_s: int = 120  # E67: configured 120 s (unverified)
-    dedupe_s: int = 600  # T18 card: 10-minute dedupe like T10 (unverified)
+    bits: float = 8.0  # configured 8 bits (unverified)
+    read_first_window_s: int = 120  # configured 120 s (unverified)
+    dedupe_s: int = 600  # 10-minute dedupe matching canary (unverified)
 
 
 @dataclass(frozen=True)
 class Flow:
     """One sensitive-file-to-AI-destination flow inside an enrolled tree."""
 
-    label: str  # sensitive file category label from sensitive.toml; never a path (E34)
+    label: str  # sensitive file category label from sensitive.toml; never a path
     root: ProcKey  # enrolled root process of the tree
     reader: str  # identity of the process that read the sensitive file
     connector: str  # identity of the process that holds or made the AI connection
     domain: str  # AI domain name from netmap / ai_domains.toml
-    chain: tuple[str, ...]  # tree.chain(reader_key), root first, at most 16 (E19)
+    chain: tuple[str, ...]  # tree.chain(reader_key), root first, at most 16
     ts_ns: int  # timestamp when the flow completed (later of read / connect)
-    # The process holding the AI connection: where the freeze starts (E106, T39b). Left out of
+    # The process holding the AI connection: where the freeze starts. Left out of
     # == so a flow is still compared by what is reported (labels and identities, not PIDs).
     connector_key: ProcKey | None = field(default=None, compare=False)
     tier: int = field(default=1, compare=False)
@@ -204,7 +204,7 @@ def load_sensitive_rules(path: str | Path | None = None) -> SensitiveRules:
             raise ValueError(f"{cfg_path}: entry {label!r} must be a table")
         source = entry.get("source")
         if not isinstance(source, str) or not source.strip():
-            raise ValueError(f"{cfg_path}: {label!r} is missing a non-empty 'source' (E23 R4)")
+            raise ValueError(f"{cfg_path}: {label!r} is missing a non-empty 'source'")
 
         raw_patterns = entry.get("paths")
         if not isinstance(raw_patterns, list) or not raw_patterns:
@@ -284,12 +284,12 @@ class TaintWatch:
             else rules.dedupe_s * NS_PER_SECOND
         )
 
-        # Live AI connections per process, cleared when the whole process exits (E6).
+        # Live AI connections per process, cleared when the whole process exits.
         self._live_conns: dict[ProcKey, _LiveConn] = {}
         # Sensitive reads kept up to read_first_window_ns for read-first / late-enrollment flows.
         self._reads: list[_PendingRead] = []
-        # E141: (enrolled root, label, destination domain) -> ts_ns of last emitted Flow, for
-        # dedupe. The domain is in the key so a second destination (e.g. a policy domain, E133)
+        # (enrolled root, label, destination domain) -> ts_ns of last emitted Flow, for
+        # dedupe. The domain is in the key so a second destination (e.g. a policy domain)
         # still gets its own flow after the first one fired.
         self._last_flow_ns: dict[tuple[ProcKey, str, str], int] = {}
 
@@ -298,7 +298,7 @@ class TaintWatch:
 
         Returns every ``Flow`` the event completed, or an empty list. A list (not one
         ``Flow``) because a single AI connect can complete flows for several labels read
-        earlier in the same tree (T18 fix round): one flow per label, none dropped.
+        earlier in the same tree: one flow per label, none dropped.
         """
         if isinstance(ev, Exit):
             if ev.process_exit:
@@ -314,7 +314,7 @@ class TaintWatch:
         return []
 
     def forget(self, root: ProcKey) -> None:
-        """Drop state for a pruned ``root``, or carry it over on an enrollment merge (E96)."""
+        """Drop state for a pruned ``root``, or carry it over on an enrollment merge."""
         new_root = self._root_of(root)
         is_merge = new_root is not None and new_root != root
 
@@ -392,7 +392,7 @@ class TaintWatch:
             if self._root_of(conn_key) != root:
                 continue
             # A policy refresh may have removed this domain since the connect: it is no longer
-            # an AI destination, so the live connection must not produce flows (T50 fix round).
+            # an AI destination, so the live connection must not produce flows.
             if self._ai_destination_for(conn.domain) is None:
                 continue
             if conn_key == reader_key:
@@ -428,8 +428,8 @@ class TaintWatch:
                         ts_ns=ev.ts_ns,
                     ))
 
-        # Remember the read for read-first-connect-later (E67) or late enrollment (E63).
-        # T69 / E141 / E164: keep it even when a live flow is deduped so a later connection
+        # Remember the read for read-first-connect-later or late enrollment.
+        # keep it even when a live flow is deduped so a later connection
         # (to a different destination, or to the same one once dedupe expires) still counts.
         self._reads.append(
             _PendingRead(
@@ -447,7 +447,7 @@ class TaintWatch:
             return []
         ai_names = [
             dest
-            # E89 (T33): only DNS answers received by the connecting process count.
+            # only DNS answers received by the connecting process count.
             for n in self._netmap.names_for(ev.addr, ev.ts_ns, node.key, port=ev.port)
             if (dest := self._ai_destination_for(n)) is not None
         ]
@@ -461,9 +461,9 @@ class TaintWatch:
         if root is None:
             return []
 
-        # One flow per label read in this tree within the window (T18 fix round). The first
+        # One flow per label read in this tree within the window. The first
         # matching read of a label wins (oldest, since reads are kept in time order); emitting
-        # it sets the (root, label, domain) dedupe (E141), so later reads of the same label are
+        # it sets the (root, label, domain) dedupe, so later reads of the same label are
         # skipped for that destination.
         self._prune_reads(ev.ts_ns)
         flows: list[Flow] = []

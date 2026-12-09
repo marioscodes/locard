@@ -1,8 +1,8 @@
 """Command-line entry point for Locard (``python -m locard``).
 
-What: implements the ``replay`` subcommand (T20) for offline summary output,
-the ``run`` subcommand (T22) for running the live/replay sensor loop,
-``tui`` for watching a recording or live sensor, and ``thaw`` (T39b) for
+What: implements the ``replay`` subcommand for offline summary output,
+the ``run`` subcommand for running the live/replay sensor loop,
+``tui`` for watching a recording or live sensor, and ``thaw`` for
 resuming processes a crashed sensor left stopped.
 
 Why it is built this way:
@@ -10,12 +10,12 @@ Why it is built this way:
   tests can drive both directly with fake clocks and in-memory sources.
 - Uses subcommands so ``replay`` and ``run`` share one entry point without changing
   existing ``replay`` behaviour; ``run --source replay`` rebases events to now at
-  1x speed because the main loop ticks with the wall clock (E87).
-- The freeze (E106, E131) is assembled here, because this is where the I/O lives:
+  1x speed because the main loop ticks with the wall clock.
+- The freeze is assembled here, because this is where the I/O lives:
   ``run`` builds a ``Freezer`` only when ``response.toml`` says ``freeze = true``;
   ``freeze_enabled`` is that setting AND the runner's current policy mode being
   ``block``, so the default sensor stays log-only. ``replay`` never freezes.
-- ``--source proc`` attributes inotify hits to the agent tree (E137): the source is built
+- ``--source proc`` attributes inotify hits to the agent tree: the source is built
   before the pipeline, so ``proc_source`` gets ``attribute_to``, a closure over a holder that
   ``_build_pipeline`` fills with the pipeline; until then (or with zero or several live agents)
   it returns None and hits go to the container root as before. The same mode builds the
@@ -33,15 +33,13 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
 from locard import runner
 from locard.canaries_admin import add_canaries_arguments, cmd_canaries
-from locard.client import EventQueue, ServerClient
 from locard.config import ENV_VAR as CONFIG_ENV_VAR
-from locard.config import config_path
 from locard.config import config_path
 from locard.enroll import read_file_head
 from locard.events import AnyEvent, ProcKey
@@ -72,7 +70,7 @@ from locard.wire_names import KEY_ENV, load_key, load_known, pseudonymise
 
 log = logging.getLogger(__name__)
 
-# E106 (e): where the Freezer records what it stopped, inside the sensor's state dir.
+# where the Freezer records what it stopped, inside the sensor's state dir.
 FROZEN_STATE_FILE = "frozen.json"
 
 
@@ -87,10 +85,10 @@ def thaw(
     *,
     config_dir: Path | None = None,
 ) -> list[ProcKey]:
-    """Send ``SIGCONT`` to every process listed in ``<state_dir>/frozen.json`` (E106 (e), E131).
+    """Send ``SIGCONT`` to every process listed in ``<state_dir>/frozen.json``.
 
     For a sensor that was killed while agents were frozen. Each PID's start time is checked
-    first (E113), so a reused PID is never signalled; entries whose signal failed stay in the
+    first, so a reused PID is never signalled; entries whose signal failed stay in the
     file. ``own_pid=0`` turns off the "never touch the sensor's own ancestors" rule: that rule
     guards ``SIGSTOP``, and this command is a separate process whose ancestors (the operator's
     shell) the sensor never stopped, so resuming is always safe.
@@ -268,19 +266,13 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     def wire_name(identity: str) -> str:
         return pseudonymise(identity, key, known)
 
-    client = ServerClient(
-        settings.server_url,
-        settings.state_dir / "state.json",
-        timeout_s=settings.http_timeout_s,
-    )
-    queue = EventQueue()
     source_stats = SourceStats()
     own_pid = os.getpid()
 
     opened_stream: IO[bytes] | None = None
     canary_watch = None
     tui = None
-    # E137: late-bound pipeline for proc_source's attribute_to; _build_pipeline fills it.
+    # late-bound pipeline for proc_source's attribute_to; _build_pipeline fills it.
     pipeline_holder: list[Pipeline] = []
 
     def _attribute_to() -> ProcKey | None:
@@ -313,14 +305,14 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         else:
             chosen_source = settings.source
 
-        # E112: live modes alarm only on manifest decoys; E125: the path is its own setting
+        # Live modes alarm only on manifest decoys using the configured manifest path
         # (compose reads agent-sim's manifest read-only). Replay keeps configured paths.
         manifest_path: Path | None = (
             None if chosen_source == "replay" else settings.canary_manifest
         )
 
         if chosen_source == "replay":
-            # E114 (4): --replay is the primary replay input; --source=replay still accepts
+            # --replay is the primary replay input; --source=replay still accepts
             # --input-path for compatibility with earlier callers/tests.
             if not replay_paths and settings.source == "replay" and settings.input_path is not None:
                 replay_paths = [settings.input_path]
@@ -331,7 +323,7 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if missing is not None:
                 print(f"error: replay file not found: {missing}", file=sys.stderr)
                 return 2
-            # E87: live replay rebases events to wall-clock time at 1x speed to match loop ticks.
+            # live replay rebases events to wall-clock time at 1x speed to match loop ticks.
             raw_source = replay_source(
                 replay_paths,
                 rebase_to_ns=time.time_ns(),
@@ -372,32 +364,29 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         filtered = drop_pids(reordered, lambda: {own_pid}, stats=source_stats)
         source = _StatsSource(filtered, source_stats)
 
-        # E39, E126: live sources check model-file magic (at most 8 bytes); replay passes None
+        # live sources check model-file magic (at most 8 bytes); replay passes None
         # so replays stay deterministic.
         live_reader = read_file_head if chosen_source in ("tracee", "proc") else None
-        # E106 (c), E131: the freeze acts only when response.toml says freeze = true AND the
+        # the freeze acts only when response.toml says freeze = true AND the
         # policy mode is block. With freeze off there is no Freezer and no thaw: log only.
         try:
             response_cfg = _load_response(settings.config_dir)
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        policy = runner.PolicyState()
         freezer: Freezer | None = None
-        if response_cfg.freeze:
+        if response_cfg.freeze and not settings.dry_run:
             freezer = Freezer(response_cfg, settings.state_dir / FROZEN_STATE_FILE)
-            log.info("freeze is configured on; it acts only while the policy mode is block")
+            log.info("freeze is enabled locally via response.toml")
+        elif response_cfg.freeze and settings.dry_run:
+            log.info("freeze is enabled in response.toml but disabled by --dry-run")
 
         def _freeze_enabled() -> bool:
-            return response_cfg.freeze and policy.mode == "block"
-
-        def _push_policy_domains(domains: Mapping[str, Sequence[str]]) -> None:
-            if pipeline_holder:
-                pipeline_holder[-1].set_policy_domains(domains)
+            return freezer is not None
 
         def _build_pipeline(aid: str) -> Pipeline:
             def _freeze_agent(key: ProcKey) -> str:
-                # E131 responder. Only the pipeline built just below calls it, so `pipeline`
+                # Responder callback; only the pipeline built just below calls it, so `pipeline`
                 # exists by then; the Freezer needs its tree and enrollment to pick the target.
                 assert freezer is not None
                 try:
@@ -437,16 +426,10 @@ def _cmd_run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 settings,
                 source,
                 _build_pipeline,
-                client,
-                queue,
                 clock=time.time,
                 stop=lambda: stop_requested,
                 thaw=freezer.thaw_all if freezer is not None else None,
-                policy=policy,
-                # E133, E39: only live sources take policy domains; replay stays deterministic.
-                on_policy_domains=_push_policy_domains if chosen_source in ("tracee", "proc") else None,
                 tui=tui,
-                collector_source=chosen_source,
             )
         finally:
             signal.signal(signal.SIGTERM, prev_term)
@@ -495,13 +478,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument(
         "--tracee-wait-s",
         type=float,
-        default=0.0,  # T62 card: waiting is opt-in.
+        default=0.0,  # Waiting is opt-in.
         help="Seconds to wait for Tracee input in auto mode",
     )
     run_parser.add_argument(
         "--tracee-max-age-s",
         type=float,
-        default=None,  # T62 card: age filtering is opt-in.
+        default=None,  # Age filtering is opt-in.
         help="Maximum Tracee input age in seconds in auto mode",
     )
     run_parser.add_argument(
@@ -509,7 +492,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="+",
         type=Path,
         default=[],
-        help="Replay NDJSON recording path(s) (used by --source replay/auto, E114)",
+        help="Replay NDJSON recording path(s) (used by --source replay/auto)",
     )
 
     canaries_parser = subparsers.add_parser(
@@ -519,7 +502,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     add_canaries_arguments(canaries_parser)
     thaw_parser = subparsers.add_parser(
         "thaw",
-        help="resume (SIGCONT) the processes listed in <state-dir>/frozen.json (E106)",
+        help="resume (SIGCONT) the processes listed in <state-dir>/frozen.json",
     )
     thaw_parser.add_argument(
         "--state-dir",

@@ -7,9 +7,9 @@ __pycache__/
 /build/
 /dist/
 
-# Raw recordings are large and may be personal: only small labelled samples are committed (eval/samples/).
+# Raw recordings are large and may be personal: only small labelled samples are committed (demo/samples/).
 *.ndjson
-!eval/samples/*.ndjson
+!demo/samples/*.ndjson
 recordings*/
 scratch/
 

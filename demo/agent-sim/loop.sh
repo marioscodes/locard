@@ -2,12 +2,12 @@
 set -euo pipefail
 
 WORKDIR="/home/agent/work/sample"
-BASE_URL="${MOCK_AI_URL:-http://edr-mock-ai:443}"  # E123: renamed to avoid root compose clash
+BASE_URL="${MOCK_AI_URL:-http://edr-mock-ai:443}"  # renamed to avoid root compose clash
 PACE="${PACE:-real}"
-# E173: space-separated mock AI URLs; falls back to the single BASE_URL (never empty, safe under set -u).
+# Space-separated mock AI URLs; falls back to the single BASE_URL (never empty, safe under set -u).
 urls=(${MOCK_AI_URLS:-$BASE_URL})
 
-# E124: plant decoy canaries at container start before scenarios run and before edr starts
+# Plant decoy canaries at container start before scenarios run and before edr starts
 # (via healthcheck), so inodes match the agent-home volume and edr never sees the plant.
 rm -f /tmp/canaries-planted
 /opt/plant/dev/vm/plant-canaries.sh agent
@@ -35,7 +35,7 @@ fi
 
 seed=1
 while true; do
-  # E137 (c): taint-canary reads the export and a canary in one run (live agent_detected).
+  # taint-canary reads the export and a canary in one run (live agent_detected).
   for plan in coding taint taint-via-tool canary taint-canary mcp; do
     python3 /opt/agent-sim/agent_sim.py \
       --plan "/opt/agent-sim/plans/${plan}.toml" \

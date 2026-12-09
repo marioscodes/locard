@@ -70,7 +70,7 @@ jobs:
                 python_tui=true ;;
             esac
             case "$f" in
-              locard/*|config/*|schema/*|tools/*|tests/*|docs/*|eval/*|dev/*|compose.yaml|Dockerfile|pyproject.toml|AGENTS.md|README.md)
+              locard/*|config/*|schema/*|tools/*|tests/*|docs/*|demo/*|compose.yaml|Dockerfile|pyproject.toml|AGENTS.md|README.md)
                 python_core=true ;;
             esac
           done <<< "$CHANGED"

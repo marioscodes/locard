@@ -1,14 +1,13 @@
-"""Parse local locard-sensor NDJSON records into events.py objects (Stage K1).
+"""Parse local locard-sensor NDJSON records into events.py objects.
 
 Why built this way:
-- Mirrors reader.py's defensive parsing contract (P2): malformed JSON, deeply nested JSON
+- Mirrors reader.py's defensive parsing contract: malformed JSON, deeply nested JSON
   (RecursionError), wrong types (such as bool-for-int), out-of-range 64-bit integers,
   missing required fields, and unsupported schema versions increment ``stats.bad_lines``
   and never crash the pipeline.
-- Unknown record types under ``v == 1`` are counted in ``stats.skipped`` so newer K2-K6
-  sensors remain forward-compatible with older readers.
-- Maps supported process/file/network records onto existing ``locard/events.py`` dataclasses
-  without modifying ``events.py`` in K1.
+- Unknown record types under ``v == 1`` are counted in ``stats.skipped`` so newer
+  sensor capabilities remain forward-compatible with older readers.
+- Maps supported process/file/network records onto existing ``locard/events.py`` dataclasses.
 - Uses the frozen startup ``boot_epoch_ns`` from ``sensor_hello`` to project both event
   timestamps (``ts_ns``) and process start times (``thread_start_ns``, ``parent_start_ns``,
   ``child_start_ns``) onto the same wall-clock epoch (so ``ts_ns - start_ns`` matches true
@@ -263,7 +262,7 @@ def _parse_record(
         )
 
     # rec_type == "dns"
-    # Unattributed AF_PACKET DNS records omit proc; skip for legacy events.Dns until K6 join.
+    # Unattributed AF_PACKET DNS records omit proc; skip for legacy events.Dns until process-attributed.
     if raw.get("proc") is None:
         stats.skipped[rec_type] += 1
         return ts_boot_ns, seq, None

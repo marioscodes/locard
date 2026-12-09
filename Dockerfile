@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Non-root uid 1000 must match agent-sim for unprivileged /proc polling (S1 experiment A).
+# Non-root uid 1000 must match agent-sim for unprivileged /proc polling.
 # /var/lib/locard holds persisted state.json; /out is the mountpoint for Tracee's volume.
 RUN groupadd -g 1000 locard \
     && useradd -u 1000 -g 1000 -m -s /bin/bash locard \
@@ -11,18 +11,14 @@ RUN groupadd -g 1000 locard \
 
 COPY locard ./locard
 COPY config ./config
-# Build the demo overlay by copying base config first, then overlaying differing files (E74).
+# Build the demo overlay by copying base config first, then overlaying differing files.
 COPY config ./demo/config
 COPY demo/config ./demo/config
-# E171: opt-in freeze overlay = the demo overlay plus response.toml with freeze = true.
-COPY config ./demo/config-freeze
-COPY demo/config ./demo/config-freeze
-COPY demo/config-freeze ./demo/config-freeze
-COPY eval/samples/claude-taint-sample.ndjson ./demo/replay/claude-taint-sample.ndjson
+COPY demo/samples/claude-taint-sample.ndjson ./demo/replay/claude-taint-sample.ndjson
 COPY tools/fakeai.py ./tools/fakeai.py
 COPY tools/fakeai_responses ./tools/fakeai_responses
 
-# Standard library only (E8): run directly from /app without installing third-party packages.
+# Standard library only: run directly from /app without installing third-party packages.
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
     LOCARD_CONFIG=/app/demo/config

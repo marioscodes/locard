@@ -1,33 +1,33 @@
-"""Enrollment: decide which process trees the detectors score (T9).
+"""Enrollment: decide which process trees the detectors score.
 
     rules = load_ai_signal_rules()                      # config/ai_signals.toml + ai_domains.toml
     netmap = NetMap(protect=rules.is_ai_domain)
     enroll = Enrollment(tree, netmap, rules)
     node = tree.apply(ev)                               # for every event
-    if node is not None:                                # None for a thread Fork (E6, E35)
+    if node is not None:                                # None for a thread Fork
         sig = enroll.observe(ev, node)
     enroll.root_of(key)                                 # the enrolled tree of a process, or None
 
-Why it exists: only trees that show an AI signal are scored (E5). That keeps the detectors'
+Why it exists: only trees that show an AI signal are scored. That keeps the detectors'
 costly state small, and a detector never scores a tree it has no reason to suspect. The risk is
 the other side of the same coin: a tree that shows none of these signals is never looked at.
 
-The three signals (E39), each reported by a LABEL, never a path (E34):
-- ``ai_domain``: a ``Connect`` to an IP that the netmap (T5) learned from a DNS answer for an AI
+The three signals, each reported by a LABEL, never a path:
+- ``ai_domain``: a ``Connect`` to an IP that the netmap learned from a DNS answer for an AI
   domain in ``ai_domains.toml``, matched exactly or as a subdomain (``eu.api.openai.com``).
   The label is the listed domain, so an attacker-chosen host name never becomes a label.
 - ``model_file``: a ``FileOpen`` of a file matching a model suffix (``.gguf``) or path pattern
-  (such as Ollama blobs, E107). When a file reader is injected (the live sensor), the file's
+  (such as Ollama blobs). When a file reader is injected (the live sensor), the file's
   first bytes (at most 8 bytes) must also match the format's magic. Replays pass no reader so
-  they stay deterministic (E39) and trust the path rule. So does a live check that cannot read
+  they stay deterministic and trust the path rule. So does a live check that cannot read
   enough bytes (file missing, permission denied, or still being written and shorter than the
-  magic, E60, E126), logging one warning per sensor: a missed AI tree is worse than scoring
-  one extra tree (E5).
+  magic), logging one warning per sensor: a missed AI tree is worse than scoring
+  one extra tree.
 - ``ai_config``: a ``FileOpen`` of a known AI tool's config or credentials file. It replaces
   "AI key name in the environment": Tracee doesn't record the environment, and recording it
   would put secret values into the recordings.
 
-The root rule (E39): the process that shows a signal becomes the enrolled root. Its existing
+The root rule: the process that shows a signal becomes the enrolled root. Its existing
 and future descendants belong to it. If an ancestor enrolls later, the two merge under the
 higher root. Why this way: enrolling the parent instead would enroll the user's shell for every
 ``curl`` to an API.
@@ -35,7 +35,7 @@ higher root. Why this way: enrolling the parent instead would enroll the user's 
 How it is built: only the top roots are stored. ``root_of`` walks up the tree's parent links
 and returns the enrolled ancestor it finds. So a child forked later needs no bookkeeping, and
 existing descendants are covered the moment their ancestor enrolls. A merge moves the lower
-root's signals into the new top root. Lists live in data files with a source per entry (R4).
+root's signals into the new top root. Lists live in data files with a source per entry.
 """
 
 from __future__ import annotations
@@ -57,26 +57,26 @@ from locard.tree import Node, ProcessTree
 
 log = logging.getLogger(__name__)
 
-# T9 card / E39, E107: four signal kinds, plus E103 env_key in degraded /proc mode.
+# Signal kinds (plus env_key in degraded /proc mode).
 AI_DOMAIN = "ai_domain"
 MODEL_FILE = "model_file"
 AI_CONFIG = "ai_config"
 ENV_KEY = "env_key"
 LOCAL_AI = "local_ai"
 
-# E126 (T40b card): live magic checks read at most 8 bytes so they never read file contents.
+# Live magic checks read at most 8 bytes so they never read file contents.
 MAX_MAGIC_READ_BYTES = 8
 
 # Reads `size` bytes at `offset` of a file; returns None if the file can't be read.
-# Injected by the live sensor only; replays pass nothing so replays stay deterministic (E39).
+# Injected by the live sensor only; replays pass nothing so replays stay deterministic.
 FileReader = Callable[[str, int, int], bytes | None]
 
 
 def read_file_head(path: str, offset: int, size: int) -> bytes | None:
-    """Read at most ``min(size, 8)`` bytes from ``offset``, or None on ``OSError`` (E126).
+    """Read at most ``min(size, 8)`` bytes from ``offset``, or None on ``OSError``.
 
     Used only by live sources so the sensor can verify model-file magic bytes without reading
-    file contents; replays pass no reader so they stay deterministic (E39).
+    file contents; replays pass no reader so they stay deterministic.
     Opens non-blocking and reads regular files only, so a FIFO or device named like a model file
     can't block the sensor (source: review 2a, reproduced with mkfifo; sure).
     O_NOCTTY: a tty opened by a session leader without it becomes its controlling terminal, and
@@ -110,7 +110,7 @@ class ModelFileRule:
     suffixes: tuple[str, ...]  # lower case, e.g. (".gguf",)
     magic: bytes  # empty = no magic check
     magic_offset: int
-    patterns: tuple[str, ...] = ()  # E107: optional path patterns (e.g. Ollama sha256-* blobs)
+    patterns: tuple[str, ...] = ()  # optional path patterns (e.g. Ollama sha256-* blobs)
 
 
 @dataclass(frozen=True)
@@ -122,7 +122,7 @@ class AiConfigRule:
 @dataclass(frozen=True)
 class EnvKeyRule:
     label: str  # e.g. "openai"
-    names: frozenset[str]  # exact environment variable names (E103; never values)
+    names: frozenset[str]  # exact environment variable names (never values)
 
 
 @dataclass(frozen=True)
@@ -137,10 +137,10 @@ class AiSignalRules:
     ai_domains: frozenset[str]  # enrolling domains only; lower case, no trailing dot
     model_files: tuple[ModelFileRule, ...]
     ai_configs: tuple[AiConfigRule, ...]
-    # E66/E70 (T17): EVERY listed domain -> vendor, enrolling or not. Defaults to empty so older
+    # EVERY listed domain -> vendor, enrolling or not. Defaults to empty so older
     # callers that build rules by hand still work.
     destinations: tuple[tuple[str, str], ...] = ()
-    # E103 (T30): environment variable names -> label. Defaults to empty for older callers.
+    # environment variable names -> label. Defaults to empty for older callers.
     env_keys: tuple[EnvKeyRule, ...] = ()
 
     local_ai: tuple[LocalAiRule, ...] = ()
@@ -148,8 +148,8 @@ class AiSignalRules:
     def ai_destination_for(self, name: str) -> str | None:
         """The listed AI domain (enrolling or not) that ``name`` equals or is a subdomain of.
 
-        Same matching as ``ai_domain_for`` (E39). Taint uses this one (E66), so a domain that
-        does not enroll (E61) is still a destination.
+        Same matching as ``ai_domain_for``. Taint uses this one, so a domain that
+        does not enroll is still a destination.
         """
         return match_domain(name, (domain for domain, _vendor in self.destinations))
 
@@ -169,11 +169,11 @@ class AiSignalRules:
         return match_domain(name, self.ai_domains)
 
     def is_ai_domain(self, name: str) -> bool:
-        """For ``NetMap(protect=...)``: the same check as the ``ai_domain`` signal (T9 card)."""
+        """For ``NetMap(protect=...)``: the same check as the ``ai_domain`` signal."""
         return self.ai_domain_for(name) is not None
 
     def local_ai_for(self, port: int) -> str | None:
-        """The listed ``local_ai`` label for ``port``, or None (E107)."""
+        """The listed ``local_ai`` label for ``port``, or None."""
         for rule in sorted(self.local_ai, key=lambda r: r.label):
             if port in rule.ports:
                 return rule.label
@@ -188,12 +188,12 @@ class AiSignalRules:
 
 
 def _check_label(kind: str, label: str) -> None:
-    # E34: labels are what leaves the sensor, so they can't carry a path.
+    # labels are what leaves the sensor, so they can't carry a path.
     validate_label(label, context=f"{kind}: bad label")
 
 
 def _check_source(kind: str, label: str, entry: dict) -> None:
-    # R4 (E23): every list entry says where it comes from.
+    # every list entry says where it comes from.
     if not str(entry.get("source", "")).strip():
         raise ValueError(f"{kind}.{label}: missing 'source'")
 
@@ -250,10 +250,10 @@ def _local_ai_rule(label: str, entry: dict) -> LocalAiRule:
 
 
 def _load_ai_domains(path: Path) -> tuple[frozenset[str], tuple[tuple[str, str], ...]]:
-    """Read ai_domains.toml (T11c, T17): (enrolling domains, every domain with its vendor).
+    """Read ai_domains.toml: (enrolling domains, every domain with its vendor).
 
     ``enroll`` is optional and defaults to true; ``false`` keeps a domain as a taint destination
-    only (E61, E66). ``address`` is not needed here (it is for fakeai.py).
+    only. ``address`` is not needed here (it is for fakeai.py).
     """
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     enrolling: set[str] = set()
@@ -336,25 +336,25 @@ def _model_file_label(
 ) -> str | None:
     """Return the matching model-file rule's label for ``path``, or None.
 
-    Replays pass ``read=None`` so they stay deterministic (E39) and trust the path rule.
+    Replays pass ``read=None`` so they stay deterministic and trust the path rule.
     In live mode, if the reader raises ``OSError``, returns ``None``, or returns fewer bytes
-    than the magic needs (E60, E126), we trust the path rule (a missed AI tree is worse than
-    scoring one extra tree, E5) and notify ``on_unreadable`` so the sensor logs once.
+    than the magic needs, we trust the path rule (a missed AI tree is worse than
+    scoring one extra tree) and notify ``on_unreadable`` so the sensor logs once.
     """
     norm_path = normalize_path(path)
     for rule in rules.model_files:
         if not _model_file_matches(rule, norm_path):
             continue
         if read is None or not rule.magic:
-            return rule.label  # replay, or a format with no magic: trust the suffix/pattern (E39)
+            return rule.label  # replay, or a format with no magic: trust the suffix/pattern
         try:
             head = read(path, rule.magic_offset, len(rule.magic))
         except OSError:
             head = None
         if head is None or len(head) < len(rule.magic):
             # Live, but the file is gone, unreadable, or too short to judge (a model still being
-            # written has fewer bytes than the magic needs; E60). Trust the suffix/pattern: a
-            # missed AI tree is worse than scoring one extra tree (enrollment is a gate, E5).
+            # written has fewer bytes than the magic needs). Trust the suffix/pattern: a
+            # missed AI tree is worse than scoring one extra tree (enrollment is a gate).
             if on_unreadable is not None:
                 on_unreadable(rule.label)
             return rule.label
@@ -375,8 +375,8 @@ def is_loopback(addr: str) -> bool:
 
 @dataclass(frozen=True)
 class Signal:
-    kind: str  # "ai_domain" | "model_file" | "ai_config" | "local_ai" | "behaviour"
-    label: str  # a domain, a model format, a config label, or a local_ai label: never a path (E34)
+    kind: str  # "ai_domain" | "model_file" | "ai_config" | "local_ai"
+    label: str  # a domain, a model format, a config label, or a local_ai label: never a path
     key: ProcKey  # the process that showed the signal
     ts_ns: int
 
@@ -389,13 +389,13 @@ class Enrollment:
         tree: ProcessTree,
         netmap: NetMap,
         rules: AiSignalRules,
-        read_file: FileReader | None = None,  # live sensor only; None keeps replays deterministic (E39)
+        read_file: FileReader | None = None,  # live sensor only; None keeps replays deterministic
     ) -> None:
         self._tree = tree
         self._netmap = netmap
         self._rules = rules
         self._read_file = read_file
-        self._warned_unreadable_model = False  # E126: warn at most once per sensor
+        self._warned_unreadable_model = False  # warn at most once per sensor
         self._roots: dict[ProcKey, list[Signal]] = {}  # top enrolled roots -> their signals
         self._seen: set[tuple[ProcKey, str, str]] = set()  # (process, kind, label) already signalled
 
@@ -406,7 +406,7 @@ class Enrollment:
         same kind and label) returns None and is not stored again, so the lists stay small.
         One event can match several labels (a shared CDN IP answered for two AI domains): the
         first label this process has not shown yet is used, so an old label never hides a new
-        one (review of T9). Any further new labels are taken on the process's next connect.
+        one. Any further new labels are taken on the process's next connect.
         """
         for kind, label in self._match(ev, node.key):
             if (node.key, kind, label) in self._seen:
@@ -417,10 +417,6 @@ class Enrollment:
             log.info("enroll: %s %s from %s (%s)", kind, label, node.identity, node.key)
             return sig
         return None
-
-    def observe_behaviour(self, key: ProcKey, ts_ns: int) -> None:
-        """Enroll a previously unenrolled process on the B25y workspace rule."""
-        self._enroll(Signal("behaviour", "workspace", key, ts_ns))
 
     def root_of(self, key: ProcKey) -> ProcKey | None:
         """The enrolled tree this process belongs to, or None if it is in none."""
@@ -451,8 +447,8 @@ class Enrollment:
     def _match(self, ev: AnyEvent, key: ProcKey) -> list[tuple[str, str]]:
         """Every (kind, label) this event shows, in a fixed order; empty if none."""
         if isinstance(ev, Connect):
-            # One IP can carry several names (shared CDN IPs, T5), so collect every AI domain
-            # resolved by this process (E89) or seeded for this address and port (E102).
+            # One IP can carry several names (shared CDN IPs), so collect every AI domain
+            # resolved by this process or seeded for this address and port.
             domains = {
                 self._rules.ai_domain_for(n)
                 for n in self._netmap.names_for(ev.addr, ev.ts_ns, key, port=ev.port)
@@ -486,7 +482,7 @@ class Enrollment:
         return []
 
     def _warn_unreadable_model(self, label: str) -> None:
-        # E126: warn once per sensor so unreadable model blobs (e.g. owned by ollama) do not
+        # warn once per sensor so unreadable model blobs (e.g. owned by ollama) do not
         # flood logs; never log the path or file contents.
         if not self._warned_unreadable_model:
             self._warned_unreadable_model = True
@@ -508,7 +504,7 @@ class Enrollment:
         if root is not None:
             self._roots[root].append(sig)
             return
-        # E39: a new root. Any existing root below it merges into it.
+        # a new root. Any existing root below it merges into it.
         merged = [sig]
         for lower in list(self._roots):
             if sig.key in self._ancestors(lower):

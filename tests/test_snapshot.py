@@ -53,7 +53,7 @@ from locard.stats import cusum_step, robust_z
 from tests.factories import connect, dns_answer, exec_, exit_, fork
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLES = EDR_ROOT / "eval" / "samples"
+SAMPLES = EDR_ROOT / "demo" / "samples"
 GIF_SAMPLE = SAMPLES / "claude-gif-sample.ndjson"
 TAINT_SAMPLE = SAMPLES / "claude-taint-sample.ndjson"
 

@@ -56,7 +56,7 @@ def _string(value: object, name: str) -> str:
 
 
 def _header(raw: dict[str, Any]) -> dict[str, Any]:
-    # T73 / Astra #1: reject malformed integer headers before they reach the pipeline.
+    # Reject malformed integer headers before they reach the pipeline.
     for name in (
         "timestamp",
         "hostProcessId",

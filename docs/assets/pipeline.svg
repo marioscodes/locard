@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 370" width="1000" height="370" role="img" aria-label="Three sources (eBPF via Tracee or locard-sensor, unprivileged /proc polling, or recorded traces) feed typed events into one replayable pipeline: process tree, enrollment gate, detectors (agent loop, sensitive exposure, canary files, local models), and evidence fusion in bits. Findings emit NDJSON to stdout and the local TUI; canary or Tier-1 sensitive exposure can optionally freeze the agent.">
+  <title>Locard architecture: sources, replayable detection pipeline, and local outputs</title>
+  <style>
+    .box { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; }
+    .core { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+    .core-accent { fill: #ffffff; stroke: #0969da; stroke-width: 1.25; }
+    .frame { fill: #f6f8fa; fill-opacity: 0.55; stroke: #d0d7de; stroke-width: 1; stroke-dasharray: 4 3; }
+    .gate { fill: #fff8c5; stroke: #d4a72c; stroke-width: 1.25; }
+    .out-freeze { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1; stroke-dasharray: 4 3; }
+    .t { fill: #1f2328; font: 600 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .s { fill: #656d76; font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .lbl { fill: #656d76; font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; letter-spacing: 0.6px; }
+    .lbl-blue { fill: #0969da; font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; letter-spacing: 0.6px; }
+    .muted { fill: #656d76; font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .ln { stroke: #0969da; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .ln-m { stroke: #8c959f; stroke-width: 1.25; fill: none; stroke-dasharray: 4 3; stroke-linecap: round; stroke-linejoin: round; }
+    .ah { fill: #0969da; }
+    .ah-m { fill: #8c959f; }
+    @media (prefers-color-scheme: dark) {
+      .box { fill: #161b22; stroke: #30363d; }
+      .core { fill: #0d1117; stroke: #30363d; }
+      .core-accent { fill: #0d1117; stroke: #2f81f7; }
+      .frame { fill: #161b22; fill-opacity: 0.5; stroke: #30363d; }
+      .gate { fill: #272115; stroke: #9e6a03; }
+      .out-freeze { fill: #161b22; stroke: #30363d; }
+      .t { fill: #e6edf3; }
+      .s { fill: #8d96a0; }
+      .lbl { fill: #8d96a0; }
+      .lbl-blue { fill: #58a6ff; }
+      .muted { fill: #8d96a0; }
+      .ln { stroke: #58a6ff; }
+      .ln-m { stroke: #6e7681; }
+      .ah { fill: #58a6ff; }
+      .ah-m { fill: #6e7681; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="ah" d="M0,1 L9,5 L0,9 z"/></marker>
+    <marker id="am" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path class="ah-m" d="M0,1 L9,5 L0,9 z"/></marker>
+  </defs>
+
+  <!-- Sources -->
+  <text class="lbl" x="104" y="48" text-anchor="middle">SOURCES</text>
+
+  <rect class="box" x="16" y="64" width="176" height="58" rx="6"/>
+  <text class="t" x="32" y="88">eBPF collector</text>
+  <text class="s" x="32" y="107">Tracee or locard-sensor</text>
+
+  <rect class="box" x="16" y="138" width="176" height="58" rx="6"/>
+  <text class="t" x="32" y="162">/proc + inotify</text>
+  <text class="s" x="32" y="181">unprivileged polling</text>
+
+  <rect class="box" x="16" y="212" width="176" height="58" rx="6"/>
+  <text class="t" x="32" y="236">Recorded trace</text>
+  <text class="s" x="32" y="255">deterministic replay</text>
+
+  <path class="ln" d="M192,93 C218,93 218,167 240,167"/>
+  <path class="ln" d="M192,167 L240,167"/>
+  <path class="ln" d="M192,241 C218,241 218,167 240,167"/>
+  <path class="ln" d="M240,167 L272,167" marker-end="url(#a)"/>
+
+  <!-- Pipeline frame -->
+  <rect class="frame" x="256" y="22" width="538" height="294" rx="8"/>
+  <text class="lbl-blue" x="276" y="48">REPLAYABLE PIPELINE  ·  EVENT TIME, STDLIB ONLY</text>
+
+  <!-- Process tree -->
+  <rect class="core" x="276" y="132" width="112" height="70" rx="6"/>
+  <text class="t" x="332" y="161" text-anchor="middle">Process tree</text>
+  <text class="s" x="332" y="180" text-anchor="middle">PID + start time</text>
+
+  <path class="ln" d="M388,167 L408,167" marker-end="url(#a)"/>
+
+  <!-- Enrollment gate -->
+  <rect class="gate" x="410" y="132" width="112" height="70" rx="6"/>
+  <text class="t" x="466" y="161" text-anchor="middle">Enrollment</text>
+  <text class="s" x="466" y="180" text-anchor="middle">AI signal?</text>
+
+  <path class="ln-m" d="M466,202 L466,260" marker-end="url(#am)"/>
+  <text class="muted" x="466" y="280" text-anchor="middle">no AI signal → skipped</text>
+
+  <path class="ln" d="M522,167 L542,167" marker-end="url(#a)"/>
+
+  <!-- Detectors -->
+  <rect class="core-accent" x="544" y="96" width="124" height="142" rx="6"/>
+  <text class="t" x="606" y="122" text-anchor="middle">Detectors</text>
+  <text class="s" x="606" y="149" text-anchor="middle">agent loop</text>
+  <text class="s" x="606" y="169" text-anchor="middle">sensitive exposure</text>
+  <text class="s" x="606" y="189" text-anchor="middle">canary files</text>
+  <text class="s" x="606" y="209" text-anchor="middle">local models</text>
+
+  <path class="ln" d="M668,167 L686,167" marker-end="url(#a)"/>
+
+  <!-- Fusion -->
+  <rect class="core" x="688" y="132" width="88" height="70" rx="6"/>
+  <text class="t" x="732" y="161" text-anchor="middle">Fusion</text>
+  <text class="s" x="732" y="180" text-anchor="middle">score in bits</text>
+
+  <!-- Outputs -->
+  <text class="lbl" x="908" y="48" text-anchor="middle">OUTPUTS</text>
+
+  <path class="ln" d="M776,167 L812,167 L812,102 L830,102" marker-end="url(#a)"/>
+  <rect class="box" x="832" y="68" width="152" height="68" rx="6"/>
+  <text class="t" x="908" y="96" text-anchor="middle">NDJSON + TUI</text>
+  <text class="s" x="908" y="116" text-anchor="middle">stdout &amp; --tui-socket</text>
+
+  <path class="ln-m" d="M606,238 L606,342 L908,342 L908,252" marker-end="url(#am)"/>
+  <text class="muted" x="757" y="334" text-anchor="middle">canary or Tier-1 exposure (opt-in)</text>
+
+  <rect class="out-freeze" x="832" y="180" width="152" height="68" rx="6"/>
+  <text class="t" x="908" y="208" text-anchor="middle">Freeze</text>
+  <text class="s" x="908" y="228" text-anchor="middle">SIGSTOP, off by default</text>
+</svg>

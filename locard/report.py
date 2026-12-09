@@ -7,12 +7,11 @@ evidence) into a dict that matches `edr/schema/event.schema.json`.
 Why it is built this way:
 - **One place for the privacy rules.** Every detector ends here, so the limits
   on what may leave the sensor are checked once. Evidence `detail` is capped at
-  120 characters (the contract's maxLength). There is deliberately no `/` check
-  (E34): detectors are responsible for writing labels, never paths, file
-  contents or prompt text, and each detector's card tests that.
+  120 characters (the contract's maxLength). There is deliberately no `/` check: detectors are responsible for writing labels, never paths, file
+  contents or prompt text, and each detector's tests verify that.
 - **The contract is strict.** It rejects unknown fields, nulls where a value is
   required, and values out of range, and a rejected event is lost. So we raise
-  `ValueError` for these contract rules, checked by hand (E38 and the review):
+  `ValueError` for these contract rules, checked explicitly:
     - `event_type` is one of the four EDR types;
     - `agent_id` and `event_id` match the contract's lowercase UUID pattern;
     - `occurred_ns` gives a year from 1000 to 9999 (four-digit RFC 3339 year);
@@ -26,8 +25,8 @@ Why it is built this way:
   Anything not on this list is not checked here; only the tests validate the
   result against the full schema.
   Fields left as `None` are omitted, not sent as null.
-- **Standard library only (E8).** The sensor does not ship `jsonschema`.
-- **Log only by default (E10, E106, E182).** `action_taken` defaults to `logged`.
+- **Standard library only.** The sensor does not ship `jsonschema`.
+- **Log only by default.** `action_taken` defaults to `logged`.
   The pipeline records the responder's outcome when it attempts a freeze.
 - **Injected id.** `new_id` makes the event id a parameter, so tests can fix it.
 """
@@ -51,22 +50,22 @@ EDR_EVENT_TYPES: frozenset[str] = frozenset(
     {"agent_detected", "sensitive_exposure", "canary_touch", "local_model"}
 )
 
-# Actions in edr/schema/event.schema.json (E182).
+# Actions in edr/schema/event.schema.json.
 EDR_ACTIONS: frozenset[str] = frozenset(
     {"logged", "blocked", "blocked_partial", "block_refused", "block_failed"}
 )
 
-# Evidence detail limit in edr/schema/event.schema.json (E34).
+# Evidence detail limit in edr/schema/event.schema.json.
 MAX_DETAIL_CHARS = 120
 
 # Evidence item limit in edr/schema/event.schema.json.
 MAX_EVIDENCE_ITEMS = 8
 
 # Process chain limit in edr/schema/event.schema.json.
-# The tree (T3) cuts longer chains to the 16 nearest the process first (E19).
+# The tree cuts longer chains to the 16 nearest the process first.
 MAX_CHAIN_LENGTH = 16
 
-# Process name length limits in edr/schema/event.schema.json (E38).
+# Process name length limits in edr/schema/event.schema.json.
 MIN_CHAIN_ENTRY_CHARS = 1
 MAX_CHAIN_ENTRY_CHARS = 128
 
@@ -83,7 +82,7 @@ UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 # Minimum policy version in edr/schema/event.schema.json.
 MIN_POLICY_VERSION = 1
 
-# Placeholder UUID matching UUID_PATTERN for dry-run and offline replay modes (T20/T22).
+# Placeholder UUID matching UUID_PATTERN for dry-run and offline replay modes.
 PLACEHOLDER_AGENT_ID = "00000000-0000-4000-8000-000000000000"
 
 NS_PER_SECOND = 1_000_000_000
@@ -103,7 +102,7 @@ class Evidence:
     `bits` is how much this detector moved the evidence total (log2 of a
     likelihood ratio).
     `detail` is a short human-readable label: never a path, file contents or
-    prompt text (E34; detectors are responsible for this).
+    prompt text (detectors are responsible for this).
     """
 
     detector: str
@@ -114,7 +113,7 @@ class Evidence:
         if self.detector not in DETECTORS:
             raise ValueError(f"unknown detector {self.detector!r}")
         # bool is a subclass of int in Python, so it is excluded by name.
-        # edr/schema/event.schema.json requires a JSON number for bits (E38).
+        # edr/schema/event.schema.json requires a JSON number for bits.
         if isinstance(self.bits, bool) or not isinstance(self.bits, (int, float)):
             raise ValueError(f"evidence bits must be a number, got {self.bits!r}")
         if not math.isfinite(self.bits):
@@ -122,7 +121,7 @@ class Evidence:
         if len(self.detail) > MAX_DETAIL_CHARS:
             raise ValueError(
                 f"evidence detail is {len(self.detail)} characters; "
-                f"the limit is {MAX_DETAIL_CHARS} (E34)"
+                f"the limit is {MAX_DETAIL_CHARS}"
             )
 
 
@@ -175,13 +174,13 @@ def build_event(
         raise ValueError("process chain is empty")
     if len(chain) > MAX_CHAIN_LENGTH:
         raise ValueError(
-            f"process chain has {len(chain)} entries; the limit is {MAX_CHAIN_LENGTH} (E19)"
+            f"process chain has {len(chain)} entries; the limit is {MAX_CHAIN_LENGTH}"
         )
     for entry in chain:
         if not MIN_CHAIN_ENTRY_CHARS <= len(entry) <= MAX_CHAIN_ENTRY_CHARS:
             raise ValueError(
                 f"process chain entry has {len(entry)} characters; "
-                f"allowed {MIN_CHAIN_ENTRY_CHARS}-{MAX_CHAIN_ENTRY_CHARS} (E38)"
+                f"allowed {MIN_CHAIN_ENTRY_CHARS}-{MAX_CHAIN_ENTRY_CHARS}"
             )
     if not evidence:
         raise ValueError("an EDR event needs at least one evidence item")
@@ -197,7 +196,7 @@ def build_event(
         )
     if domain is not None and DOMAIN_PATTERN.fullmatch(domain) is None:
         raise ValueError(f"domain {domain!r} does not match the contract's domain pattern")
-    # edr/schema/event.schema.json requires ai_tool and domain on sensitive_exposure (E38, D6).
+    # edr/schema/event.schema.json requires ai_tool and domain on sensitive_exposure.
     if event_type == "sensitive_exposure" and (ai_tool is None or domain is None):
         raise ValueError("sensitive_exposure needs both ai_tool and domain")
 

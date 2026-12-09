@@ -398,14 +398,6 @@ def test_agent_sim_image_can_plant() -> None:
     )
 
 
-def test_edr_passes_enroll_code() -> None:
-    """T51 / T43 follow-up: the enrollment code reaches the edr container from the host's ENROLL_CODE."""
-    edr = _load_compose()["services"]["edr"]
-    env = _env_dict(edr)
-    assert "LOCARD_ENROLL_CODE" in env, "edr must set LOCARD_ENROLL_CODE"
-    assert env["LOCARD_ENROLL_CODE"] == "${ENROLL_CODE:-}"
-
-
 def test_tracee_policy_mount_selinux_label() -> None:
     """T51: on SELinux hosts the policy bind mount needs ``z`` (``:z`` or ``:ro,z``)."""
     tracee = _load_compose()["services"]["tracee"]
@@ -419,7 +411,7 @@ def test_tracee_policy_mount_selinux_label() -> None:
 # ---- T70: one-shot labelled replay in the default stack (E88) ----
 
 EDR_DOCKERFILE = EDR_ROOT / "Dockerfile"
-REPLAY_SAMPLE = REPO_ROOT / "eval" / "samples" / "claude-taint-sample.ndjson"
+REPLAY_SAMPLE = REPO_ROOT / "demo" / "samples" / "claude-taint-sample.ndjson"
 SCHEMA_DIR = EDR_ROOT / "schema"
 SCHEMA_BASE = "https://locard.example/schema/"
 

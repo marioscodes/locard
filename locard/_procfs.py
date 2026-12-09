@@ -2,7 +2,7 @@
 
 All three modules read ``/proc/<pid>/stat``, ``/proc/stat`` ``btime``, or numeric PID
 directories. Centralising the parsing here guarantees identical ``starttime`` tick-to-ns
-rounding across process-tree keys and freezer verification (E113).
+rounding across process-tree keys and freezer verification.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def parse_stat_text(
 
 
 def ticks_to_boot_ns(starttime_ticks: int, clk_tck: int = CLK_TCK) -> int:
-    """Convert ``starttime`` ticks to boot-relative ns, rounding ns-per-tick first (E113)."""
+    """Convert ``starttime`` ticks to boot-relative ns, rounding ns-per-tick first."""
     return starttime_ticks * (NS_PER_SECOND // clk_tck)
 
 

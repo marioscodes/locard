@@ -2,20 +2,20 @@
 
 A *source* is an iterator of ``events.py`` objects, with ``None`` meaning "nothing arrived for
 ``poll_s`` seconds" (an idle tick, so the main loop can still send heartbeats and flush). The
-pipeline doesn't care where events come from, which matters because E79 defines fallback levels
+pipeline doesn't care where events come from, which allows clean fallback levels
 when eBPF is not available:
 
 1. Tracee's live JSON stream -> ``tracee_source`` (this module).
-2. strace on agent-sim and 3. ``/proc`` polling -> later sources (T30), same shape.
+2. strace on agent-sim and 3. ``/proc`` polling -> later sources, same shape.
 4. A labelled recording -> ``replay_source`` (also what the tests use).
 
 Two small filters sit between a source and the pipeline:
 
 - ``reorder``: Tracee writes lines in per-CPU order, not quite sorted by time, but the process
-  tree assumes sorted input (E7, E13). Recordings are sorted in memory by ``reader.replay``; a
+  tree assumes sorted input. Recordings are sorted in memory by ``reader.replay``; a
   live stream can't be, so we hold each event for ``hold_ns`` and emit in time order.
   The 100 ms default: Fable measured out-of-order lines up to 34.8 ms on 995,573 events in file
-  order (E7's "~4 ms" came from the small ``smoke`` recording only), so 100 ms is about a 3x
+  order (the earlier "~4 ms" came from the small ``smoke`` recording only), so 100 ms is about a 3x
   margin. Unverified under heavy load, where per-CPU buffers may drain later.
 - ``drop_pids``: drops events from the sensor's own process and Tracee's, so we don't watch
   ourselves.
@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 
 Source = Iterator[AnyEvent | None]  # None = nothing arrived for poll_s (an idle tick)
 
-# E82: each looped replay pass (and each further file when rebasing) starts 1 s after the
+# each looped replay pass (and each further file when rebasing) starts 1 s after the
 # previous one's last event, so its process keys are new and time keeps increasing.
 PASS_GAP_NS = 1 * NS_PER_S
 
@@ -62,12 +62,12 @@ _READ_SIZE = 65536
 class SourceStats:
     """Counters shared by a source and its filters. The runner reports them as health."""
 
-    lines: int = 0  # E82: every non-empty line read, bad and unknown event types included
+    lines: int = 0  # every non-empty line read, bad and unknown event types included
     bad_lines: int = 0  # lines that were not a valid Tracee event (skipped)
     late: int = 0  # events older than one reorder had already emitted (emitted anyway)
-    forced: int = 0  # E83: events emitted early because reorder reached max_held
+    forced: int = 0  # events emitted early because reorder reached max_held
     dropped_own: int = 0  # events from our own pids, dropped by drop_pids
-    proc_errors: int = 0  # E102: unreadable /proc entries skipped by proc_source
+    proc_errors: int = 0  # unreadable /proc entries skipped by proc_source
 
 
 def _proc_readable(proc_root: Path) -> bool:
@@ -100,18 +100,18 @@ def pick_source(
     proc_root: Path = Path("/proc"),
     replay_paths: Sequence[Path] = (),
     proc_pid1_comm: str | None = None,
-    wait_s: float = 0.0,  # T62 card: waiting is opt-in.
-    max_age_s: float | None = None,  # T62 card: age filtering is opt-in.
-    now: Callable[[], float] = time.time,  # T62 card: compare mtime against wall-clock time.
+    wait_s: float = 0.0,  # Waiting is opt-in.
+    max_age_s: float | None = None,  # Age filtering is opt-in.
+    now: Callable[[], float] = time.time,  # Compare mtime against wall-clock time.
     sleep: Callable[[float], None] = time.sleep,
 ) -> str:
-    """Choose the best available event source (E79, E88, E102, E111, E114): tracee -> proc -> replay.
+    """Choose the best available event source: tracee -> proc -> replay.
 
     Why: ``--source auto`` lets the same image run with eBPF when ``tracee`` is present,
     fall back to ``/proc`` polling inside ``agent-sim``'s shared PID namespace without extra
     capabilities, or fall back to a labelled replay. Requiring ``proc_pid1_comm`` to match
     ``/proc/1/comm`` ensures ``auto`` never polls a whole host ``/proc`` (host poller is on
-    the roadmap, E79) and avoids reading developer processes' environment variable names.
+    the roadmap) and avoids reading developer processes' environment variable names.
     """
     tracee_reason = "no tracee input path configured"
     if tracee_path is not None:
@@ -124,7 +124,7 @@ def pick_source(
 
             reason = f"{tracee_path} missing"
             if info is not None and not stat.S_ISDIR(info.st_mode):
-                # T62 card: age is wall-clock time minus the file's modification time.
+                # Age is wall-clock time minus the file's modification time.
                 if max_age_s is None or now() - info.st_mtime <= max_age_s:
                     log.info("source: picked tracee (%s)", tracee_path)
                     return "tracee"
@@ -135,7 +135,7 @@ def pick_source(
 
             remaining = deadline - now()
             if wait_s > 0 and remaining > 0:
-                sleep(min(1.0, remaining))  # T62 card: poll every second, within the wait budget.
+                sleep(min(1.0, remaining))  # Poll every second, within the wait budget.
             else:
                 break
 
@@ -179,7 +179,7 @@ def _is_regular_file(stream: IO[bytes]) -> bool:
 def _select_wait(stream: IO[bytes], timeout: float) -> bool:
     """Default ``wait``: True if ``stream`` has data (or EOF) within ``timeout`` seconds.
 
-    E82: ``select`` reports a regular file as always ready, even at end of file, so following a
+    ``select`` reports a regular file as always ready, even at end of file, so following a
     growing file would spin at 100% CPU. For a regular file we sleep ``timeout`` and return False
     so the caller yields an idle tick and reads again.
     """
@@ -204,7 +204,7 @@ def _parse_line(line: bytes, rs: ReadStats, stats: SourceStats) -> Iterator[AnyE
 def _pipe_chunks(
     stream: IO[bytes], poll_s: float, wait: Callable[[IO[bytes], float], bool]
 ) -> Iterator[bytes | None]:
-    """Read from a pipe or FIFO: wait for readiness before every read and stop at EOF (E83)."""
+    """Read from a pipe or FIFO: wait for readiness before every read and stop at EOF."""
     # read1 returns what is available instead of blocking until the buffer is full, and leaves
     # nothing in Python's buffer, so select() on the file descriptor stays truthful.
     read = getattr(stream, "read1", stream.read)
@@ -221,7 +221,7 @@ def _pipe_chunks(
 def _file_chunks(
     stream: IO[bytes], follow: bool, poll_s: float, wait: Callable[[IO[bytes], float], bool]
 ) -> Iterator[bytes | None]:
-    """Read a regular file to EOF; only with ``follow=True`` poll at EOF and keep reading (E83)."""
+    """Read a regular file to EOF; only with ``follow=True`` poll at EOF and keep reading."""
     read = getattr(stream, "read1", stream.read)
     while True:
         chunk = read(_READ_SIZE)
@@ -244,7 +244,7 @@ def tracee_source(
 ) -> Source:
     """Events from Tracee's JSON output, one line at a time.
 
-    E83: pipes/FIFOs and regular files are handled separately:
+    Pipes/FIFOs and regular files are handled separately:
     - Pipe or FIFO: wait up to ``poll_s`` for readiness before every read, yield ``None`` on
       timeout, and stop at EOF (even when ``follow=True``).
     - Regular file: read until EOF; with ``follow=False`` stop there, with ``follow=True`` sleep
@@ -278,7 +278,7 @@ def _shift(ev: AnyEvent, offset: int) -> AnyEvent:
     - Event (all types): ``ts_ns`` and ``thread_start_ns`` -> shifted.
     - Fork: ``parent_start_ns`` and ``child_start_ns`` -> shifted, so a Fork's child key still
       equals the child's later (pid, thread_start_ns).
-    - Exec: ``ctime`` is the program file's change time, not an event time -> NOT shifted (E82).
+    - Exec: ``ctime`` is the program file's change time, not an event time -> NOT shifted.
     - Exit, FileOpen, Connect, Dns: no other time fields.
     ``entity_id`` is an opaque number, not a time (events.py docstring), so it stays.
     """
@@ -334,7 +334,7 @@ def replay_source(
             return
 
 
-# E83: cap on buffered events if the event clock stalls without idle ticks. Unverified: ~4 min of
+# cap on buffered events if the event clock stalls without idle ticks. Unverified: ~4 min of
 # the corpus's ~200 events/s peak, a few tens of MB.
 DEFAULT_MAX_HELD = 50_000
 

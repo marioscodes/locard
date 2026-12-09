@@ -1,12 +1,12 @@
-"""Fusion evidence ledger: combine per-tree detector findings into ``agent_detected`` (T24, E73, E93, E105).
+"""Fusion evidence ledger: combine per-tree detector findings into ``agent_detected``.
 
 What a bit is:
     Evidence is measured in bits, the base-2 log-likelihood ratio
     ``log2(P(signal | agent) / P(signal | not agent))``. Each +1 bit doubles the
     likelihood ratio, and 10 bits multiplies the prior odds that a process tree is
     an agent by about 1000 (2^10 = 1024). Only ``agent_loop`` bits come from a
-    statistical model (E91); ``sensitive_files`` and ``canary`` bits in ``config/fusion.toml``
-    and detector configs are configured scores in bit units (judgement, E73, E105),
+    statistical model; ``sensitive_files`` and ``canary`` bits in ``config/fusion.toml``
+    and detector configs are configured scores in bit units,
     and summing them assumes independent evidence across findings.
 
 Half-life decay:
@@ -14,18 +14,18 @@ Half-life decay:
     ``bits_i * 2^(-(t - ts_i) / half_life)`` with a 10-minute (600 s) half-life.
     Decay is a forgetting rule (not a literal Bayesian update): recent signals carry
     full weight, while older signals halve every 10 minutes and are dropped strictly
-    when ``age > 4 * half_life`` (< 1/16 remaining weight, judgement, E94) so memory
+    when ``age > 4 * half_life`` (< 1/16 remaining weight) so memory
     stays bounded and unrelated old events cannot slowly accumulate.
 
 Why 10 bits:
-    With the v1 defaults (E93, E105), a single ``agent_loop`` alarm (>= 11.5 bits,
-    E91) crosses 10 bits on its own; ``sensitive_files`` alone (8 bits) or ``canary`` alone
+    With the default configuration, a single ``agent_loop`` alarm (>= 11.5 bits)
+    crosses 10 bits on its own; ``sensitive_files`` alone (8 bits) or ``canary`` alone
     (fusion weight 4 bits) does not, while ``sensitive_files`` + ``canary`` (8 + 4 = 12 bits
     within the decay window) crosses 10 bits.
 
 Why once per root:
     ``agent_detected`` answers "this process tree is an AI agent", so the ledger
-    emits it at most once per enrolled root (E93). On that finding, ``bits`` is the
+    emits it at most once per enrolled root. On that finding, ``bits`` is the
     decayed total while ``detector`` and ``detail`` come from the strongest item at
     detection time. Individual detectors (``sensitive_files``, ``canary``) still emit their own
     events, and ``local_model`` is emitted separately because loading a local model
@@ -48,10 +48,10 @@ from locard.events import ProcKey
 
 NS_PER_SECOND = 1_000_000_000
 
-# Judgement (E93, E94): items older than 4 half-lives (< 1/16 weight) are dropped to bound memory.
+# Judgement: items older than 4 half-lives (< 1/16 weight) are dropped to bound memory.
 MAX_AGE_HALF_LIVES = 4
 
-# Judgement (E94): default local_model score (placeholder set by hand, unverified) when omitted.
+# Judgement: default local_model score (placeholder set by hand, unverified) when omitted.
 DEFAULT_LOCAL_MODEL_BITS = 10.0
 
 
@@ -115,7 +115,7 @@ def load_fusion_config(path: Path | None = None) -> FusionConfig:
     threshold_bits = float(read_sourced_number(data, cfg_path, "threshold_bits"))
     half_life_s = float(read_sourced_number(data, cfg_path, "half_life_s"))
     counts = _read_counts(data, cfg_path)
-    # E94: FusionConfig keeps working if [local_model_bits] is absent from fusion.toml.
+    # FusionConfig keeps working if [local_model_bits] is absent from fusion.toml.
     local_model_bits = (
         float(read_sourced_number(data, cfg_path, "local_model_bits"))
         if "local_model_bits" in data
@@ -158,7 +158,7 @@ class Ledger:
         if f.root in self._detected:
             return None
 
-        # E105: fusion weights override a finding's standalone bits inside the ledger.
+        # fusion weights override a finding's standalone bits inside the ledger.
         bits = self._cfg.weights.get(f.detector, f.bits)
         items = self._live_items(f.root, f.ts_ns)
         items.append(_Item(detector=f.detector, bits=bits, ts_ns=f.ts_ns, detail=f.detail))
@@ -223,7 +223,7 @@ class Ledger:
         items = self._items.get(root)
         if not items:
             return []
-        # E94: drop items strictly older than 4 half-lives.
+        # drop items strictly older than 4 half-lives.
         live = [item for item in items if now_ns - item.ts_ns <= self._max_age_ns]
         if live:
             self._items[root] = live

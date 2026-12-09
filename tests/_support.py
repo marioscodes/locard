@@ -17,15 +17,14 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from locard.client import BatchResult, ClientError, Registration
 from locard.events import AnyEvent, Connect, Dns, Exec, Exit, FileOpen, Fork
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EDR_ROOT = REPO_ROOT
 CONFIG_DIR = REPO_ROOT / "config"
 SCHEMA_DIR = REPO_ROOT / "schema"
-GIF_SAMPLE = REPO_ROOT / "eval" / "samples" / "claude-gif-sample.ndjson"
-SAMPLE = REPO_ROOT / "eval" / "samples" / "claude-taint-sample.ndjson"
+GIF_SAMPLE = REPO_ROOT / "demo" / "samples" / "claude-gif-sample.ndjson"
+SAMPLE = REPO_ROOT / "demo" / "samples" / "claude-taint-sample.ndjson"
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
 CANARY_PATH = "/home/dev/.aws/credentials.old"
 
@@ -193,95 +192,10 @@ def copy_config_dir(dst: Path, *, files: Iterable[str] | str | None = None) -> P
     return dst
 
 
-class FakeClient:
-    """In-memory ServerClient stand-in recording all calls and supporting scripted failures."""
-
-    def __init__(
-        self,
-        *,
-        clock: FakeClock,
-        agent_id: str = AGENT_ID,
-        policy_version: int = 1,
-        register_failures: int = 0,
-        always_fail_register: bool = False,
-        heartbeat_versions: list[int] | None = None,
-        policy_body: dict[str, Any] | None = None,
-        send_error: Exception | None = None,
-        ready: bool = True,
-        on_register_attempt: Any = None,
-    ) -> None:
-        self._clock = clock
-        self._agent_id = agent_id
-        self._policy_version = policy_version
-        self._register_failures = register_failures
-        self._always_fail_register = always_fail_register
-        self._heartbeat_versions = list(heartbeat_versions or [])
-        self._policy_body = policy_body or {"policy_version": policy_version}
-        self._send_error = send_error
-        self.is_ready = ready
-        self._on_register_attempt = on_register_attempt
-
-        self.register_times: list[float] = []
-        self.heartbeat_depths: list[int] = []
-        self.heartbeat_health: list[dict[str, int]] = []  # W2: keyword counters per heartbeat
-        self.policy_calls: int = 0
-        self.send_batches: list[list[dict[str, Any]]] = []
-        self.sent_events: list[dict[str, Any]] = []
-        self.send_attempts: int = 0
-        self.registration: Registration | None = None
-
-    @property
-    def total_calls(self) -> int:
-        return (
-            len(self.register_times)
-            + len(self.heartbeat_depths)
-            + self.policy_calls
-            + self.send_attempts
-        )
-
-    def ensure_registered(self, info: dict[str, Any]) -> Registration:
-        self.register_times.append(self._clock())
-        if self._on_register_attempt is not None:
-            self._on_register_attempt(len(self.register_times))
-        if self._always_fail_register or len(self.register_times) <= self._register_failures:
-            raise ClientError("simulated register failure")
-        reg = Registration(
-            agent_id=self._agent_id,
-            token="stk_test_token",
-            hash_key="00" * 32,
-            policy_version=self._policy_version,
-        )
-        self.registration = reg
-        return reg
-
-    def heartbeat(self, queue_depth: int, **health: int) -> int:
-        self.heartbeat_depths.append(queue_depth)
-        self.heartbeat_health.append(health)
-        if self._heartbeat_versions:
-            return self._heartbeat_versions.pop(0)
-        return self._policy_version
-
-    def policy(self) -> dict[str, Any]:
-        self.policy_calls += 1
-        return dict(self._policy_body)
-
-    def ready(self) -> bool:
-        return self.is_ready
-
-    def send(self, events: list[dict[str, Any]]) -> BatchResult:
-        self.send_attempts += 1
-        if self._send_error is not None:
-            raise self._send_error
-        self.send_batches.append(list(events))
-        self.sent_events.extend(events)
-        return BatchResult(delivered=len(events))
-
-
 def make_settings(tmp_path: Path, **overrides: Any) -> Any:
     from locard.settings import Settings
 
     kwargs: dict[str, Any] = {
-        "server_url": "http://server:8080",
         "state_dir": tmp_path / "state",
         "config_dir": None,
         "source": "replay",

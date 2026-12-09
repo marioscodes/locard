@@ -11,11 +11,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EDR_ROOT = REPO_ROOT
-DECISIONS = REPO_ROOT / "docs" / "DECISIONS.md"
-BACKLOG = REPO_ROOT / "docs" / "BACKLOG.md"
 THIS_FILE = Path(__file__).resolve()
 
-REPORTS_PREFIX = "eval/reports/"
 MAX_TEXT_BYTES = 2_000_000
 
 
@@ -36,11 +33,11 @@ def _tracked_files() -> tuple[str, ...]:
 
 
 def _living_docs() -> list[Path]:
-    """Every git-tracked *.md except generated reports under eval/reports/."""
+    """Every git-tracked *.md file in the repository."""
     return [
         REPO_ROOT / rel
         for rel in _tracked_files()
-        if rel.endswith(".md") and not rel.startswith(REPORTS_PREFIX) and (REPO_ROOT / rel).is_file()
+        if rel.endswith(".md") and (REPO_ROOT / rel).is_file()
     ]
 
 
@@ -105,8 +102,6 @@ def test_relative_links_resolve() -> None:
     offenders = []
     for doc in _living_docs():
         rel_doc = _rel(doc)
-        if rel_doc.startswith("eval/freeze-wed18/"):
-            continue
         for n, line in _prose_lines(doc):
             line = _INLINE_CODE.sub("", line)  # `[x](y)` inside inline code is an example
             for target in _MD_LINK.findall(line) + _IMG_TAG.findall(line):
@@ -254,8 +249,8 @@ def test_root_readme_embeds_gif_and_clean_svg() -> None:
     """D1 item 7: README.md embeds the TUI GIF and the pipeline SVG, and the SVG has no Panopticon or :3000."""
     problems = []
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    gif = "docs/tui-demo.gif"
-    svg = "docs/assets/diagrams/edr-pipeline.svg"
+    gif = "docs/assets/tui-demo.gif"
+    svg = "docs/assets/pipeline.svg"
     for asset in (gif, svg):
         # A Markdown image or an HTML <img> tag (used to centre an image) both count.
         markdown = r"!\[[^\]]*\]\(\s*(\./)?" + re.escape(asset)
@@ -271,117 +266,3 @@ def test_root_readme_embeds_gif_and_clean_svg() -> None:
                 if term in line:
                     problems.append(f"{svg}:{n}: contains {term!r}: {line.strip()[:100]}")
     assert not problems, _fail_list("README embeds / SVG", problems)
-
-
-# ---------------------------------------------------------------- item 8
-
-# E-ids are looked for in code, config, tests, tools, compose and demo files under edr/,
-# plus eval/, dev/ and the living docs.
-_TEXT_SUFFIXES = {
-    ".py", ".md", ".toml", ".yaml", ".yml", ".sh", ".txt", ".json", ".cfg", ".ini",
-    ".tape", ".html", ".svg", ".rules", ".jsonl", "",
-}
-_E_ID = re.compile(r"(?<![\w-])E(\d{1,3})(?![\w-])")
-# False-positive control: the lookarounds above reject E2E, A1E5, hex strings, model names like
-# "E4B" and ids such as "E-2". "(?![\w-])" also rejects "E12x"; that form is not used for E-ids.
-_B_ID = re.compile(r"(?<![\w-])B\d{1,2}[a-z]?(?![\w-])")
-# Same idea: rejects sizes glued to words ("0B12"), "B25-x" and the like.
-
-
-def _scan_files_for_ids() -> list[Path]:
-    files = []
-    for rel in _tracked_files():
-        p = REPO_ROOT / rel
-        if rel.startswith(REPORTS_PREFIX) or p.resolve() == THIS_FILE or p == DECISIONS:
-            continue
-        if not (
-            rel.startswith(("locard/", "config/", "schema/", "tests/", "tools/", "demo/", "tracee/", "docs/", "eval/", "dev/"))
-            or rel in ("compose.yaml", "Dockerfile", "pyproject.toml", "AGENTS.md")
-            or rel.endswith(".md")
-        ):
-            continue
-        if p.suffix.lower() not in _TEXT_SUFFIXES or not p.is_file():
-            continue
-        files.append(p)
-    return files
-
-
-def _decision_ids() -> set[str]:
-    ids = set()
-    for line in _lines(DECISIONS):
-        m = re.match(r"\|\s*(?:~~|\*\*)?(E\d+)(?:~~|\*\*)?\s*\|", line)
-        if m:
-            ids.add(m.group(1))
-    return ids
-
-
-def _backlog_ids() -> set[str]:
-    ids = set()
-    for line in _lines(BACKLOG):
-        m = re.match(
-            r"\s*(?:\|\s*|[-*+]\s+(?:\[[ xX]\]\s*)?)(?:~~|\*\*)*(B\d{1,2}[a-z]?)(?![\w-])",
-            line,
-        )
-        if m:
-            ids.add(m.group(1))
-    return ids
-
-
-def test_decision_ids_cited_have_a_row() -> None:
-    """D1 item 8: every E<n> cited in edr/, eval/, dev/ or a doc has a row in DECISIONS.md."""
-    have = _decision_ids()
-    assert have, "no E-rows found in DECISIONS.md (expected '| E<n> |' table rows)"
-    offenders = []
-    for p in _scan_files_for_ids():
-        for n, line in enumerate(_lines(p), 1):
-            for m in _E_ID.finditer(line):
-                eid = f"E{m.group(1)}"
-                # flake8 codes such as "# noqa: E402" are not decision ids.
-                if re.search(r"noqa[:\s].*\bE\d+", line) and "noqa" in line[: m.start()]:
-                    continue
-                if eid not in have:
-                    offenders.append(f"{_rel(p)}:{n}: {eid} has no DECISIONS.md row: {line.strip()[:90]}")
-    assert not offenders, _fail_list("E-ids without a DECISIONS.md row", offenders)
-
-
-def test_backlog_ids_cited_have_an_entry() -> None:
-    """D1 item 8: every B<n> (with suffix) cited outside BACKLOG.md has an entry in BACKLOG.md."""
-    have = _backlog_ids()
-    assert have, "no B-entries found in BACKLOG.md"
-    offenders = []
-    for p in _scan_files_for_ids():
-        if p == BACKLOG:
-            continue
-        for n, line in enumerate(_lines(p), 1):
-            for m in _B_ID.finditer(line):
-                if m.group(0) not in have:
-                    offenders.append(f"{_rel(p)}:{n}: {m.group(0)} has no BACKLOG.md entry: {line.strip()[:90]}")
-    assert not offenders, _fail_list("B-ids without a BACKLOG.md entry", offenders)
-
-
-# ---------------------------------------------------------------- item 9
-
-_OLD_NAMES = ("S1-FINDINGS", "AI-LOOP-LABELS")
-# The Wed 18 freeze is hashed (eval/freeze-wed18/manifest-*.json); config/ai_loop.toml is
-# byte-identical to its frozen copies. Editing their comments would break that, so they are exempt.
-FROZEN_PREFIX = "eval/freeze-wed18/"
-FROZEN_TWIN = "config/ai_loop.toml"
-
-
-def test_old_doc_names_are_gone() -> None:
-    """D1 item 9: no tracked text file mentions S1-FINDINGS or AI-LOOP-LABELS (or is named after them)."""
-    offenders = []
-    for rel in _tracked_files():
-        for name in _OLD_NAMES:
-            if name in rel:
-                offenders.append(f"{rel}: file name contains {name}")
-        p = REPO_ROOT / rel
-        if p.resolve() == THIS_FILE or not p.is_file():
-            continue
-        if rel.startswith(FROZEN_PREFIX) or rel == FROZEN_TWIN:
-            continue  # frozen configs, and the shipped file kept byte-identical to them, keep the old name
-        for n, line in enumerate(_lines(p), 1):
-            for name in _OLD_NAMES:
-                if name in line:
-                    offenders.append(f"{rel}:{n}: {name} in: {line.strip()[:100]}")
-    assert not offenders, _fail_list("old doc names still referenced", offenders)

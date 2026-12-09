@@ -4,17 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
-from itertools import pairwise
-from math import cos, exp, fsum, pi
+from math import fsum
 import re
 from typing import Self
 
-from rich.cells import cell_len, get_character_cell_size
-from rich.color import Color, blend_rgb
+from rich.cells import cell_len
 from rich.style import Style
 from rich.text import Text
 from textual.widget import Widget
-from textual.widgets import RichLog, Static
+from textual.widgets import RichLog
 
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
@@ -27,26 +25,80 @@ from locard.snapshot import (
     escape_unsafe_text,
 )
 from locard.sources import NS_PER_S
+from locard.tui.anim import (
+    APP_FLASH_S,
+    CROSS_FLASH_S,
+    EASE_SNAP,
+    EASE_TAU_S,
+    FADE_IN_S,
+    FREEZE_SHIMMER_S,
+    REVEAL_MAX_S,
+    REVEAL_ROW_S,
+    SPARK_SCROLL_S,
+    Palette,
+    RowAnimations,
+    _append_coalesced,
+    _blend_style,
+    _ease_out_cubic,
+    _fade_style,
+    _flash_phase,
+    _palette_style,
+    _smoothstep,
+    _style_frozen,
+    crossing_pulse,
+    ease,
+    ease_segments,
+    evidence_segments,
+    fade_progress,
+    reveal_duration,
+    reveal_rows,
+    shimmer_column,
+    shimmer_position,
+)
+from locard.tui.charts import (
+    BRAILLE_BASE,
+    CHART_FOUR_ROW_PANE,
+    CHART_SCALE_FACTOR,
+    CHART_SUFFIX_WIDTH,
+    CHART_TWO_ROW_PANE,
+    CLAMP_MARK,
+    EVIDENCE_LABEL,
+    LARGE_FROM_COLUMNS,
+    LEGACY_MAX_COLUMNS,
+    METER_MAX_WIDTH,
+    METER_WIDTH,
+    OVER_TIME_LABEL,
+    SENSOR_WIDTH_MAX,
+    SENSOR_WIDTH_MIN,
+    SPARK,
+    STORY_CHART_MIN_TERMINAL_ROWS,
+    STORY_CHART_ROWS,
+    STORY_METER_MAX_WIDTH,
+    TRACE_MAX_POINTS,
+    TRACE_POINTS,
+    TREE_WIDTH_MAX,
+    TREE_WIDTH_MIN,
+    WIDE_FROM_COLUMNS,
+    WIDE_FULL_COLUMNS,
+    BraillePlot,
+    _append_chart,
+    _column_width,
+    _duration,
+    _scroll_points,
+    _sparkline,
+    _story_chart_row,
+    _style_chart_row,
+    _trace_rows,
+    braille_chart,
+    chart_height,
+    chart_rows,
+    meter_width,
+    sensor_width,
+    tree_width,
+)
 
-# L6b keeps the T1c minimums and sets the large-terminal breakpoints.
-METER_WIDTH = 44
-METER_MAX_WIDTH = 120
-STORY_METER_MAX_WIDTH = 100
-TRACE_POINTS = 32
-TRACE_MAX_POINTS = 120
-CHART_TWO_ROW_PANE = 16
-CHART_FOUR_ROW_PANE = 24
-STORY_CHART_ROWS = 3
-STORY_CHART_MIN_TERMINAL_ROWS = 32
 STORY_BREAKDOWN_MIN_ROWS = 3
-TREE_WIDTH_MIN = 26
-TREE_WIDTH_MAX = 40
-SENSOR_WIDTH_MIN = 35
-SENSOR_WIDTH_MAX = 60
-LEGACY_MAX_COLUMNS = 100
-WIDE_FROM_COLUMNS = 120
-LARGE_FROM_COLUMNS = 160
-WIDE_FULL_COLUMNS = 180
+
 METER_CAP = 2.5  # Leave 60% of the bar for evidence beyond the threshold.
 SOLID = "●◆▪▸"
 METER_FULL = "━"
@@ -56,33 +108,9 @@ METER_TICK_TRACK = "│"
 METER_TICK_BAR = "┿"
 DETECTOR_MARK = "●"
 DETECTOR_IDLE_MARK = "○"
-SPARK = "▁▂▃▄▅▆▇█"
-BRAILLE_BASE = 0x2800
-# Unicode Braille dot bitmasks ordered (row 0..3) x (col 0..1).
-_BRAILLE_BITS = (
-    (0x01, 0x08),
-    (0x02, 0x10),
-    (0x04, 0x20),
-    (0x40, 0x80),
-)
-EVIDENCE_LABEL = "Evidence  "
-OVER_TIME_LABEL = "Over time"
+
 LOOP_LABEL = "Loop      "
-# Reserve suffix space for the loop value, threshold and last alarm time.
-CHART_SUFFIX_WIDTH = 38
-EASE_TAU_S = 0.12  # P9 leaves about 10% of the change after 0.28 s.
-EASE_SNAP = 0.01  # P9 snaps below the precision of the printed bits.
-# Calm, purposeful animation durations (no strobing).
-CROSS_FLASH_S = 0.75
-APP_FLASH_S = 0.9
-FADE_IN_S = 0.35
-FREEZE_SHIMMER_S = 0.6
-SPARK_SCROLL_S = 0.25
-# L9 fixed Over time chart scale, idle display defaults, and top-down tree reveal pacing.
-CHART_SCALE_FACTOR = 1.5  # Threshold sits at 2/3 of the plot height; never rescales at crossing.
-CLAMP_MARK = "▴"  # Single-cell peak marker for values above CHART_SCALE_FACTOR * threshold.
-REVEAL_MAX_S = 0.5  # Cap on initial root tree reveal duration (design choice; tune on 1x).
-REVEAL_ROW_S = 0.03  # Per-row reveal step (design choice; tune on 1x).
+
 IDLE_THRESHOLD_BITS = 10.0  # Default meter scale when no enrolled root supplies a threshold.
 IDLE_HEADLINE = "Watching — no AI agent yet"
 NOTHING_SENT = "nothing sent yet"
@@ -128,433 +156,7 @@ def feed_row(item: ActivityItem, first_ns: int, width: int, signal: Style | None
     return row
 
 
-def meter_width(column_width: int) -> int:
-    available = column_width - len(EVIDENCE_LABEL) - CHART_SUFFIX_WIDTH
-    return min(METER_MAX_WIDTH, max(METER_WIDTH, available))
 
-
-def trace_points(column_width: int) -> int:
-    width = meter_width(column_width)
-    return TRACE_POINTS if width == METER_WIDTH else width
-
-
-def _column_width(columns: int, minimum: int, maximum: int) -> int:
-    fraction = (columns - WIDE_FROM_COLUMNS) / (WIDE_FULL_COLUMNS - WIDE_FROM_COLUMNS)
-    return minimum + round(min(1.0, max(0.0, fraction)) * (maximum - minimum))
-
-
-def tree_width(columns: int) -> int:
-    return _column_width(columns, TREE_WIDTH_MIN, TREE_WIDTH_MAX)
-
-
-def sensor_width(columns: int) -> int:
-    return _column_width(columns, SENSOR_WIDTH_MIN, SENSOR_WIDTH_MAX)
-
-
-def chart_height(pane_rows: int) -> int:
-    if pane_rows >= CHART_FOUR_ROW_PANE:
-        return 4
-    if pane_rows >= CHART_TWO_ROW_PANE:
-        return 2
-    return 1
-
-
-def chart_rows(
-    values: Iterable[float], width: int, rows: int, scale: float, mark: float | None = None,
-) -> list[str]:
-    """Draw the newest samples as columns of eighth-cell blocks, top row first."""
-    def level(value: float) -> int:
-        fraction = min(1.0, max(0.0, value / scale)) if scale else 0.0
-        return round(fraction * (rows * len(SPARK) - 1))
-
-    levels = [level(value) for value in list(values)[-width:]] if width > 0 else []
-    mark_level = level(mark) if mark is not None and rows > 1 else None
-    chart = []
-    for row in reversed(range(rows)):
-        base = row * len(SPARK)
-        cells = []
-        for value in levels:
-            on_mark = mark_level is not None and mark_level // len(SPARK) == row
-            if value < base or (on_mark and value == 0 and mark_level > 0):
-                cells.append("┄" if on_mark else " ")
-            else:
-                cells.append(SPARK[min(value - base, len(SPARK) - 1)])
-        chart.append("".join(cells))
-    return chart
-
-
-@dataclass(frozen=True)
-class BraillePlot:
-    """Pure Braille line plot geometry and semantic cell metadata."""
-
-    rows: tuple[str, ...]
-    threshold_row: int
-    peak: float
-    clamped: bool
-    data_mask: tuple[tuple[bool, ...], ...]
-    above_mask: tuple[tuple[bool, ...], ...]
-    peak_cell: tuple[int, int] | None
-    crossed_cell: tuple[int, int] | None
-
-
-def braille_chart(
-    values: Sequence[float],
-    width: int,
-    rows: int,
-    scale: float,
-    *,
-    threshold: float | None = None,
-) -> BraillePlot:
-    """Render a crisp 2x4-subpixel Unicode Braille trajectory plot."""
-    if width <= 0 or rows <= 0:
-        return BraillePlot((), 0, 0.0, False, (), (), None, None)
-
-    dot_w = 2 * width
-    dot_h = 4 * rows
-    # Keep a fixed 1-cell (2-dot-column) x-stride per sample so history scrolls smoothly.
-    pts = list(values)[-width:]
-    peak = max(pts, default=0.0)
-    clamped = scale > 0 and peak > scale
-
-    def to_py(val: float) -> int:
-        frac = min(1.0, max(0.0, val / scale)) if scale > 0 else 0.0
-        return (dot_h - 1) - round(frac * (dot_h - 1))
-
-    thr_py: int | None = None
-    thr_row = 0
-    if threshold is not None and scale > 0 and rows > 1:
-        thr_py = to_py(threshold)
-        thr_row = thr_py // 4
-
-    data_grid = [[0] * width for _ in range(rows)]
-    above_grid = [[False] * width for _ in range(rows)]
-
-    def set_dot(px: int, py: int, above: bool) -> None:
-        if 0 <= px < dot_w and 0 <= py < dot_h:
-            col, cx = px // 2, px % 2
-            row, cy = py // 4, py % 4
-            data_grid[row][col] |= _BRAILLE_BITS[cy][cx]
-            if above:
-                above_grid[row][col] = True
-
-    crossed_cell: tuple[int, int] | None = None
-    peak_cell: tuple[int, int] | None = None
-    if pts:
-        peak_idx = max(range(len(pts)), key=lambda i: (pts[i], i)) if peak > 0 else -1
-        seen_below = False
-        prev_y: int | None = None
-        prev_above = False
-
-        for idx, val in enumerate(pts):
-            py = to_py(val)
-            px = 2 * idx
-            above = threshold is not None and scale > 0 and val >= threshold
-            if threshold is not None:
-                if val < threshold:
-                    seen_below = True
-                elif seen_below and crossed_cell is None:
-                    crossed_cell = (py // 4, px // 2)
-
-            set_dot(px, py, above)
-            set_dot(px + 1, py, above)
-            if prev_y is not None and prev_y != py:
-                step_lo, step_hi = min(prev_y, py), max(prev_y, py)
-                for sy in range(step_lo, step_hi + 1):
-                    dot_above = (above or prev_above) and (thr_py is None or sy <= thr_py)
-                    set_dot(px, sy, dot_above)
-            if idx == peak_idx:
-                peak_cell = (0 if clamped else py // 4, px // 2)
-            prev_y = py
-            prev_above = above
-
-    ref_char = ""
-    if thr_py is not None:
-        # Single left dot per cell creates a quiet, whisper-thin threshold reference line.
-        ref_char = chr(BRAILLE_BASE + _BRAILLE_BITS[thr_py % 4][0])
-
-    rendered_rows: list[str] = []
-    for r in range(rows):
-        chars: list[str] = []
-        for c in range(width):
-            mask = data_grid[r][c]
-            if clamped and peak_cell == (r, c):
-                chars.append(CLAMP_MARK)
-            elif mask:
-                chars.append(chr(BRAILLE_BASE + mask))
-            elif thr_py is not None and r == thr_row:
-                chars.append(ref_char)
-            else:
-                chars.append(" ")
-        rendered_rows.append("".join(chars))
-
-    return BraillePlot(
-        rows=tuple(rendered_rows),
-        threshold_row=thr_row,
-        peak=peak,
-        clamped=clamped,
-        data_mask=tuple(tuple(bool(cell) for cell in row) for row in data_grid),
-        above_mask=tuple(tuple(row) for row in above_grid),
-        peak_cell=peak_cell,
-        crossed_cell=crossed_cell,
-    )
-
-
-def story_chart(
-    values: Sequence[float], width: int, rows: int, threshold: float,
-) -> tuple[list[str], int]:
-    """Draw the fixed-scale Over time Braille chart (top = 1.5 x threshold) and return its threshold row."""
-    scale = CHART_SCALE_FACTOR * threshold
-    plot = braille_chart(values, width, rows, scale, threshold=threshold)
-    return list(plot.rows), plot.threshold_row
-
-
-def _smoothstep(t: float) -> float:
-    t = min(1.0, max(0.0, t))
-    return t * t * (3.0 - 2.0 * t)
-
-
-def _ease_out_cubic(t: float) -> float:
-    t = min(1.0, max(0.0, t))
-    return 1.0 - (1.0 - t) ** 3
-
-
-def reveal_duration(rows: int) -> float:
-    return min(REVEAL_MAX_S, REVEAL_ROW_S * max(0, rows))
-
-
-def reveal_rows(total: int, elapsed_s: float) -> int:
-    """Return how many top-down tree rows are visible elapsed_s after a root first appears."""
-    if total <= 0:
-        return 0
-    if elapsed_s <= 0:
-        return 1
-    duration = reveal_duration(total)
-    if elapsed_s >= duration:
-        return total
-    t = elapsed_s / duration
-    eased = 1.0 - (1.0 - t) ** 2
-    return 1 + int(eased * (total - 1))
-
-
-def crossing_pulse(elapsed_s: float, duration_s: float = CROSS_FLASH_S) -> float:
-    """Return a smooth raised-cosine crossing accent in [0.0, 1.0] (1.0 at t=0, settling to 0.0)."""
-    if duration_s <= 0 or elapsed_s < 0 or elapsed_s >= duration_s:
-        return 0.0
-    t = elapsed_s / duration_s
-    return 0.5 * (1.0 + cos(pi * t))
-
-
-def flash_phase(elapsed_s: float) -> str:
-    """Return 'active' during the smooth crossing bloom, then 'steady'."""
-    return _flash_phase(elapsed_s, 0.0)
-
-
-def _flash_phase(now_s: float, start_s: float, duration_s: float = CROSS_FLASH_S) -> str:
-    if now_s >= start_s + duration_s:
-        return "steady"
-    return "active"
-
-
-def fade_progress(elapsed_s: float) -> float:
-    return _ease_out_cubic(elapsed_s / FADE_IN_S)
-
-
-def shimmer_column(elapsed_s: float, width: int) -> int | None:
-    if width <= 0 or elapsed_s >= FREEZE_SHIMMER_S:
-        return None
-    progress = _smoothstep(max(0.0, elapsed_s) / FREEZE_SHIMMER_S)
-    return min(width - 1, int(width * progress))
-
-
-def shimmer_position(elapsed_s: float, width: int) -> float | None:
-    """Return the continuous eased shimmer center in [0, width - 1], or None when done."""
-    if width <= 0 or elapsed_s >= FREEZE_SHIMMER_S:
-        return None
-    return _smoothstep(max(0.0, elapsed_s) / FREEZE_SHIMMER_S) * max(0, width - 1)
-
-
-def spark_scroll(elapsed_s: float) -> float:
-    return _smoothstep(elapsed_s / SPARK_SCROLL_S)
-
-
-class RowAnimations:
-    """Track first appearances, threshold crossings and current freezes for one display run."""
-
-    def __init__(
-        self,
-        animate: bool = True,
-        *,
-        flash_s: float = CROSS_FLASH_S,
-        fade_first_only: bool = False,
-    ) -> None:
-        self._animate = animate
-        self._flash_s = flash_s
-        self._fade_first_only = fade_first_only
-        self.reset()
-
-    def reset(self) -> None:
-        self._baseline = True
-        self._seen: set[ProcKey] = set()
-        self._detected: set[ProcKey] = set()
-        self._seen_detectors: dict[ProcKey, set[str]] = {}
-        self._pending_reveal: set[ProcKey] = set()
-        self._fading: dict[ProcKey, float] = {}
-        self._fading_detectors: dict[tuple[ProcKey, str], float] = {}
-        self._flashing: dict[ProcKey, float] = {}
-        self._frozen: dict[ProcKey, float] = {}
-        self._revealing: dict[ProcKey, tuple[float, float]] = {}
-
-    def observe(
-        self,
-        roots: Iterable[RootSnapshot],
-        now_s: float,
-        frozen: Iterable[ProcKey] = (),
-        *,
-        selected_key: ProcKey | None = None,
-        defer_unselected: bool = False,
-    ) -> None:
-        self._fading = {
-            key: start for key, start in self._fading.items() if now_s < start + FADE_IN_S
-        }
-        self._fading_detectors = {
-            item: start for item, start in self._fading_detectors.items() if now_s < start + FADE_IN_S
-        }
-        self._flashing = {
-            key: start for key, start in self._flashing.items() if now_s < start + self._flash_s
-        }
-        self._revealing = {
-            key: (start, dur)
-            for key, (start, dur) in self._revealing.items()
-            if now_s < start + dur
-        }
-        root_list = list(roots)
-        active_keys = {root.key for root in root_list}
-        self._seen_detectors = {
-            key: dets for key, dets in self._seen_detectors.items() if key in active_keys
-        }
-        self._pending_reveal.intersection_update(active_keys)
-        for root in root_list:
-            key = root.key
-            if key not in self._seen:
-                first_root = not self._seen
-                self._seen.add(key)
-                if self._animate and not self._baseline:
-                    if not self._fade_first_only or first_root:
-                        self._fading[key] = now_s
-                    if defer_unselected and key != selected_key:
-                        self._pending_reveal.add(key)
-                    else:
-                        child_count = max(0, len(root.nodes) - 1)
-                        if child_count > 1:
-                            self._revealing[key] = (now_s, reveal_duration(child_count))
-            dets = set(evidence_segments(root))
-            seen_dets = self._seen_detectors.get(key)
-            if seen_dets is None:
-                self._seen_detectors[key] = dets
-                if self._animate and not self._baseline:
-                    for det in dets:
-                        self._fading_detectors[(key, det)] = now_s
-            else:
-                new_dets = dets - seen_dets
-                if new_dets:
-                    seen_dets.update(new_dets)
-                    if self._animate and not self._baseline:
-                        for det in new_dets:
-                            self._fading_detectors[(key, det)] = now_s
-            if root.total_bits >= root.threshold_bits and key not in self._detected:
-                self._detected.add(key)
-                if self._animate and not self._baseline:
-                    self._flashing[key] = now_s
-        self._baseline = False
-        self._frozen = {key: self._frozen.get(key, now_s) for key in frozen}
-
-    def mark_selected(self, root: RootSnapshot | None, now_s: float) -> None:
-        """Start a deferred tree reveal when an unselected non-baseline root is first selected."""
-        if not self._animate or root is None or root.key not in self._pending_reveal:
-            return
-        self._pending_reveal.discard(root.key)
-        child_count = max(0, len(root.nodes) - 1)
-        if child_count > 1:
-            self._revealing[root.key] = (now_s, reveal_duration(child_count))
-
-    def flash(self, key: ProcKey, now_s: float) -> str:
-        start = self._flashing.get(key)
-        if start is not None:
-            return _flash_phase(now_s, start, self._flash_s)
-        return "steady" if key in self._detected else "none"
-
-    def flash_intensity(self, key: ProcKey, now_s: float) -> float:
-        """Return smooth crossing-accent intensity in [0.0, 1.0], or 0.0 when settled."""
-        start = self._flashing.get(key)
-        if not self._animate or start is None:
-            return 0.0
-        return crossing_pulse(now_s - start, self._flash_s)
-
-    def fade(self, key: ProcKey, now_s: float) -> float:
-        start = self._fading.get(key)
-        if start is None or now_s >= start + FADE_IN_S:
-            return 1.0
-        return fade_progress(now_s - start)
-
-    def detector_fades(self, key: ProcKey, now_s: float) -> dict[str, float]:
-        """Return per-detector fade progress in [0.0, 1.0] for newly appeared detectors."""
-        if not self._animate:
-            return {}
-        return {
-            det: fade_progress(now_s - start)
-            for (root_key, det), start in self._fading_detectors.items()
-            if root_key == key and now_s < start + FADE_IN_S
-        }
-
-    def icy(self, key: ProcKey) -> bool:
-        return key in self._frozen
-
-    def shimmer(self, key: ProcKey, now_s: float, width: int) -> int | None:
-        start = self._frozen.get(key)
-        if not self._animate or start is None or now_s >= start + FREEZE_SHIMMER_S:
-            return None
-        return shimmer_column(now_s - start, width)
-
-    def shimmer_pos(self, key: ProcKey, now_s: float, width: int) -> float | None:
-        """Return the continuous shimmer position in [0, width - 1], or None when done."""
-        start = self._frozen.get(key)
-        if not self._animate or start is None or now_s >= start + FREEZE_SHIMMER_S:
-            return None
-        return shimmer_position(now_s - start, width)
-
-    def reveal_limit(self, key: ProcKey, total: int, now_s: float) -> int | None:
-        entry = self._revealing.get(key)
-        if not self._animate or entry is None or total <= 1:
-            return None
-        start, _ = entry
-        elapsed = now_s - start
-        if elapsed >= reveal_duration(total):
-            return None
-        return reveal_rows(total, elapsed)
-
-    def active(self, now_s: float) -> bool:
-        return self._animate and (
-            any(now_s < start + FADE_IN_S for start in self._fading.values())
-            or any(now_s < start + FADE_IN_S for start in self._fading_detectors.values())
-            or any(now_s < start + self._flash_s for start in self._flashing.values())
-            or any(now_s < start + FREEZE_SHIMMER_S for start in self._frozen.values())
-            or any(now_s < start + dur for start, dur in self._revealing.values())
-        )
-
-
-class Palette(Static):
-    """Expose TCSS colors for styled spans in text renderables."""
-
-    COMPONENT_CLASSES = {"quiet", "rule", "trace", "signal", "steel", "slate", "frost"}
-
-
-def _palette_style(widget: Widget, name: str, fallback: Style) -> Style:
-    """Resolve a component class style from a Palette/Widget with a safe fallback."""
-    try:
-        style = widget.get_component_rich_style(name)
-    except Exception:
-        return fallback
-    return style if style.color is not None else fallback
 
 
 def sent_title_text(widget: Palette, dropped: int, event_filter: str = "all") -> Text:
@@ -747,47 +349,6 @@ def _ancestors_of(nodes: Sequence[NodeSnapshot], targets: Set[ProcKey]) -> set[P
             up = parent[up]
     return ancestors
 
-
-def _blend_style(base: Style, target: Style, fraction: float) -> Style:
-    fraction = min(1.0, max(0.0, fraction))
-    if fraction <= 0.0:
-        return base
-    if fraction >= 1.0 or base.color is None or target.color is None or base.color == target.color:
-        return base if base.color is None or target.color is None else base + Style(color=target.color)
-    rgb = blend_rgb(base.color.get_truecolor(), target.color.get_truecolor(), fraction)
-    return base + Style(color=Color.from_triplet(rgb))
-
-
-def _fade_style(style: Style, quiet: Style, progress: float) -> Style:
-    if progress == 0.0:
-        return quiet
-    if progress == 1.0 or style.color is None or quiet.color is None or style.color == quiet.color:
-        return style
-    return _blend_style(style, quiet, 1.0 - progress)
-
-
-def _style_frozen(
-    text: Text, row: str, start: int, style: Style | None, anim: RowAnimations, key: ProcKey,
-    now_s: float, width: int, *, frost: Style | None = None, base_style: Style | None = None,
-) -> None:
-    if style is not None:
-        text.stylize(style, start, start + len(row))
-    pos = anim.shimmer_pos(key, now_s, min(width, cell_len(row)))
-    if pos is None:
-        return
-    base = style if style is not None else (base_style if base_style is not None else Style())
-    glow_target = frost if frost is not None else Style(color=Color.from_rgb(220, 235, 242))
-    radius = 2.4
-    col = 0.0
-    for offset, char in enumerate(row, start):
-        cell_w = get_character_cell_size(char)
-        dist = abs((col + 0.5 * cell_w) - pos)
-        if dist < radius:
-            strength = 0.45 * (1.0 + cos(pi * dist / radius))
-            text.stylize(_blend_style(base, glow_target, strength), offset, offset + 1)
-        col += cell_w
-
-
 def _group_siblings(
     siblings: Sequence[NodeSnapshot],
     by_parent: Mapping[ProcKey | None, Sequence[NodeSnapshot]],
@@ -856,36 +417,6 @@ def _append_tree_summary(text: Text, count: int, depth: int, quiet: Style) -> No
     text.append(" levels\n", quiet)
 
 
-def ease(shown: float, target: float, dt_s: float, tau_s: float = EASE_TAU_S) -> float:
-    """Move the drawn value toward its target for the elapsed wall time."""
-    if dt_s <= 0:
-        return shown
-    result = target + (shown - target) * exp(-dt_s / tau_s)
-    if abs(result - target) < EASE_SNAP:
-        return target
-    # Keep rounding at either end inside the range.
-    return min(max(result, min(shown, target)), max(shown, target))
-
-
-def ease_segments(
-    shown: Mapping[str, float], target: Mapping[str, float], dt_s: float,
-) -> dict[str, float]:
-    return {
-        detector: ease(shown.get(detector, 0.0), bits, dt_s)
-        for detector, bits in target.items()
-    }
-
-
-def evidence_segments(root: RootSnapshot) -> dict[str, float]:
-    bits: dict[str, float] = {}
-    for item in root.evidence:
-        bits[item.detector] = bits.get(item.detector, 0.0) + item.bits
-    # Snapshots carry the strongest entries. The meter accounts for any remaining bits.
-    remainder = root.total_bits - fsum(bits.values())
-    if remainder >= 0.05:
-        bits["other"] = remainder
-    return bits
-
 
 def breakdown_text(
     root: RootSnapshot | None,*, why: bool, node: ProcKey | None, frozen: Set[ProcKey],
@@ -908,7 +439,7 @@ def breakdown_text(
 
     rows = [(item.detector, item.bits, item.detail) for item in root.evidence]
     remainder = root.total_bits - fsum(bits for _, bits, _ in rows)
-    if remainder >= 0.05:  # L7 includes remainders visible at one decimal place.
+    if remainder >= 0.05:  # Include remainders visible at one decimal place.
         rows.append(("other", remainder, ""))
     for detector, bits, detail in rows:
         text.append(f"\n{display_safe(detector)}  {bits:.1f}")
@@ -937,20 +468,6 @@ def _detector_styles(
     return {det: order[min(i, len(order) - 1)] for i, det in enumerate(detectors)}
 
 
-def _append_coalesced(text: Text, cells: Iterable[tuple[str, Style]]) -> None:
-    """Append consecutive (char, style) cells with matching styles as single spans."""
-    run_chars: list[str] = []
-    run_style: Style | None = None
-    for char, style in cells:
-        if style == run_style:
-            run_chars.append(char)
-        else:
-            if run_chars:
-                text.append("".join(run_chars), run_style)
-            run_chars = [char]
-            run_style = style
-    if run_chars:
-        text.append("".join(run_chars), run_style)
 
 
 def _render_meter_bar(
@@ -1335,26 +852,6 @@ def evidence_text(
         ))
     return text
 
-
-def _scroll_points(points: list[float], progress: float) -> list[float]:
-    if progress >= 1.0:
-        return points
-    # A terminal draws whole cells. Blend adjacent heights to sample a fractional cell shift.
-    return [left + (right - left) * progress for left, right in pairwise([0.0, *points])]
-
-
-def _sparkline(
-    points: list[float], width: int, quiet: Style, trace: Style,
-    minimum_scale: float = 0.0, scroll: float = 1.0,
-) -> Text:
-    scale = max(minimum_scale, max(points, default=0.0))
-    scrolled = _scroll_points(points, scroll)
-    (row,) = chart_rows(scrolled, width, 1, scale)
-    text = Text(row, style=trace)
-    text.highlight_regex("▁+", quiet)
-    return text
-
-
 def _idle_evidence_text(
     column_width: int,
     story: bool,
@@ -1411,193 +908,6 @@ def _idle_evidence_text(
             text.append("\n")
             text.append(Text(row.rstrip(), style=trace))
     return text
-
-
-def _style_chart_row(
-    row: str, *, is_bottom: bool, quiet: Style, trace: Style, signal: Style | None = None,
-) -> Text:
-    # Leave blank cells unstyled so SVG screenshots preserve column offsets.
-    line = Text(row)
-    if is_bottom:
-        line.highlight_regex(f"[{SPARK[1:]}]+", trace)
-        line.highlight_regex("▁+", quiet)
-    else:
-        line.highlight_regex(f"[{SPARK}]+", trace)
-    line.highlight_regex("┄+", quiet)
-    if CLAMP_MARK in row:
-        line.highlight_regex(re.escape(CLAMP_MARK) + "+", signal or trace)
-    return line
-
-
-def _append_chart(
-    text: Text, label: str, suffix: Text, chart: list[str], quiet: Style, trace: Style,
-    signal: Style, alarms: Iterable[bool] = (),
-) -> None:
-    bottom = len(chart) - 1
-    for index, row in enumerate(chart):
-        if index:
-            text.append("\n" + " " * len(label))
-        else:
-            text.append(label, quiet)
-        line = _style_chart_row(row, is_bottom=(index == bottom), quiet=quiet, trace=trace)
-        bar_glyphs = SPARK[1:] if index == bottom else SPARK
-        for column, (cell, is_alarm) in enumerate(zip(row, alarms)):
-            if is_alarm and cell in bar_glyphs:
-                line.stylize(signal, column, column + 1)
-        text.append(line)
-        if index == 0:
-            text.append(suffix)
-
-
-def _trace_rows(
-    widget: Palette,
-    root: RootSnapshot,
-    history: Iterable[tuple[float, bool]],
-    totals: Iterable[float],
-    first_ns: int,
-    crossed_ns: int | None,
-    newest_progress: float,
-    scroll: float,
-) -> Text:
-    quiet = widget.get_component_rich_style("quiet")
-    trace = widget.get_component_rich_style("trace")
-    signal = widget.get_component_rich_style("signal")
-    evidence_suffix = Text("  ")
-    evidence_suffix.append(f"┄ {root.threshold_bits:.1f}", signal)
-    if crossed_ns is not None:
-        elapsed = (crossed_ns - first_ns) / NS_PER_S
-        evidence_suffix.append("  ")
-        evidence_suffix.append(f"crossed at +{elapsed:.1f} s", quiet)
-
-    loop = root.loop
-    loop_suffix = Text()
-    if loop is not None:
-        loop_suffix.append("  ")
-        loop_suffix.append(f"S {loop.s:.1f} / h {loop.h:.1f}", quiet)
-        if loop.last_alarm_s is not None and loop.last_alarm_ns is not None:
-            elapsed = (loop.last_alarm_ns - first_ns) / NS_PER_S
-            loop_suffix.append("  ")
-            loop_suffix.append(f"alarm {loop.last_alarm_s:.1f} at +{elapsed:.1f} s", signal)
-    suffix_room = widget.size.width - len(EVIDENCE_LABEL)
-    suffix_width = max(evidence_suffix.cell_len, loop_suffix.cell_len)
-    width = max(1, min(TRACE_POINTS, suffix_room - suffix_width))
-
-    text = Text()
-    values = list(totals)[-width:] if width > 0 else []
-    if values:
-        scale = max(root.threshold_bits, max(values))
-        chart = chart_rows(values, width, 1, scale)
-        _append_chart(text, EVIDENCE_LABEL, evidence_suffix, chart, quiet, trace, signal)
-        text.append("\n")
-    if loop is None:
-        text.append(LOOP_LABEL, quiet)
-        text.append("no turns yet", quiet)
-        return text
-
-    # Interpolate before trimming so a hidden previous point still sets the start.
-    points = list(history)
-    if points and newest_progress < 1.0:
-        value, is_alarm = points[-1]
-        prev = points[-2][0] if len(points) > 1 else 0.0
-        points[-1] = (prev + (value - prev) * max(0.0, newest_progress), is_alarm)
-    scale = max(loop.h, loop.last_alarm_s or 0.0)
-    values = _scroll_points([value for value, _ in points], scroll)[-width:] if width > 0 else []
-    alarms = [is_alarm for _, is_alarm in points]
-    if scroll < 0.5 and alarms:
-        alarms = [False, *alarms[:-1]]
-    alarms = alarms[-width:] if width > 0 else []
-    chart = chart_rows(values, width, 1, scale)
-    _append_chart(text, LOOP_LABEL, loop_suffix, chart, quiet, trace, signal, alarms)
-    return text
-
-
-def _duration(seconds: float) -> str:
-    if seconds < 60:
-        return f"{seconds:.1f} s"
-    minutes, seconds = divmod(int(seconds), 60)
-    return f"{minutes} m {seconds} s"
-
-
-def _story_chart_row(
-    widget: Palette,
-    root: RootSnapshot,
-    totals: Iterable[float],
-    first_ns: int,
-    crossed_ns: int | None,
-    rows: int,
-    plot_width: int,
-    *,
-    pulse: float = 0.0,
-) -> Text:
-    quiet = widget.get_component_rich_style("quiet")
-    trace = widget.get_component_rich_style("trace")
-    signal = widget.get_component_rich_style("signal")
-    frost = _palette_style(widget, "frost", trace)
-    values = list(totals)[-plot_width:] if plot_width > 0 else []
-    if not values:
-        return Text()
-
-    threshold = root.threshold_bits
-    scale = CHART_SCALE_FACTOR * threshold
-    plot = braille_chart(values, plot_width, rows, scale, threshold=threshold)
-
-    column_width = widget.size.width
-    label = Text(OVER_TIME_LABEL, style=quiet)
-    if crossed_ns is not None:
-        elapsed = (crossed_ns - first_ns) / NS_PER_S
-        label.append("   ")
-        cross_style = _blend_style(signal, frost, 0.5 * pulse) if pulse > 0 else quiet
-        label.append(f"crossed at +{elapsed:.1f} s", cross_style)
-    if plot.peak > 0:
-        label.append("   ")
-        label.append(f"peak {plot.peak:.1f}", quiet)
-        if plot.clamped:
-            label.append(" ")
-            label.append(f"({CLAMP_MARK} >{scale:.1f})", signal)
-    if column_width > 0 and label.cell_len > column_width:
-        label.truncate(column_width, overflow="ellipsis")
-
-    right_labels: dict[int, tuple[str, Style]] = {}
-    if rows >= 3 and 0 != plot.threshold_row:
-        right_labels[0] = (f"  {scale:.1f}", quiet)
-    right_labels[plot.threshold_row] = (f"  ┄ {threshold:.1f}", signal)
-    if rows >= 3 and (rows - 1) != plot.threshold_row:
-        right_labels[rows - 1] = ("  0", quiet)
-
-    text = Text()
-    text.append(label)
-    peak_style = _blend_style(signal + Style(bold=True), frost, 0.65 * pulse)
-    cross_cell_style = signal + Style(bold=True)
-    for r, row_str in enumerate(plot.rows):
-        text.append("\n")
-        suffix_entry = right_labels.get(r)
-        limit = plot_width if suffix_entry is not None else len(row_str.rstrip())
-        cells: list[tuple[str, Style]] = []
-        for c in range(limit):
-            ch = row_str[c]
-            if ch == " ":
-                cells.append((ch, Style.null()))
-            elif plot.clamped and plot.peak_cell == (r, c):
-                cells.append((ch, peak_style))
-            elif plot.crossed_cell == (r, c):
-                cells.append((ch, cross_cell_style))
-            elif plot.data_mask[r][c]:
-                cells.append((ch, signal if plot.above_mask[r][c] else trace))
-            else:
-                cells.append((ch, quiet))
-        line = Text(no_wrap=True, overflow="ellipsis")
-        _append_coalesced(line, cells)
-        if suffix_entry is not None:
-            suffix_text, suffix_style = suffix_entry
-            if column_width > 0:
-                avail = max(0, column_width - plot_width)
-                if len(suffix_text) > avail:
-                    suffix_text = suffix_text[:max(0, avail - 1)] + ("…" if avail > 0 else "")
-            if suffix_text:
-                line.append(suffix_text, suffix_style)
-        text.append(line)
-    return text
-
 
 def _origin_lines(
     root: RootSnapshot,

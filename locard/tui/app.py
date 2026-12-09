@@ -44,22 +44,22 @@ from locard.tui.views import (
 from locard.tui.views import TRACE_POINTS as TRACE_POINTS
 from locard.tui_frame import MAX_LINE_BYTES, Frame, FrameError, decode_frame
 
-# T1 asks for about 10 snapshots per wall-clock second. Check for due events
+# Target about 10 snapshots per wall-clock second. Check for due events
 # more often, and give the terminal time to handle input during dense bursts.
 FRAME_S = 0.1
 POLL_S = 0.02
 SLICE_S = 0.008
-RATE_POINTS = 60  # L4 keeps one events/s point per second for the last minute.
-# P9 gives the moving bars a faster redraw without taking more snapshots.
+RATE_POINTS = 60  # Keep one events/s point per second for the last minute.
+# Give the moving bars a faster redraw without taking more snapshots.
 ANIM_FRAME_S = 1 / 30
 # A short socket timeout lets the reader notice quit while the sensor is idle.
 LIVE_SOCKET_TIMEOUT_S = 0.25
 LIVE_READ_BYTES = 64 * 1024  # Avoid reserving the full line cap for each small read.
-# L3 keeps the aggregate visible for five seconds and checks it every second.
+# Keep the aggregate visible for five seconds and check it every second.
 DROP_VISIBLE_S = 5.0
 DROP_REFRESH_S = 1.0
-SEEK_NS = 10 * NS_PER_S  # L7's arrow-key replay step.
-WHAT_IF_STEP = 0.5  # L7 uses half-bit steps and floors the display threshold at one step.
+SEEK_NS = 10 * NS_PER_S  # Arrow-key replay step.
+WHAT_IF_STEP = 0.5  # Half-bit steps; floor the display threshold at one step.
 AUTO_SWITCH_HYSTERESIS_BITS = 1.0  # Prevent ping-ponging between closely scored roots.
 
 
@@ -885,7 +885,7 @@ class LocardApp(App[None]):
         self._row_animations.mark_selected(selected, now)
         agents = self.query_one("#agents", Palette)
         evidence = self.query_one("#evidence", Palette)
-        # L6b measures the evidence pane after the meter and its two spacer rows.
+        # Measure the evidence pane after the meter and its two spacer rows.
         pane_rows = self.query_one("#evidence-column", VerticalScroll).size.height - 4
         column = self.query_one("#agent-column", VerticalScroll)
         height = column.size.height - int(self._attach is not None)  # Live docks its drop row.

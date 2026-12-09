@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = EDR_ROOT / "eval" / "samples" / "claude-taint-sample.ndjson"
+SAMPLE = EDR_ROOT / "demo" / "samples" / "claude-taint-sample.ndjson"
 
 
 def _run_replay(*args: str) -> subprocess.CompletedProcess[str]:

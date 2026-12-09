@@ -1,4 +1,4 @@
-"""Freeze responder: pause a misbehaving AI agent's processes with SIGSTOP (T39a, E106, E113).
+"""Freeze responder: pause a misbehaving AI agent's processes with SIGSTOP.
 
 What it stops, and why the target is the nearest process with its own AI signal:
     On a near-certain trigger (``canary_touch`` or freeze-enabled ``sensitive_exposure``), ``Freezer.target`` walks up
@@ -18,24 +18,24 @@ Why SIGSTOP (not cgroup freeze, not kill):
     * Not ``SIGKILL``: killing is irreversible on a false positive, whereas ``SIGSTOP`` pauses
       the processes so an operator can inspect or resume them with ``SIGCONT``.
     * Same-UID compatible: when the sensor and agent share a UID, ``os.kill(..., SIGSTOP)``
-      needs no extra kernel capabilities (kill(2); unverified in our Compose setup, E106).
+      needs no extra kernel capabilities (kill(2); unverified in our Compose setup).
 
-PID-reuse check with tolerance (E3, E113):
+PID-reuse check with tolerance:
     Linux reuses PIDs, so before every ``SIGSTOP`` and every ``SIGCONT`` the responder reads
     ``/proc/<pid>/stat`` after the last ``')'`` (fields 4 ``ppid`` and 22 ``starttime``) and
     converts clock ticks to nanoseconds since boot for /proc-mode keys and adds ``btime``
     from ``/proc/stat`` for Tracee keys (nanoseconds since 1970 UTC). Because ``btime`` has 1-second
     resolution while Tracee timestamps have nanosecond resolution, start times are accepted as
-    the same process within ``start_match_tolerance_ms`` (default 1000 ms, E113). A larger gap
+    the same process within ``start_match_tolerance_ms`` (default 1000 ms). A larger gap
     means the PID was reused and is never signalled.
 
-State file and crash recovery (E106 (e)):
+State file and crash recovery:
     Every stopped ``(pid, start_time)`` pair is persisted atomically to
     ``<state_dir>/frozen.json``. If the sensor is killed or crashes, ``thaw_all()`` (invoked
     by ``locard thaw``) reads ``frozen.json``, re-verifies each PID's start time before
     sending ``SIGCONT``, and clears the state file.
 
-Honest limit (E106):
+Honest limit:
     Tracee reports events after the kernel syscall completes, so freezing **contains** the
     agent (stops whatever it tries next) rather than preventing the very first read or send;
     blocking the first operation inline needs ``fanotify`` permission events or BPF-LSM
@@ -76,7 +76,7 @@ log = logging.getLogger(__name__)
 _CONFIG_FIELDS = frozenset({"freeze", "protect", "max_passes", "start_match_tolerance_ms"})
 
 SendSignal = Callable[[int, int], None]
-# Injected readers may supply a single start time in the E113 two-field shape.
+# Injected readers may supply a single start time in the legacy two-field shape.
 ProcStat = tuple[int, int] | tuple[int, int, int]
 ReadStat = Callable[[int], ProcStat | None]
 ListPids = Callable[[], Sequence[int]]
@@ -94,7 +94,7 @@ class ResponseConfig:
 
 @dataclass(frozen=True)
 class FreezeResult:
-    """Outcome of one ``Freezer.freeze`` call (T39a)."""
+    """Outcome of one ``Freezer.freeze`` call."""
 
     target: ProcKey | None
     stopped: tuple[ProcKey, ...]
@@ -154,7 +154,7 @@ def read_stat(pid: int, *, proc_root: Path = _DEFAULT_PROC_ROOT) -> tuple[int, i
     Parses after the last ``')'`` so process names containing spaces or ``')'`` cannot shift
     field positions, and converts ``starttime`` (field 22, clock ticks since boot via
     ``SC_CLK_TCK``) plus ``btime`` (``/proc/stat``) into nanoseconds since 1970 UTC to match
-    ``ProcKey.start_ns`` (E113).
+    ``ProcKey.start_ns``.
     """
     if pid <= 0:
         return None
@@ -197,7 +197,7 @@ def list_pids(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> list[int]:
 class Freezer:
     """Contain an enrolled AI agent subtree by recording each key before sending SIGSTOP.
 
-    PID reuse between the start-time check and kill(2) remains possible (A8-5).
+    PID reuse between the start-time check and kill(2) remains possible.
     """
 
     def __init__(
@@ -219,7 +219,7 @@ class Freezer:
         self._tolerance_ns = cfg.start_match_tolerance_ms * NS_PER_MS
 
     def target(self, trigger: ProcKey, tree: ProcessTree, enroll: Enrollment) -> ProcKey | None:
-        """Nearest ancestor (or ``trigger`` itself) with its own AI enrollment signal (E106 (d))."""
+        """Nearest ancestor (or ``trigger`` itself) with its own AI enrollment signal."""
         node = tree.get(trigger)
         if node is None:
             return None
@@ -237,7 +237,7 @@ class Freezer:
 
         A crash after writing the target key but before SIGSTOP leaves it marked
         as blocked. Later freezes of that target return early until thaw clears
-        the key. Startup reconciliation is tracked in B34.
+        the key; startup reconciliation of stale entries is left to explicit thaw.
         """
         target_key = self.target(trigger, tree, enroll)
         if target_key is None:
@@ -258,8 +258,8 @@ class Freezer:
             log.warning("response: refusing to freeze protected target %s", target_key)
             return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_refused")
 
-        # T39c: Tracee in the ebpf stack reports host PIDs; if `edr` is in another PID namespace the
-        # target has no /proc entry here. Inferred from the T39b VM logs (consistent, not proven).
+        # Tracee in the ebpf stack reports host PIDs; if `edr` is in another PID namespace the
+        # target has no /proc entry here (inferred from VM logs; consistent, not proven).
         # Only the target warns: descendants vanish normally when they exit.
         if self._read_stat(target_key.pid) is None:
             log.warning(
@@ -274,7 +274,7 @@ class Freezer:
         if not self._try_write_state(planned):
             return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_failed")
 
-        # E106 (d): stop the target first so it cannot fork while we stop descendants.
+        # stop the target first so it cannot fork while we stop descendants.
         if not self._try_stop(target_key):
             self._try_write_state(existing)
             return FreezeResult(target=target_key, stopped=(), blocked=False, outcome="block_failed")
@@ -285,7 +285,7 @@ class Freezer:
 
         for desc_key in descendants:
             if self._is_protected(desc_key, tree, protected_pids):
-                # T74 / Astra #7: carry first-pass protection forward by PID.
+                # Carry first-pass protection forward by PID.
                 protected_pids.add(desc_key.pid)
                 continue
             if self._try_stop(desc_key):
@@ -314,7 +314,7 @@ class Freezer:
                         continue
                     del candidates[pid]
                     cand_key = ProcKey(pid, stat[1])
-                    # T74 / Astra #7 / T68: check both start bases when supplied.
+                    # Check both start bases when supplied.
                     if cand_key in failed_keys or any(
                         self._is_protected(ProcKey(pid, start), tree, protected_pids)
                         for start in stat[1:]

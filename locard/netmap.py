@@ -4,12 +4,12 @@
     nm.apply(dns_event, asker)                              # for every Dns event
     nm.names_for(connect.addr, connect.ts_ns, asker, port=connect.port)  # for every Connect
 
-Why it exists: a `Connect` event carries an IP and port. Enrollment (T9) and taint need to
+Why it exists: a `Connect` event carries an IP and port. Enrollment and taint need to
 know "did this process connect to an AI domain?", so the sensor keeps the DNS answers it
 has seen and looks the IP up.
 
 Why it is built this way:
-- E31 (verified on recording `fakeai-dns`): the client process itself receives the DNS
+- Verified on recording `fakeai-dns`: the client process itself receives the DNS
   answer and connects right after. So the answers Tracee shows us are enough; we don't need
   to read the resolver's cache.
 - Only names the client asked for count. Starting from the response's questions, we follow
@@ -20,8 +20,8 @@ Why it is built this way:
   Several names may CNAME to one target (fan-in), so CNAMEs are sets, walked with a
   visited set: that also stops CNAME loops, with no hop limit.
 - One IP keeps every (name, asking process) seen for it, each with its own last-seen time,
-  because CDN and Google anycast IPs are shared (E89, T33). `names_for` returns DNS names
-  that `asker` itself resolved within the hold, plus seeds that match the IP and port (E102).
+  because CDN and Google anycast IPs are shared. `names_for` returns DNS names
+  that `asker` itself resolved within the hold, plus seeds that match the IP and port.
 - The asker is the *process* (`ProcKey`, PID + start time), never the thread: glibc and Node
   resolve in a worker thread of the same process. `asker=None` (unknown) is stored nowhere.
   No `forget(key)` is needed because dead askers expire with the hold; memory is therefore
@@ -31,13 +31,13 @@ Why it is built this way:
   the source in `reorder`, 100 ms hold; `replay` sorts). An answer written after its `Connect`
   in raw per-CPU order is missed unless reordered, so events counted as `late` or `forced` in
   `SourceStats` can lose the AI signal for that connect.
-- Known misses (E89): `nscd`/`sssd` (where the answer reaches the app over a Unix socket),
+- Known misses: `nscd`/`sssd` (where the answer reaches the app over a Unix socket),
   DoH, hard-coded IPs, and any connect to an IP resolved only by another process.
-- E33: the table has a size cap. When full, the *unprotected* IP refreshed longest ago is
+- Bounded table size: when full, the *unprotected* IP refreshed longest ago is
   dropped. An IP is protected while one of its names that passes `protect(name)` (enrollment:
   "is an AI domain") is still within the hold. Plain oldest-first would let a process look
   up thousands of junk names and push the AI entry out.
-- E37: if every entry is protected and live, the *oldest protected* entry is dropped and a
+- Protected eviction fallback: if every entry is protected and live, the *oldest protected* entry is dropped and a
   warning is logged; the new answer is always stored. Drop order: expired, then oldest
   unprotected, then oldest protected. Why: otherwise a rogue DNS server answering one AI
   domain with thousands of fake IPs could fill the table and make the sensor ignore the
@@ -47,7 +47,7 @@ The data structure (two queues, so making room is O(1) and never rescans):
 - `_unprotected`: OrderedDict addr -> entry, oldest refresh first. Making room pops the front.
 - `_protected`: OrderedDict addr -> entry, ordered by `protected_until` (last time a
   protected name was seen + hold), earliest first; its front is the oldest protected
-  entry, which E37 drops when there is no unprotected one left. Before each store, entries at the front
+  entry, which is dropped when there is no unprotected one left. Before each store, entries at the front
   whose protection has run out are moved to the back of `_unprotected` (or dropped, if all
   their names expired). Each entry is demoted at most once per protected answer, so the
   cost is amortized O(1).
@@ -70,17 +70,17 @@ from .events import Dns, ProcKey
 
 log = logging.getLogger(__name__)
 
-# E33 (decided Mon 16), unverified: how long a name stays attached to an IP after its last
-# DNS answer. Tracee gives no TTL; generous on purpose. Check on night-1 replays (B11).
+# How long a name stays attached to an IP after its last DNS answer
+# (unverified; Tracee gives no TTL, so this is generous on purpose).
 DEFAULT_HOLD_NS = 15 * 60 * 10**9  # 15 minutes
 
-# E33 (decided Mon 16), unverified: a guess. A dev laptop resolves a few hundred names an hour.
+# Unverified cap; a dev laptop resolves a few hundred names an hour.
 DEFAULT_MAX_ENTRIES = 4096
 
 
 @dataclass
 class _Entry:
-    # E89 (T33): per-process attribution; expired (name, asker) pairs drop on store/demote.
+    # per-process attribution; expired (name, asker) pairs drop on store/demote.
     names: dict[str, dict[ProcKey, int]] = field(default_factory=dict)  # name -> {asker: last seen ns}
     protected_until: int | None = None  # set while the entry sits in `_protected`
 
@@ -134,7 +134,7 @@ def _walk(start: Iterable[str], edges: dict[str, set[str]]) -> set[str]:
 
 
 class NetMap:
-    """IP -> {domain name: {asker: last seen ns}}, learned from DNS responses (E89)."""
+    """IP -> {domain name: {asker: last seen ns}}, learned from DNS responses."""
 
     def __init__(
         self,
@@ -147,7 +147,7 @@ class NetMap:
         self._max_entries = max_entries
         self._unprotected: OrderedDict[str, _Entry] = OrderedDict()  # oldest refresh first
         self._protected: OrderedDict[str, _Entry] = OrderedDict()  # earliest protected_until first
-        # E102: seeds never expire and match any asker at the same address and port.
+        # seeds never expire and match any asker at the same address and port.
         self._seeded: dict[tuple[str, int], set[str]] = {}
 
     def apply(self, ev: Dns, asker: ProcKey | None) -> None:
@@ -183,18 +183,18 @@ class NetMap:
         addrs: Iterable[str],
         now_ns: int,
         *,
-        ports: Iterable[int] = (443,),  # E108: HTTPS AI endpoints
+        ports: Iterable[int] = (443,),  # HTTPS AI endpoints
         resolved_by_sensor: bool = True,
     ) -> None:
-        """Seed address and port pairs for ``domain`` resolved by the sensor (E100, E102).
+        """Seed address and port pairs for ``domain`` resolved by the sensor.
 
         Why: degraded ``/proc`` polling sees no DNS packets, so startup seeds private/loopback
-        AI endpoints (E108). Seeds sit outside the dynamic LRU/expiry tables and never expire.
+        AI endpoints. Seeds sit outside the dynamic LRU/expiry tables and never expire.
         They match any asking process at the seeded address and port.
         Only ``resolved_by_sensor=True`` is valid here because non-sensor resolutions need
-        per-process DNS attribution (E89).
+        per-process DNS attribution.
         """
-        _ = now_ns  # kept in signature per E102; seeded entries do not expire
+        _ = now_ns  # kept in signature for API consistency; seeded entries do not expire
         if not resolved_by_sensor:
             raise ValueError("NetMap.seed requires resolved_by_sensor=True")
         ports = tuple(ports)
@@ -234,9 +234,9 @@ class NetMap:
         if entry is None:
             if len(self._protected) + len(self._unprotected) >= self._max_entries:
                 if self._unprotected:
-                    self._unprotected.popitem(last=False)  # E33: oldest unprotected goes
+                    self._unprotected.popitem(last=False)  # oldest unprotected goes
                 else:
-                    # E37: every entry is a live protected one; the oldest protected goes.
+                    # every entry is a live protected one; the oldest protected goes.
                     old_addr, _ = self._protected.popitem(last=False)
                     log.warning(
                         "netmap: table full of protected entries (%d); dropped oldest %s",

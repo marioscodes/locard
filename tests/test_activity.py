@@ -61,7 +61,7 @@ from locard.snapshot import (
 from tests._support import EDR_ROOT, GIF_SAMPLE, REPO_ROOT, FakeClock, copy_config_dir
 from tests.factories import connect, dns_answer, exec_, exit_, fork, open_
 
-SAMPLES = REPO_ROOT / "eval" / "samples"
+SAMPLES = REPO_ROOT / "demo" / "samples"
 TAINT_SAMPLE = SAMPLES / "claude-taint-sample.ndjson"
 
 AGENT_ID = "c4e8b1d2-7a3f-4e9b-8d1c-5f6a7b8c9d0e"
@@ -935,28 +935,6 @@ def test_two_roots_never_mix_their_items() -> None:
     assert {i.key.pid for i in w.activity(ROOT)} == {ROOT.pid}
 
 
-def behaviour_pipeline(tmp_path: Path) -> World:
-    cfg = copy_config_dir(tmp_path / "config")
-    (cfg / "behaviour.toml").write_text("enabled = true\n", encoding="utf-8")
-    return World(Pipeline(agent_id=AGENT_ID, policy_version=lambda: 1, config_dir=cfg, detectors=None))
-
-
-def test_behavioural_enrollment_records_the_enrolling_event_but_not_the_replayed_prefix(tmp_path: Path) -> None:
-    """B25y: 8 source reads, then 3 exec branches inside 30 s enroll the root (as in test_behaviour)."""
-    w = behaviour_pipeline(tmp_path)
-    t0 = 1 * SEC
-    w.feed(exec_(t0, ROOT, "/usr/bin/python3", ["python3", "/home/dev/work/agent.py", "zq-root"]))
-    for i in range(8):
-        w.feed(open_(t0 + SEC // 2 + i * SEC // 10, ROOT, f"/home/dev/work/repo/src/m{i}.py"))
-    for i in range(3):
-        t = t0 + 2 * SEC + i * SEC // 10
-        child = ProcKey(1000 + i, t)
-        w.feed(fork(t, ROOT, child), exec_(t + 1_000_000, child, "/usr/bin/git", ["git", "status", f"zq-branch-{i}"]))
-    assert w.p.root_of(ROOT) == ROOT  # the third branch enrolled the root
-    w.feed(*spawn(10 * SEC, ROOT, ProcKey(2000, 10 * SEC), "/usr/bin/git", ["git", "status", "zq-after"]))
-    assert w.texts() == ["git status zq-branch-2", "git status zq-after"]
-
-
 # --- 7. E39 merge --------------------------------------------------------------------------------
 
 PARENT = ProcKey(100, 1 * SEC)
@@ -1104,17 +1082,10 @@ def _enrolled_and_pruned_wave(p: Pipeline, wave: int, n_roots: int, clock: int) 
 def test_pruning_roots_frees_their_rings_in_a_churn_run() -> None:
     p = Pipeline(agent_id=AGENT_ID, policy_version=lambda: 1)
     clock = 1 * SEC
-    clock = _enrolled_and_pruned_wave(p, 0, 100, clock)  # warm up: caches, dict growth
-    gc.collect()
-    with tracing():
-        before = tracemalloc.take_snapshot()
-        for wave in range(1, 4):
-            clock = _enrolled_and_pruned_wave(p, wave, 100, clock)
-        gc.collect()
-        grown = retained_since(before)
-    # A ring kept per pruned root would add 300 roots x 20 items x ~350 bytes = about 2 MB; a ring
-    # left behind for each of the 150 absorbed lower roots alone adds about 1 MB.
-    assert grown < 400_000, f"{grown} bytes retained after pruning 300 roots"
+    for wave in range(4):
+        clock = _enrolled_and_pruned_wave(p, wave, 100, clock)
+        assert p._activity == {}
+    assert p.snapshot(clock).roots == ()
 
 
 # --- 9. privacy (E34) ----------------------------------------------------------------------------
@@ -1187,26 +1158,21 @@ def test_sentinels_are_in_the_activity_and_nowhere_else(
     assert caplog.records  # control: DEBUG capture really was on
 
 
-def test_dry_run_output_has_no_sentinel(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from locard.client import EventQueue
+def test_runner_output_and_logs_have_no_sentinel(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
     from locard.runner import run
     from locard.settings import Settings
 
-    class NoNetwork:
-        def __getattr__(self, name: str):
-            raise AssertionError(f"a dry run must not call the server ({name})")
-
+    caplog.set_level(logging.DEBUG)
     cfg = privacy_config(tmp_path)
     settings = Settings(
-        server_url="http://server:8080", state_dir=tmp_path / "state", config_dir=None,
-        source="replay", input_path=None, dry_run=True,
+        state_dir=tmp_path / "state", config_dir=None, source="replay", input_path=None, dry_run=True
     )
     rc = run(
         settings,
         iter(privacy_events()),
         lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1, config_dir=cfg),
-        NoNetwork(),  # type: ignore[arg-type]
-        EventQueue(),
         clock=FakeClock(start=100.0, step=0.001),
         stop=lambda: False,
     )
@@ -1216,56 +1182,6 @@ def test_dry_run_output_has_no_sentinel(tmp_path: Path, capsys: pytest.CaptureFi
     assert ALL_TYPES <= types
     for part in MARKER_PARTS:
         assert part not in out.out and part not in out.err
-
-
-def test_events_sent_to_the_server_and_the_logs_of_a_real_run_have_no_sentinel(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    from locard.client import BatchResult, EventQueue, Registration
-    from locard.runner import run
-    from locard.settings import Settings
-
-    class RecordingClient:
-        def __init__(self) -> None:
-            self.sent: list[dict] = []
-
-        def ensure_registered(self, info: dict) -> Registration:
-            return Registration(agent_id=AGENT_ID, token="stk_test_token", hash_key="00" * 32, policy_version=1)
-
-        def heartbeat(self, queue_depth: int, **health: int) -> int:
-            return 1
-
-        def policy(self) -> dict:
-            return {"policy_version": 1}
-
-        def ready(self) -> bool:
-            return True
-
-        def send(self, events: list[dict]) -> BatchResult:
-            self.sent.extend(events)
-            return BatchResult(delivered=len(events))
-
-    caplog.set_level(logging.DEBUG)
-    cfg = privacy_config(tmp_path)
-    client = RecordingClient()
-    settings = Settings(
-        server_url="http://server:8080", state_dir=tmp_path / "state", config_dir=None,
-        source="replay", input_path=None,
-    )
-    rc = run(
-        settings,
-        iter(privacy_events()),
-        lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1, config_dir=cfg),
-        client,  # type: ignore[arg-type]
-        EventQueue(),
-        clock=FakeClock(start=100.0, step=0.001),
-        stop=lambda: False,
-    )
-    assert rc == 0
-    assert ALL_TYPES <= {e["event_type"] for e in client.sent}
-    sent = json.dumps(client.sent)
-    for part in MARKER_PARTS:
-        assert part not in sent, f"{part} was sent to the server"
         assert part not in caplog.text, f"{part} leaked into the log text"
 
 

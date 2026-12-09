@@ -1,4 +1,4 @@
-"""Canary files: planted fake secrets that no legitimate program reads (task T10).
+"""Canary files: planted fake secrets that no legitimate program reads.
 
 What: ``CanaryWatch.observe`` looks at each ``FileOpen``. When the opened file is a canary,
 it returns a ``Touch`` (which canary, which process, its chain, when). The rules come from
@@ -7,22 +7,21 @@ it returns a ``Touch`` (which canary, which process, its chain, when). The rules
 Why it is built this way:
 
 * A canary has no legitimate reader, so one open is near-certain evidence. That is why a Touch
-  is sent on its own as a ``canary_touch`` event and is never cut by the other detectors
-  (architecture doc; T10 card).
-* Only the canary's ``label`` ever leaves the sensor, never its path (AGENTS.md privacy rule,
-  E34): the event's ``detail`` is built from the label and the process identity.
+  is sent on its own as a ``canary_touch`` event and is never cut by the other detectors.
+* Only the canary's ``label`` ever leaves the sensor, never its path (privacy rule):
+  the event's ``detail`` is built from the label and the process identity.
 * Matching is by normalized path, so ``/a/./b//c`` still matches ``/a/b/c``. A path starting
-  with ``~/`` means "under every home directory" (T10 card). The live sensor can also add the
+  with ``~/`` means "under every home directory". The live sensor can also add the
   canary's ``(dev, inode)`` after a ``stat`` at startup (``CanaryRules.with_inode``), which
   catches a renamed or hard-linked canary. Replays match by path only.
 * Desktop indexers, ``updatedb`` and backup tools open every file. They are on an allowlist and
-  do not alarm, but **only outside enrolled trees** (E40): inside an agent's tree a touch always
+  do not alarm, but **only outside enrolled trees**: inside an agent's tree a touch always
   alarms, so an agent cannot hide by copying a binary to ``/tmp/tracker-miner-fs-3``.
-* Whether a process is enrolled comes from T9's ``Enrollment.root_of``, injected as a function so
-  this module does not depend on T9 (T10 card). The default says "nothing is enrolled".
+* Whether a process is enrolled comes from ``Enrollment.root_of``, injected as a callback so
+  this module does not depend on ``enroll``. The default says "nothing is enrolled".
 * Dedupe: one Touch per (canary, enrolled root or else the process itself) per ``dedupe_s``
-  seconds, so an agent reading the file in a loop gives one event, not hundreds (T10 card).
-* All tuned values and lists live in the TOML file, not in code (R4, E23).
+  seconds, so an agent reading the file in a loop gives one event, not hundreds.
+* All tuned values and lists live in the TOML file, not in code.
 """
 
 from __future__ import annotations
@@ -49,8 +48,8 @@ log = logging.getLogger(__name__)
 
 NS_PER_SECOND = 1_000_000_000
 
-# Process chain limit in edr/schema/event.schema.json (also report.py
-# MAX_CHAIN_LENGTH). E19: a longer chain keeps the entries nearest the process.
+# Process chain limit in event.schema.json (also report.py MAX_CHAIN_LENGTH);
+# a longer chain keeps the entries nearest the process.
 MAX_CHAIN_LENGTH = 16
 
 
@@ -72,7 +71,7 @@ class CanaryRules:
     bits: float  # evidence strength of one touch (canary_bits)
     dedupe_s: int  # one Touch per (canary, root) per this many seconds
     by_path: dict[str, str]  # normalized path (may start with "~/") -> label
-    allow: frozenset[str]  # identities that may touch canaries outside enrolled trees (E40)
+    allow: frozenset[str]  # identities that may touch canaries outside enrolled trees
     by_inode: dict[tuple[int, int], str] = field(default_factory=dict)  # (dev, inode) -> label
 
     def with_inode(self, label: str, dev: int, inode: int) -> CanaryRules:
@@ -83,7 +82,7 @@ class CanaryRules:
         ``(major << 8) | minor`` for small numbers), so the caller converts it first:
         ``(os.major(st.st_dev) << 20) | os.minor(st.st_dev)``. Verified on recording
         ``agy-manual-add-feature-1``: files on block device 253:1 have dev 265289729 =
-        (253 << 20) | 1 (found by the T10 review on ``smoke``).
+        (253 << 20) | 1 (verified on recording ``smoke``).
         """
         if label not in self.by_path.values():
             raise ValueError(f"unknown canary label {label!r}")
@@ -92,12 +91,12 @@ class CanaryRules:
         return replace(self, by_inode=by_inode)
 
 
-# E59: longest allowed canary label. 40 is a chosen limit, unverified.
+# longest allowed canary label. 40 is a chosen limit, unverified.
 MAX_LABEL_CHARS = 40
 
 
 def kernel_dev(st_dev: int) -> int:
-    """Convert ``os.stat().st_dev`` to the device number Tracee reports (E56).
+    """Convert ``os.stat().st_dev`` to the device number Tracee reports.
 
     Why: Python/glibc packs a device number one way, the kernel (and so Tracee) another:
     ``(major << 20) | minor``. Feed every ``st_dev`` through this before ``with_inode``.
@@ -133,7 +132,7 @@ def _load_manifest_entries(manifest_path: Path) -> list[tuple[str, str, int, int
 
     ``is_file()`` sits inside the ``try``: Python 3.11 swallows only ENOENT, ENOTDIR, EBADF and
     ELOOP there, so an unreadable state dir (EACCES) would otherwise crash sensor start
-    (t42-rev2 review section 1; CPython pathlib ``_IGNORED_ERRNOS``, checked in 3.11 source).
+    (CPython 3.11 pathlib ``_IGNORED_ERRNOS``).
     """
     try:
         if not manifest_path.is_file():
@@ -160,7 +159,7 @@ def _apply_manifest(
     manifest_path: Path,
     stat: Callable[[str | Path], os.stat_result],
 ) -> tuple[dict[str, str], dict[tuple[int, int], str]]:
-    """Filter ``configured_by_path`` to planted decoys whose inode still matches (E112)."""
+    """Filter ``configured_by_path`` to planted decoys whose inode still matches."""
     configured_labels = set(configured_by_path.values())
     planted_by_path: dict[str, str] = {}
     planted_by_inode: dict[tuple[int, int], str] = {}
@@ -198,7 +197,7 @@ def load_canary_rules(
 
     Uses ``config.config_path`` so one ``LOCARD_CONFIG`` environment variable controls
     every rule file (for example in the Docker image). When ``manifest_path`` is given (live
-    sensor mode, E112), only decoys recorded in the manifest whose ``(dev, inode)`` still
+    sensor mode), only decoys recorded in the manifest whose ``(dev, inode)`` still
     match ``stat`` are watched; if the manifest is missing or corrupt, a warning is logged
     and no decoys are active (never falls back to configured paths). ``manifest_path=None``
     keeps replay behaviour (all configured paths).
@@ -210,7 +209,7 @@ def load_canary_rules(
 
     by_path: dict[str, str] = {}
     for entry in data.get("canary", []):
-        # E34 / E59: the label is what gets sent, so it must not be (part of) a path or too long.
+        # the label is what gets sent, so it must not be (part of) a path or too long.
         label = validate_label(entry["label"], max_len=MAX_LABEL_CHARS, context=f"{path}: canary label")
         if label in by_path.values():
             raise ValueError(f"{path}: canary label {label!r} is used twice")
@@ -251,7 +250,7 @@ class CanaryWatch:
     ) -> None:
         self._rules = rules
         self._tree = tree
-        self._root_of = root_of  # T9's Enrollment.root_of; None = not enrolled
+        self._root_of = root_of  # Enrollment.root_of callback; None = not enrolled
         # (label, root or process key) -> time of the last Touch we returned for it
         self._last_touch_ns: dict[tuple[str, ProcKey], int] = {}
 
@@ -266,12 +265,12 @@ class CanaryWatch:
             return None
 
         root = self._root_of(node.key)
-        # E40: allowlisted tools may touch canaries, but only outside enrolled trees.
+        # allowlisted tools may touch canaries, but only outside enrolled trees.
         if root is None and node.identity in self._rules.allow:
             log.debug("canary %s opened by allowlisted %s", label, node.identity)
             return None
 
-        # Dedupe per enrolled root, or per process when not enrolled (T10 card).
+        # Dedupe per enrolled root, or per process when not enrolled.
         dedupe_key = (label, root if root is not None else node.key)
         last = self._last_touch_ns.get(dedupe_key)
         if last is not None and ev.ts_ns - last < self._rules.dedupe_s * NS_PER_SECOND:
@@ -287,7 +286,7 @@ class CanaryWatch:
         )
 
     def forget(self, root: ProcKey) -> None:
-        """Drop per-root dedupe state on prune, or carry it over on merge (E95)."""
+        """Drop per-root dedupe state on prune, or carry it over on merge."""
         new_root = self._root_of(root)
         is_merge = new_root is not None and new_root != root
         for key, ts_ns in [(k, v) for k, v in self._last_touch_ns.items() if k[1] == root]:

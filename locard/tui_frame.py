@@ -29,13 +29,13 @@ from locard.snapshot import (
     Snapshot,
 )
 
-# L1 bounds the bytes processed per frame, including the newline.
+# Maximum bytes processed per frame, including the newline.
 MAX_LINE_BYTES = 1_048_576
-# L1 bounds the number of process trees sent per tick.
+# Maximum number of process trees sent per tick.
 MAX_ROOTS = 64
-# L1 bounds the number of new payloads sent per tick.
+# Maximum number of new payloads sent per tick.
 MAX_PAYLOADS = 256
-# L5 adds the required activity field to each root.
+# Protocol version 2 adds the required activity field to each root.
 FRAME_VERSION = 2
 
 

@@ -1,14 +1,14 @@
-"""Pure statistical primitives for the sensor's anomaly detectors (T23, E78).
+"""Pure statistical primitives for the sensor's anomaly detectors.
 
 What: provides stateless functions for median, median absolute deviation (MAD),
 clipped robust z-score, and one-sided CUSUM step.
 
 Why it is built this way:
-- **Standard library only (E8).** No numpy or scipy dependency in ``locard/``.
+- **Standard library only.** No numpy or scipy dependency in ``locard/``.
 - **Pure functions.** Keeping statistics stateless makes every step easy to test
   in isolation and easy to explain: baseline ``median`` and ``mad`` are fitted
-  offline on non-agent trees (E25, E42) and never updated on the tree being scored.
-- **Scale floor for counts (E78).** Non-agent trees usually start 0 processes per
+  offline on non-agent trees and never updated on the tree being scored.
+- **Scale floor for counts.** Non-agent trees usually start 0 processes per
   window, giving MAD = 0; ``sigma_min`` prevents division by zero without adding
   an arbitrary smoothing magic number (``sigma_min = 1`` process for counts).
 """

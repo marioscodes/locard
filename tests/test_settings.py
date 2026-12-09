@@ -17,13 +17,10 @@ def _load_settings(*args: Any, **kwargs: Any) -> Any:
 def test_settings_defaults() -> None:
     settings = _load_settings([], {}, None)
 
-    assert settings.server_url == "http://server:8080"
     assert settings.reorder_ms == 100
-    assert settings.http_timeout_s == 2.0
     assert settings.tick_s == 1.0
-    assert settings.heartbeat_s == 30
     assert settings.prune_grace_s == 60
-    assert settings.dry_run is False
+    assert settings.dry_run is True
     assert settings.config_dir is None
     assert settings.input_path is None
     assert isinstance(settings.state_dir, Path)
@@ -32,13 +29,13 @@ def test_settings_defaults() -> None:
 
 def test_settings_precedence(tmp_path: Path) -> None:
     cfg = tmp_path / "sensor.toml"
-    cfg.write_text('server_url = "http://from-file:8080"\n', encoding="utf-8")
-    env = {"LOCARD_SERVER_URL": "http://from-env:8080"}
-    argv = ["--server-url", "http://from-cli:8080"]
+    cfg.write_text("reorder_ms = 250\n", encoding="utf-8")
+    env = {"LOCARD_REORDER_MS": "500"}
+    argv = ["--reorder-ms", "750"]
 
-    assert _load_settings(argv, env, cfg).server_url == "http://from-cli:8080"
-    assert _load_settings([], env, cfg).server_url == "http://from-env:8080"
-    assert _load_settings([], {}, cfg).server_url == "http://from-file:8080"
+    assert _load_settings(argv, env, cfg).reorder_ms == 750
+    assert _load_settings([], env, cfg).reorder_ms == 500
+    assert _load_settings([], {}, cfg).reorder_ms == 250
 
 
 def test_settings_rejects_unknown_source(capsys: pytest.CaptureFixture[str]) -> None:

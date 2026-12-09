@@ -97,18 +97,6 @@ def _screen_text(app) -> str:
     return "\n".join(parts)
 
 
-def _shown(app, selector: str) -> bool:
-    return any(w.display and w.region.width > 0 and w.region.height > 0 for w in app.query(selector))
-
-
-def _meter_line(text: str) -> str:
-    return next(ln for ln in text.splitlines() if "│" in ln or "┿" in ln)
-
-
-def _agents_row(app, needle: str) -> int:
-    return next(i for i, line in enumerate(_view(app, "#agents").splitlines()) if needle in line)
-
-
 # ---------------------------------------------------------------- async & polling helpers
 
 
@@ -288,88 +276,6 @@ def _main_code(argv: list[str], monkeypatch) -> int:
 # ---------------------------------------------------------------- replay & P9/P10/golden helpers
 
 
-def _reference_at(path: Path, now_ns: int):
-    """Independent replay through ``locard.replaying``; its snapshot at ``now_ns``.
-
-    ``iter_replay`` processes an item before yielding it, so first count the items with
-    ``ts <= now_ns`` (throw-away pipeline), then replay exactly that many on a fresh one.
-    """
-    count = sum(1 for ts, _e, _p in iter_replay(replay(path), replay_pipeline()) if ts <= now_ns)
-    pipeline = replay_pipeline()
-    for index, _item in enumerate(iter_replay(replay(path), pipeline), start=1):
-        if index == count:
-            break
-    return pipeline.snapshot(now_ns)
-
-
-def _p9_root(total: float, threshold: float = 20.0, *, loop=None, evidence=None) -> RootSnapshot:
-    if evidence is None:
-        evidence = (Evidence("sensitive_files", total, "customer export"),) if total > 0 else ()
-    return RootSnapshot(
-        key=ProcKey(100, 1),
-        identity="claude",
-        chain=(),
-        ai_tool="claude",
-        total_bits=total,
-        threshold_bits=threshold,
-        evidence=tuple(evidence),
-        loop=loop,
-        nodes=(),
-    )
-
-
-def _p9_loop(s: float = 3.2, h: float = 8.0) -> LoopState:
-    return LoopState(s=s, h=h, window_count=3, last_alarm_s=None, last_alarm_ns=None)
-
-
-def _p9_render(fn) -> str:
-    """Run ``fn(widget) -> Text`` on a mounted Palette (so TCSS colours resolve) at SIZE."""
-    pytest.importorskip("textual")
-    from textual.app import App
-
-    from locard.tui.views import Palette
-
-    out: list[str] = []
-
-    class Harness(App[None]):
-        CSS_PATH = str(EDR_ROOT / "locard" / "tui" / "tui.tcss")
-
-        def compose(self):
-            yield Palette(id="evidence")
-
-    async def scenario():
-        app = Harness()
-        async with app.run_test(size=SIZE) as pilot:
-            await pilot.pause(0.1)
-            out.append(fn(app.query_one("#evidence")).plain)
-
-    _run(scenario)
-    return out[0]
-
-
-@functools.cache
-def _freeze_customer_export_config() -> Path:
-    """Copy of shipped config with freeze = true on customer export for replay-freeze UI tests."""
-    tmp = tempfile.TemporaryDirectory(prefix="locard-tui-freeze-cfg-")
-    atexit.register(tmp.cleanup)
-    cfg = Path(tmp.name) / "config"
-    shutil.copytree(EDR_ROOT / "config", cfg)
-    sens = cfg / "sensitive.toml"
-    text = sens.read_text(encoding="utf-8")
-    target = '[sensitive."customer export"]\npaths = ["**/customers*.csv"]\ntier = 2\nfreeze = false'
-    assert target in text
-    sens.write_text(
-        text.replace(target, target.replace("freeze = false", "freeze = true"), 1),
-        encoding="utf-8",
-    )
-    return cfg
-
-
-def _p10_freeze_app(App, **kwargs):
-    kwargs.setdefault("config_dir", _freeze_customer_export_config())
-    return App(GIF_SAMPLE, speed=None, freeze=True, **kwargs)
-
-
 def _normalised(parts: dict[str, str]) -> str:
     body = "\n".join(f"== {name}\n{text}" for name, text in parts.items()) + "\n"
     return re.sub(rf"(?m)^(Evidence +)[{SPARK}]+", r"\1<spark>", body)
@@ -378,98 +284,7 @@ def _normalised(parts: dict[str, str]) -> str:
 # ---------------------------------------------------------------- interactive replay helpers
 
 
-def _replay(**kwargs):
-    if kwargs.get("freeze") and "config_dir" not in kwargs:
-        kwargs["config_dir"] = _freeze_customer_export_config()
-    return _app_class()(GIF_SAMPLE, speed=kwargs.pop("speed", FROZEN), **kwargs)
-
-
-async def _started(pilot, app) -> None:
-    await _wait_until(
-        pilot,
-        lambda: app.replay_clock_ns is not None and app.snapshot_ns == app.replay_clock_ns,
-        "replay started",
-    )
-
-
-async def _moved(pilot, app, before: int, *, forward: bool) -> None:
-    """Wait until a seek has landed: the clock moved and the snapshot caught up with it."""
-
-    def landed() -> bool:
-        clock = app.replay_clock_ns
-        return (
-            clock is not None
-            and (clock > before if forward else clock < before)
-            and app.snapshot_ns == clock
-        )
-
-    await _wait_until(pilot, landed, "seek to land")
-
-
-async def _to_the_end(pilot, app) -> None:
-    """Two ``right`` presses, waiting for the first to land, then the clamp at the end."""
-    start = app.replay_clock_ns
-    await pilot.press("right")
-    await _moved(pilot, app, start, forward=True)
-    await pilot.press("right")
-    await _wait_until(pilot, lambda: app.finished and app.snapshot_ns == app.replay_clock_ns, "the end")
-
-
 # ---------------------------------------------------------------- fill & live builders
-
-
-def _tree(root_key: ProcKey, count: int) -> tuple[NodeSnapshot, ...]:
-    """A root plus ``count - 1`` descendants; node i hangs under node (i - 1) // 3."""
-    nodes = [NodeSnapshot(root_key, None, "claude")]
-    keys = [root_key]
-    for i in range(1, count):
-        key = ProcKey(20_000 + i, root_key.start_ns + i * 1_000_000)
-        keys.append(key)
-        nodes.append(NodeSnapshot(key, keys[(i - 1) // 3], f"child{i}"))
-    return tuple(nodes)
-
-
-def _fill_root(
-    total: float = 2.0,
-    *,
-    nodes: int = 5,
-    chain: tuple[str, ...] = ("claude",),
-    ai_tool: str | None = "Claude Code",
-    started_before_s: float = 5.0,
-    loop_s: float = 1.0,
-) -> RootSnapshot:
-    key = ProcKey(12616, T0 - int(started_before_s * NS))
-    return RootSnapshot(
-        key=key,
-        identity="claude",
-        chain=chain,
-        ai_tool=ai_tool,
-        total_bits=total,
-        threshold_bits=10.0,
-        evidence=(Evidence("sensitive_files", total, "customer export"),) if total else (),
-        loop=LoopState(s=loop_s, h=4.0, window_count=3, last_alarm_s=None, last_alarm_ns=None),
-        nodes=_tree(key, nodes),
-    )
-
-
-def _fill_frame(
-    root: RootSnapshot,
-    at_s: float = 0.0,
-    *,
-    events: int = 100,
-    enrolled: int = 1,
-    live: int = 1,
-    dropped_payloads: int = 0,
-) -> bytes:
-    snap = Snapshot(roots=(root,), events=events, enrolled_roots=enrolled, live_roots=live)
-    return encode_frame(
-        T0 + int(at_s * NS), snap, [], dropped_roots=0, dropped_payloads=dropped_payloads
-    )
-
-
-def _spark_len(text: str, pattern: re.Pattern[str]) -> int:
-    match = pattern.search(text)
-    return len(match.group(1)) if match else 0
 
 
 def _lroot(
@@ -531,49 +346,6 @@ async def _show(pilot, app, sensor, roots, at_s: float, payloads=()) -> None:
 
 
 # ---------------------------------------------------------------- scale & chart helpers
-
-
-def _levels(rows: list[str], column: int) -> int:
-    """Height of one column of a chart, in 1/8 cells (blank column = 0)."""
-    total = 0
-    for row in reversed(rows):  # bottom first
-        char = row[column]
-        if char == "█":
-            total += 8
-        elif char in SPARK:
-            return total + SPARK.index(char) + 1
-        else:
-            return total
-    return total
-
-
-def _over_time_label(text: str) -> tuple[int, str]:
-    """(row index, text) of the ``Over time`` label row, which carries no plot."""
-    lines = text.splitlines()
-    index = next(i for i, ln in enumerate(lines) if ln.startswith("Over time"))
-    return index, lines[index]
-
-
-def _over_time_block(text: str) -> list[str]:
-    """The plot rows (top first) of the one chart: the rows under the ``Over time`` label row."""
-    lines = text.splitlines()
-    top = _over_time_label(text)[0] + 1
-    end = next((i for i in range(top, len(lines)) if lines[i].startswith("Launched")), len(lines))
-    while end > top and not lines[end - 1].strip():
-        end -= 1
-    return lines[top:end]
-
-
-def _plot_width(text: str) -> int:
-    """The plot is exactly as wide as the meter."""
-    return _cell_len(_meter_line(text))
-
-
-def _threshold_row(block: list[str], width: int) -> int:
-    """Index (top first) of the one plot row that carries the threshold label."""
-    rows = [i for i, row in enumerate(block) if "┄" in row[width:]]
-    assert len(rows) == 1, block
-    return rows[0]
 
 
 def _rendered_lines_fit(app) -> None:

@@ -1,23 +1,23 @@
-"""Canary lifecycle administration: plant, list, and remove decoy files (T42, E112).
+"""Canary lifecycle administration: plant, list, and remove decoy files.
 
 What: manages decoy canary files configured in ``canaries.toml`` and tracks every
 planted file in ``<state_dir>/canaries.json`` (``plant``, ``list``, ``remove``).
 
 Why it is built this way:
-- **Manifest tracks ownership (E112).** Recording path, label, user, kernel dev,
+- **Manifest tracks ownership.** Recording path, label, user, kernel dev,
   inode, SHA-256, and timestamp lets the sensor alarm only on decoys we actually
   planted, and lets ``remove`` delete only untouched decoys.
-- **Never clobber user files (E40).** ``plant`` skips any path that already
+- **Never clobber user files.** ``plant`` skips any path that already
   exists on disk, and ``remove`` refuses to delete a file whose inode or SHA-256
   no longer matches the manifest.
 - **Atomic manifest updates.** Writing to a sibling temp file, fsyncing, and
   replacing prevents a truncated ``canaries.json`` on crash.
-- **A corrupt manifest stops ``plant`` and ``remove`` (t42-rev2 A1).** Treating it as empty
+- **A corrupt manifest stops ``plant`` and ``remove``.** Treating it as empty
   would overwrite it and forget real decoys on disk, so they could never be removed. Only
   ``list`` (read-only) and the sensor treat it as empty, with a warning.
-- **Record what was planted even when planting fails (t42-rev2 A2).** The manifest is written
+- **Record what was planted even when planting fails.** The manifest is written
   in a ``finally`` after the planting loop, so decoys planted before an error stay recorded.
-- **Standard library only (E8).** No third-party dependencies so ``dev/vm/plant-canaries.sh``
+- **Standard library only.** No third-party dependencies so ``dev/vm/plant-canaries.sh``
   can wrap ``python3 -m locard canaries plant`` directly.
 """
 
@@ -42,21 +42,21 @@ from locard.canary import kernel_dev, parse_manifest
 from locard.config import config_path
 from locard.settings import CANARY_MANIFEST_FILENAME, DEFAULT_STATE_DIR, ENV_PREFIX
 
-# Manifest filename inside state_dir (T42 card, E112); one definition, in settings.py (E125).
+# Manifest filename inside state_dir; defined once in settings.py.
 MANIFEST_FILENAME = CANARY_MANIFEST_FILENAME
 
 # Env var matching settings.py convention (ENV_PREFIX + "STATE_DIR").
 STATE_DIR_ENV = f"{ENV_PREFIX}STATE_DIR"
 
-# File and directory permissions from dev/vm/plant-canaries.sh (T35, E40).
+# File and directory permissions from dev/vm/plant-canaries.sh.
 DECOY_MODE = 0o600
 DIR_MODE = 0o700
 
-# Mode 0644 (T42 fix round, E112): manifest holds paths and SHA-256 of fake content
+# Mode 0644: manifest holds paths and SHA-256 of fake content
 # (no secrets), so a non-root sensor process must be able to read it.
 MANIFEST_MODE = 0o644
 
-# Obviously fake decoy contents per canary label from dev/vm/plant-canaries.sh (T35, E40);
+# Obviously fake decoy contents per canary label from dev/vm/plant-canaries.sh;
 # never real secrets.
 _DECOY_CONTENT: dict[str, str] = {
     "aws_credentials_backup": (
@@ -133,7 +133,7 @@ def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
     """Return manifest entries; ``[]`` if there is no manifest.
 
     Raises ``CorruptManifestError`` (one-line reason) for an unreadable or malformed file, so
-    each command decides: ``list`` warns and shows nothing, ``plant``/``remove`` refuse (A1).
+    each command decides: ``list`` warns and shows nothing, while ``plant`` and ``remove`` refuse.
     """
     try:
         if not manifest_path.is_file():
@@ -145,7 +145,7 @@ def _load_manifest(manifest_path: Path) -> list[dict[str, Any]]:
 
 
 def _refuse_corrupt(command: str, manifest_path: Path, exc: CorruptManifestError, action: str) -> int:
-    """Print the single A1 refusal line (names the manifest) and return exit code 1."""
+    """Print a single-line refusal naming the corrupt manifest and return exit code 1."""
     reason = " ".join(str(exc).split())  # keep the message on one line
     print(
         f"canaries {command}: warning: {manifest_path} is corrupt ({reason}); "
@@ -211,7 +211,7 @@ def _plant_for_users(
     """Plant decoys for ``users``, appending each one to ``manifest_entries`` as soon as it exists.
 
     Mutating the caller's list (instead of returning a new one) means a decoy is recorded even
-    if a later decoy raises (t42-rev2 A2); the caller writes the manifest in a ``finally``.
+    if a later decoy raises; the caller writes the manifest in a ``finally``.
     """
     known_paths = {e["path"] for e in manifest_entries}
     for user in users:
@@ -323,7 +323,7 @@ def plant_canaries(
         print(f"canaries plant: failed: {exc}", file=sys.stderr)
         rc = 1
     finally:
-        # A2: record whatever is already on disk, even after a failure part-way through.
+        # Record whatever is already on disk, even after a failure part-way through.
         if manifest_entries != before or not manifest_path.exists():
             try:
                 _write_manifest_atomic(manifest_path, manifest_entries)

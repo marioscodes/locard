@@ -1,10 +1,10 @@
-"""Shared path-normalisation, home-relative and label validation helpers (D2)."""
+"""Shared path-normalisation, home-relative and label validation helpers."""
 
 from __future__ import annotations
 
 import posixpath
 
-# Where Linux keeps users' home directories: /home/<user> for normal users, /root for root (E58).
+# Where Linux keeps users' home directories: /home/<user> for normal users, /root for root.
 _HOME_PARENT = "/home/"
 _ROOT_HOME = "/root/"
 
@@ -19,7 +19,7 @@ def normalize_path(path: str) -> str:
 
 
 def as_home_path(path: str) -> str | None:
-    """Turn ``/home/<user>/rest`` or ``/root/rest`` into ``~/rest``, else None (E58)."""
+    """Turn ``/home/<user>/rest`` or ``/root/rest`` into ``~/rest``, else None."""
     if path.startswith(_HOME_PARENT):
         parts = path[len(_HOME_PARENT):].split("/", 1)
         if len(parts) == 2 and parts[0] and parts[1]:
@@ -42,7 +42,7 @@ def validate_home_relative(raw: str, *, context: str = "path") -> str:
 
 
 def validate_label(label: object, *, max_len: int | None = None, context: str = "label") -> str:
-    """Validate that ``label`` is a non-empty string with no ``/`` (E34) and optional max length."""
+    """Validate that ``label`` is a non-empty string with no ``/`` and optional max length."""
     if not isinstance(label, str) or not label or "/" in label:
         raise ValueError(f"{context} {label!r} must be non-empty and contain no '/'")
     if max_len is not None and len(label) > max_len:

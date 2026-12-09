@@ -10,7 +10,7 @@ Interface these tests assume:
   event's time crosses (event ``None``, ``ts_ns`` the tick time, payloads of ``pipeline.tick``);
   then one item for the event (its ``ts_ns``, the event, payloads of ``pipeline.feed``); after
   the last event one final tick item at the last event's time. No events: yields nothing.
-- The committed sample ``eval/edr/samples/claude-gif-sample.ndjson`` (+ ``.meta.json``).
+- The committed sample ``demo/samples/claude-gif-sample.ndjson`` (+ ``.meta.json``).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from locard.reader import replay
 from locard.replaying import iter_replay, replay_pipeline
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
-SAMPLES = EDR_ROOT / "eval" / "samples"
+SAMPLES = EDR_ROOT / "demo" / "samples"
 GIF_SAMPLE = SAMPLES / "claude-gif-sample.ndjson"
 TAINT_SAMPLE = SAMPLES / "claude-taint-sample.ndjson"
 

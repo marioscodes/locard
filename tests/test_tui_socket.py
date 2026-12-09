@@ -44,7 +44,6 @@ from typing import Any
 
 import pytest
 
-from locard.client import EventQueue
 from locard.events import AnyEvent, ProcKey
 from locard.pipeline import Pipeline
 from locard.snapshot import RootSnapshot, Snapshot
@@ -54,7 +53,6 @@ from tests._support import (
     CANARY_PATH,
     EDR_ROOT,
     SAMPLE,
-    FakeClient,
     FakeClock,
     make_settings as _make_settings,
     timed_source as _timed_source,
@@ -423,8 +421,6 @@ def _run_with_tui(
         _make_settings(tmp_path, dry_run=True),
         source_for(clock),
         factory,
-        FakeClient(clock=clock),
-        EventQueue(),
         clock=clock,
         stop=lambda: False,
         tui=srv,
@@ -812,8 +808,6 @@ def _run_plain(tmp_path: Path, source_for: Callable[[FakeClock], Iterator[AnyEve
         _make_settings(tmp_path, dry_run=True),
         source_for(clock),
         lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
-        FakeClient(clock=clock),
-        EventQueue(),
         clock=clock,
         stop=lambda: False,
     )
@@ -940,8 +934,6 @@ def test_run_with_tui_none_prints_the_same_payloads_as_run_without_the_argument(
             _make_settings(tmp_path, dry_run=True),
             _claude_then_canaries(clock, 4, 0.15),
             lambda aid: Pipeline(agent_id=aid, policy_version=lambda: 1),
-            FakeClient(clock=clock),
-            EventQueue(),
             clock=clock,
             stop=lambda: False,
             **extra,
