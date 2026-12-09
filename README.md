@@ -9,7 +9,7 @@
 [![python](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![eBPF sensor](https://img.shields.io/badge/eBPF%20sensor-scaffold-lightgrey.svg)](sensor/)
 
-[What it detects](#what-it-detects) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Evaluation](#evaluation) · [Roadmap](#roadmap)
+[What it detects](#what-it-detects) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Evaluation](#evaluation) · [Limitations](#limitations) · [Roadmap](#roadmap)
 
 </div>
 
@@ -107,6 +107,15 @@ Evaluated on **held-out recordings, scored once** with pre-registered configs fr
 | Local-model `aider` (`llama-server` outside tree) | **0 / 10** (model loaded by external systemd service) |
 | Fixed-loop AI scripts (non-agent) | **17 / 24** false alarms (identical ask → act → ask cadence) |
 | `/proc` polling mode | Not formally scored (can miss short-lived activity between polls) |
+
+## Limitations
+
+- **Enrollment depends on knowing the vendor.** Only process trees with a known AI signal are scored: a listed domain, key name, client config, or model file. An agent that uses an unlisted endpoint is never scored.
+- **It cannot tell who chose the commands.** Fixed-command AI scripts alarmed on 17 of 24 runs.
+- **A model served outside the agent's process tree is not linked to the agent**, for example a systemd `llama-server` (local-model aider: 0 of 10).
+- **`/proc` mode can miss short-lived processes.** inotify reports no PID, so file access is attributed to the container, not to a process.
+- **The evaluation cannot be reproduced from this repository alone.** The recordings are private and the harness lives only in the archive tag. It used one VM setup and small groups, and 64 of the 174 held-out recordings were seen early by mistake. Details: [`docs/evaluation.md`](docs/evaluation.md).
+- **A root attacker on the host can blind or stop the sensor.**
 
 ---
 

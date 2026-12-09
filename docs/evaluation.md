@@ -2,6 +2,8 @@
 
 Held-out evaluation of the vendor-aware configuration, scored in November 2026. The evaluation harness, frozen configs, and the commits cited below live in the history of the `archive/v0.1-eval-harness` tag.
 
+Locard is built with AI assistance (see [AGENTS.md](../AGENTS.md)): an AI assistant acted as development advisor, and other models (Codex, Gemini) proposed and reviewed some rules. Where that affected the evaluation, it is stated below.
+
 ## Results (held-out, scored once; see the exposure note below)
 
 We split by whole recording session, pre-registered the ship rule, and froze the configs before formal scoring of the held-out sessions. Before scoring, 64 of the 174 held-out recordings were replayed by the test suite by mistake (see **Honesty notes**); no pre-registered choice depended on them.
@@ -81,14 +83,14 @@ Everything above detects agents partly through known AI domains and key names. A
 | Rule (locked) | Codex, complete runs | aider, local model | Fixed AI scripts, false alarms | Benign incl. real VS Code (2.96 h) |
 |---|---|---|---|---|
 | Shipped config (vendor-aware, for comparison) | 23/23 | 0/10 | 8/12 | 0/30 |
-| Initial vendor-blind candidate (Codex study, locked 18 Nov 22:26 UTC) | 23/23 (85.7%-100%) | 1/10 | 0/12 with its veto | 0/30 |
-| Revised candidate (Gemini study, locked 19 Nov 10:04 UTC) | 23/23 (85.7%-100%) | 9/10 (59.6%-98.2%), median 5.6 s | 0/12 with its veto | 0/30 |
+| Initial vendor-blind candidate (rule proposed by Codex, locked 18 Nov 22:26 UTC) | 23/23 (85.7%-100%) | 1/10 | 0/12 with its veto | 0/30 |
+| Revised candidate (rule proposed by Gemini, locked 19 Nov 10:04 UTC) | 23/23 (85.7%-100%) | 9/10 (59.6%-98.2%), median 5.6 s | 0/12 with its veto | 0/30 |
 
-What this suggests: behaviour alone matched the vendor-aware config on Codex, and the veto removed every false alarm on AI-assisted fixed scripts in two independent rounds (round 1: 17 -> 0 of 24). Limits: one VM population and small groups; the runs are not independent (shared task families), so the intervals are optimistic; no Haiku or Copilot in round 2. **Disclosure:** the prompt for the revised candidate mentioned that aider "rarely reaches agent_detected", which the advisor partly knew from the initial candidate's round-2 score, so its aider rule was not designed fully blind.
+What this suggests: behaviour alone matched the vendor-aware config on Codex, and the veto removed every false alarm on AI-assisted fixed scripts in two independent rounds (round 1: 17 -> 0 of 24). Limits: one VM population and small groups; the runs are not independent (shared task families), so the intervals are optimistic; no Haiku or Copilot in round 2. **Disclosure:** the prompt for the revised candidate mentioned that aider "rarely reaches agent_detected", which the AI development advisor partly knew from the initial candidate's round-2 score, so its aider rule was not designed fully blind.
 
 ## Honesty notes
 
-- **Held-out exposure.** The advisor put 64 held-out recordings (including fixed-command AI scripts and scripted developer desktop sessions) in the directory used by the test suite. Before formal scoring, tests replayed them with the repo config and printed fixed-command AI script findings. This exposed some detector behaviour early. The threshold choices and ship rule were pre-registered, and the lineage fitting rule and inputs were fixed before fitting. The decision log records that no pending choice depended on this exposure. The recordings were moved out of the test directory, and since commit `4c42016` the tests skip held-out runs.
+- **Held-out exposure.** The AI development advisor put 64 held-out recordings (including fixed-command AI scripts and scripted developer desktop sessions) in the directory used by the test suite. Before formal scoring, tests replayed them with the repo config and printed fixed-command AI script findings. This exposed some detector behaviour early. The threshold choices and ship rule were pre-registered, and the lineage fitting rule and inputs were fixed before fitting. The decision log records that no pending choice depended on this exposure. The recordings were moved out of the test directory, and since commit `4c42016` the tests skip held-out runs.
 - **Scores of record.** Run 1 compared the primary and fallback. Runs 2 and 2b evaluated the frozen fallback variants on the same sessions, with 2b supplying the omitted vendor-only baseline. Run 3 was exploratory and supplies no figures here.
 - **Sample size.** These are small cohorts, especially the adversarial runs and private desktop sessions. Zero observed alarms still allow the rates shown by the upper bounds.
 
