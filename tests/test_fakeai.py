@@ -1,4 +1,4 @@
-"""Tests for tools.fakeai (T11c: fake AI endpoint and DNS config renderers)."""
+"""Tests for demo.fakeai (mock AI endpoint and DNS config renderers)."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from tools.fakeai import load_domains, make_server, render_dnsmasq, render_resolved_dropin
+from demo.fakeai import load_domains, make_server, render_dnsmasq, render_resolved_dropin
 
 EDR_ROOT = Path(__file__).resolve().parents[1]
 DOMAINS_PATH = EDR_ROOT / "config" / "ai_domains.toml"
-RESPONSES_DIR = EDR_ROOT / "tools" / "fakeai_responses"
+RESPONSES_DIR = EDR_ROOT / "demo" / "fakeai_responses"
 
 SAMPLE_DOMAINS = {
     "api.openai.com": "127.10.0.1",

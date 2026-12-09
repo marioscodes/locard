@@ -1,4 +1,4 @@
-"""Tests for K1 observe-only BPF helper-allowlist and section gate (tools/check_bpf_helpers.py).
+"""Tests for K1 observe-only BPF helper-allowlist and section gate (sensor/scripts/check_bpf_helpers.py).
 
 Card: planning/K1-sensor-scaffold.md (items 1-6, hardened after Codex + Claude review).
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CHECKER = REPO_ROOT / "tools" / "check_bpf_helpers.py"
+CHECKER = REPO_ROOT / "sensor" / "scripts" / "check_bpf_helpers.py"
 NOOP_BPF_C = REPO_ROOT / "sensor" / "bpf" / "noop.bpf.c"
 
 # ELF64 constants (from ELF64 spec / linux/elf.h; sure: verified).

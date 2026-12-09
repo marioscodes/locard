@@ -1,6 +1,6 @@
 # AI API domains -> fake address in the dev VM.
 #
-# Read by tools/fakeai.py (load_domains) and, through it, by dev/vm/fakeai-setup.sh, which
+# Read by demo/fakeai.py (load_domains) and locard/enroll.py.
 # renders the dnsmasq config, the systemd-resolved drop-in and the certificate's names from it.
 # Also read by locard/enroll.py (enrollment, taint destinations, ai_tool vendor).
 #
@@ -62,7 +62,7 @@ source = "Known agy (Cloud Code) endpoint sibling of daily-cloudcode-pa and aico
 # agent team's catalogued "Mock AI"). Deliberately not in the server catalog: it plays the unlisted AI
 # service a terminal agent talks to, so the dashboard shows it as shadow AI.
 vendor = "Demo LLM API"
-source = "Docker Compose mock AI service (plain HTTP on port 443 via tools/fakeai.py) for the demo stack"
+source = "Docker Compose mock AI service (plain HTTP on port 443 via demo/fakeai.py) for the demo stack"
 
 # Synced from config/ai_domains.toml: chatgpt.com and the Copilot
 # endpoints were missing from this overlay, so the ebpf demo could not enroll real Codex/Copilot by domain.

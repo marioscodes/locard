@@ -16,7 +16,7 @@ Why it is built this way:
      while the parent holds the AI connection; an MCP server is also a child in the same tree.
   Matching across the whole enrolled tree covers both without pipe or IPC tracking.
 * **Why "holds a connection" means "connected and not exited".** Tracee has no socket-close
-  event in ``edr/tracee/policy.yaml``. Because real agents keep one HTTP/2 connection open for
+  event in ``config/tracee/policy.yaml``. Because real agents keep one HTTP/2 connection open for
   the whole session, a process in the tree that connected to an AI domain and has not yet had
   a whole-process exit (``Exit.process_exit=True``) is treated as still holding that
   connection.

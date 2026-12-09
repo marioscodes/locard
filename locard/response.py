@@ -68,7 +68,7 @@ from locard._procfs import (
 from locard.config import config_path, read_sourced_table
 from locard.enroll import Enrollment
 from locard.events import ProcKey
-from locard.report import NS_PER_MILLISECOND as NS_PER_MS, NS_PER_SECOND
+from locard.report import NS_PER_MILLISECOND as NS_PER_MS
 from locard.tree import ProcessTree
 
 log = logging.getLogger(__name__)

@@ -26,6 +26,7 @@ Why it is built this way:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import json
 import logging
 import math

@@ -36,7 +36,7 @@ Named after Edmond Locard's exchange principle (*every contact leaves a trace*),
 
 <p align="center"><img src="docs/assets/pipeline.svg" alt="Three sources (Tracee eBPF, /proc polling, a recording) feed one replayable pipeline: process tree, enrollment (only trees with an AI signal are scored), detectors, fusion in bits. Findings become NDJSON events on stdout or the local TUI; a canary or sensitive exposure trigger can optionally freeze the agent." width="100%"></p>
 
-- **Collection (`locard/` + `sensor/`):** Tracee eBPF, `/proc` + inotify polling, and recorded NDJSON traces all feed the same typed event stream. A custom observe-only eBPF collector ([`sensor/`](sensor/)) in CO-RE C + static Go (`cilium/ebpf`) is being built alongside it, enforced at the ELF64 bytecode level by [`tools/check_bpf_helpers.py`](tools/check_bpf_helpers.py) (banning enforcement helpers and LSM hooks).
+- **Collection (`locard/` + `sensor/`):** Tracee eBPF, `/proc` + inotify polling, and recorded NDJSON traces all feed the same typed event stream. A custom observe-only eBPF collector ([`sensor/`](sensor/)) in CO-RE C + static Go (`cilium/ebpf`) is being built alongside it, enforced at the ELF64 bytecode level by [`sensor/scripts/check_bpf_helpers.py`](sensor/scripts/check_bpf_helpers.py) (banning enforcement helpers and LSM hooks).
 - **Process tree:** Tracks processes by `(pid, start_time)` to survive PID reuse, records parentage at `fork`, and updates identities on `execve` (`node:claude`, `python3:pytest`).
 - **Enrollment:** Only trees showing an AI signal (connection to a known AI domain, AI tool config, local model file, or listed AI API key name in `/proc` mode) are scored.
 - **Fusion:** Detector findings add bits to a per-tree ledger with a 10-minute half-life; `agent_detected` fires at 10 bits ([`fusion.toml`](config/fusion.toml)). Canary touches and sensitive-file exposures report immediately.
@@ -114,15 +114,16 @@ Evaluated on **held-out recordings, scored once** with pre-registered configs fr
 
 ```text
 locard/     Python detection pipeline, detectors, sources, and Textual TUI (core is stdlib-only)
-sensor/     Custom observe-only eBPF collector (CO-RE C + static Go loader)
-config/     TOML rules (agent loop, sensitive files, canaries, fusion, identities)
+sensor/     Custom observe-only eBPF collector (CO-RE C, static Go loader, and ELF64 helper verifier)
+config/     TOML rules (agent loop, sensitive files, canaries, fusion, identities) and Tracee policy
 schema/     JSON Schemas (draft 2020-12) for detection events and local eBPF records
-tools/      ELF64 observe-only BPF helper verifier and demo mock AI server
-demo/       Docker Compose overlays, agent-sim container, and sample recordings
-tracee/     Tracee eBPF policy
+demo/       Docker Compose overlays, mock AI server, agent-sim container, and sample recordings
 docs/       Usage guide, code map, and visual assets
 tests/      Pytest suite
+.github/    CI workflows, PR template, CODEOWNERS, and Dependabot config
 ```
+
+Root files include [`Makefile`](Makefile), [`Dockerfile`](Dockerfile), [`compose.yaml`](compose.yaml), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`SECURITY.md`](SECURITY.md).
 
 ## Engineering & Roadmap
 
@@ -135,4 +136,4 @@ Locard uses a role-separated, test-driven workflow ([`AGENTS.md`](AGENTS.md)) wi
 
 Locard began as the endpoint sensor for Sentinel — which placed 1st in the cybersecurity challenge and 3rd overall out of 80+ teams at the Netcompany Hackathon Athens 2026 ([team repository](https://github.com/Dit-Commit/panopticon)) — and continues as an independent open-source project by Marios Fragakis.
 
-Licensed under the [Apache License 2.0](LICENSE). Contributions require signing the [Individual Contributor License Agreement](CLA.md).
+Licensed under the [Apache License 2.0](LICENSE). Contributions are welcome under the [Developer Certificate of Origin](CONTRIBUTING.md#developer-certificate-of-origin-dco) (`git commit -s`). Security reports follow [`SECURITY.md`](SECURITY.md).

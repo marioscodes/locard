@@ -4,7 +4,7 @@
 What it does
 ------------
 Runs a loop like a terminal coding agent, with no AI deciding anything. Each turn it
-1. asks the model (an HTTPS request to an AI domain, answered by tools/fakeai.py),
+1. asks the model (an HTTPS request to an AI domain, answered by demo/fakeai.py),
 2. acts: runs a burst of tools (`cmds_per_turn_min..cmds_per_turn_max` commands as
    `bash -c <command>`, sleeping `cmd_gap_min_s..cmd_gap_max_s` between commands), or (on the
    plan's `read_turn`) reads a file,
@@ -74,7 +74,7 @@ DOMAINS_FILE = (
 )
 MCP_SERVER = HERE / "mcp_server.py"
 
-# Request shape: OpenAI chat completions (fakeai route, tools/fakeai_responses/routes.toml).
+# Request shape: OpenAI chat completions (fakeai route, demo/fakeai_responses/routes.toml).
 CHAT_PATH = "/v1/chat/completions"
 # Obviously fake key; the fake endpoint never checks it. Our own choice.
 FAKE_API_KEY = "fake-agent-sim-key"

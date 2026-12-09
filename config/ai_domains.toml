@@ -1,6 +1,6 @@
 # AI API domains -> fake address in the dev VM.
 #
-# Read by edr/tools/fakeai.py (load_domains) and, through it, by dev/vm/fakeai-setup.sh, which
+# Read by demo/fakeai.py (load_domains) and locard/enroll.py.
 # renders the dnsmasq config, the systemd-resolved drop-in and the certificate's names from it.
 # Also read by locard/enroll.py (enrollment, taint destinations, ai_tool vendor).
 #

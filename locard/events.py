@@ -1,6 +1,6 @@
 """The internal event type: what reader.py produces and tree.py and the detectors consume.
 
-One class per Tracee event we record (edr/tracee/policy.yaml). Every class shares the header
+One class per Tracee event we record (config/tracee/policy.yaml). Every class shares the header
 fields of `Event`. Field names are ours, not Tracee's, so the rest of the code doesn't depend on
 Tracee's JSON. All times are integer nanoseconds since 1970 (UTC), the unit Tracee uses.
 

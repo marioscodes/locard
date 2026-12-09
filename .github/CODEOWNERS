@@ -1,0 +1,9 @@
+# Core detection, schema, and eBPF paths require maintainer approval.
+/sensor/bpf/        @marioscodes
+/sensor/cmd/        @marioscodes
+/sensor/scripts/    @marioscodes
+/locard/detectors/  @marioscodes
+/locard/fusion.py   @marioscodes
+/locard/stats.py    @marioscodes
+/schema/            @marioscodes
+/.github/           @marioscodes

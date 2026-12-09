@@ -13,11 +13,9 @@ Interface these tests assume (from planning/L1-snapshot-codec.md):
 from __future__ import annotations
 
 import copy
-import dataclasses
 import json
 import random
 import time
-from pathlib import Path
 
 import pytest
 
@@ -26,7 +24,7 @@ from locard.events import ProcKey
 from locard.reader import replay
 from locard.replaying import iter_replay, replay_pipeline
 from locard.report import Evidence
-from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
+from locard.snapshot import NodeSnapshot, Snapshot
 from locard.tui_frame import (
     FRAME_VERSION,
     MAX_LINE_BYTES,
@@ -39,7 +37,6 @@ from locard.tui_frame import (
 )
 
 from tests._tui_support import (
-    EDR_ROOT,
     GIF_SAMPLE,
     T0 as T,
     codec_root as _root,

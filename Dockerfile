@@ -15,8 +15,8 @@ COPY config ./config
 COPY config ./demo/config
 COPY demo/config ./demo/config
 COPY demo/samples/claude-taint-sample.ndjson ./demo/replay/claude-taint-sample.ndjson
-COPY tools/fakeai.py ./tools/fakeai.py
-COPY tools/fakeai_responses ./tools/fakeai_responses
+COPY demo/fakeai.py ./demo/fakeai.py
+COPY demo/fakeai_responses ./demo/fakeai_responses
 
 # Standard library only: run directly from /app without installing third-party packages.
 ENV PYTHONPATH=/app \

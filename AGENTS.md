@@ -9,7 +9,7 @@ Locard detects autonomous AI agent activity on Linux using process starts, file 
 ```
 Tracee, locard-sensor (eBPF), /proc + inotify, or a recording
   → process tree → enrollment & detectors → fusion → event builder
-                                                      → dry-run stdout / TUI / server queue
+                                                      → stdout NDJSON / TUI
 ```
 
 See [docs/usage.md](docs/usage.md) for running the sensor, [docs/CODEMAP.md](docs/CODEMAP.md) for the module map, and [schema/](schema/) for the wire and local sensor schemas.
@@ -31,7 +31,7 @@ For eBPF programs under `sensor/bpf/`, every change is one hook per PR (~100–2
 - **Branches:** Work on a task branch. Never commit directly to `main`, push, or merge without maintainer approval.
 - **Privileged commands:** Never run `sudo`, `docker`, or `ssh` without explicit maintainer approval. Never read SSH keys, `.env` files, or tokens.
 - **Privacy:** Keep raw recordings out of git. Never put file contents, prompt text, or environment variable values from monitored processes on the wire. Report sensitive file hits by label and apply `wire_names.py` pseudonymisation to outgoing process names.
-- **Observe-only eBPF:** Programs under `sensor/bpf/` must pass `tools/check_bpf_helpers.py` (no enforcement helpers, no LSM hooks, `bpf_ktime_get_boot_ns` only).
+- **Observe-only eBPF:** Programs under `sensor/bpf/` must pass `sensor/scripts/check_bpf_helpers.py` (no enforcement helpers, no LSM hooks, `bpf_ktime_get_boot_ns` only).
 - **Dependencies:** Core `locard/` requires Python 3.11+ and uses the standard library only. `sensor/` builds as a static Go binary (`CGO_ENABLED=0`) with CO-RE C programs. Adding a dependency requires maintainer approval.
 - **Schemas:** Outgoing server events must validate against [schema/event.schema.json](schema/event.schema.json); local sensor records against [schema/sensor-record.schema.json](schema/sensor-record.schema.json).
 - **Accuracy:** Document the source and confidence for any constant or claim about kernel/Tracee behaviour. Use Python integers when inspecting nanosecond timestamps.

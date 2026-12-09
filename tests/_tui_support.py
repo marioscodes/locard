@@ -10,22 +10,16 @@ import socket
 import tempfile
 import threading
 import time
-import atexit
-import functools
-import shutil
-import tempfile
 from pathlib import Path
 
 import pytest
 
 from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
-from locard.reader import replay
-from locard.replaying import iter_replay, replay_pipeline
 from locard.report import Evidence
 from locard.snapshot import ActivityItem, NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import encode_frame
-from tests._support import EDR_ROOT, GIF_SAMPLE
+from tests._support import EDR_ROOT, GIF_SAMPLE as GIF_SAMPLE
 
 SIZE = (100, 30)  # the GIF size: what is cut off here is cut off in the README
 STORY = (120, 32)

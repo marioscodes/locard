@@ -51,7 +51,6 @@ from locard.tui_frame import MAX_PAYLOADS, MAX_ROOTS, Frame, decode_frame
 from tests.factories import exec_, open_
 from tests._support import (
     CANARY_PATH,
-    EDR_ROOT,
     SAMPLE,
     FakeClock,
     make_settings as _make_settings,

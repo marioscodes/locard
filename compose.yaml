@@ -2,7 +2,7 @@
 #
 # Default stack (`docker compose up --build`) runs unprivileged with zero extra capabilities:
 # - `edr-mock-ai`, `edr-mock-code`, `edr-mock-chat`: three identical fictional AI services, plain HTTP
-#   on port 443 as non-root uid 1000, reusing tools.fakeai.make_server.
+#   on port 443 as non-root uid 1000, reusing demo.fakeai.make_server.
 # - `agent-sim`: plants canaries at start into shared volumes and loops scripted scenarios as uid 1000.
 # - `edr`: shares agent-sim's PID namespace and uid 1000 for unprivileged /proc polling, waits for
 #   agent-sim's healthcheck, and runs `--source auto` (/proc polling with PID 1 comm
@@ -28,9 +28,9 @@ services:
       - -c
       - |
         import logging, random, time
-        from tools.fakeai import make_server
+        from demo.fakeai import make_server
         logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
-        make_server("0.0.0.0", 443, "/app/tools/fakeai_responses", random.Random(), time.sleep).serve_forever()
+        make_server("0.0.0.0", 443, "/app/demo/fakeai_responses", random.Random(), time.sleep).serve_forever()
 
   # two more fictional AI services, identical to edr-mock-ai (same anchor), so the demo shows
   # more than one vendor. Their names map to vendors in demo/config/ai_domains.toml.
@@ -138,7 +138,7 @@ services:
     cap_add: [SYS_ADMIN, SYS_RESOURCE, NET_ADMIN, SYSLOG]
     volumes:
       - /etc/os-release:/etc/os-release-host:ro
-      - ./tracee:/policies:ro,z  # z relabels the bind mount for SELinux hosts (e.g. Fedora)
+      - ./config/tracee:/policies:ro,z  # z relabels the bind mount for SELinux hosts (e.g. Fedora)
       - tracee-out:/out
     command:
       - --capabilities

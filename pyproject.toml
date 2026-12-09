@@ -1,19 +1,29 @@
 [project]
 name = "locard"
 version = "0.1.0"
-description = "Locard Linux EDR sensor: finds AI agents by what their processes do"
+description = "Linux endpoint sensor that detects autonomous AI agents by process behaviour"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 requires-python = ">=3.11"
+authors = [
+    {name = "Marios Fragakis"},
+]
+keywords = ["security", "edr", "ebpf", "linux", "ai-agents", "detection"]
 dependencies = []
 classifiers = [
-    "License :: OSI Approved :: Apache Software License",
+    "Development Status :: 3 - Alpha",
     "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Security",
 ]
+
+[project.urls]
+Homepage = "https://github.com/marioscodes/locard"
+Repository = "https://github.com/marioscodes/locard"
+Issues = "https://github.com/marioscodes/locard/issues"
 
 [project.scripts]
 locard = "locard.__main__:main"
@@ -21,9 +31,10 @@ locard = "locard.__main__:main"
 [project.optional-dependencies]
 test = ["pytest>=8", "jsonschema>=4.18", "referencing>=0.30", "pyyaml>=6"]
 tui = ["textual>=8.2,<9"]
+dev = ["ruff>=0.8"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
@@ -31,9 +42,21 @@ packages = ["locard", "locard.detectors", "locard._config", "locard.tui"]
 package-dir = {"locard._config" = "config"}
 
 [tool.setuptools.package-data]
-"locard._config" = ["*.toml", "*.json"]
+"locard._config" = ["*.toml", "*.json", "tracee/*.yaml"]
 "locard.tui" = ["tui.tcss"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+"locard/tui/views.py" = ["F401"]
+"tests/*.py" = ["F811"]

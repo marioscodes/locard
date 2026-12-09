@@ -55,4 +55,4 @@ The rule files in `config/` cover AI signals and domains, decoys, sensitive file
 
 `sensor/` holds the observe-only CO-RE eBPF programs (`sensor/bpf/`), Go loader (`sensor/cmd/locard-sensor/`), NDJSON record types (`sensor/internal/record/`), and stdout/Unix-socket fanout (`sensor/internal/output/`).
 
-[tools/check_bpf_helpers.py](../tools/check_bpf_helpers.py) enforces the observe-only BPF helper allowlist on compiled `.bpf.o` objects under `sensor/bpf/`. [tools/fakeai.py](../tools/fakeai.py) serves canned AI replies for the Docker Compose demo.
+[sensor/scripts/check_bpf_helpers.py](../sensor/scripts/check_bpf_helpers.py) enforces the observe-only BPF helper allowlist on compiled `.bpf.o` objects under `sensor/bpf/`. [demo/fakeai.py](../demo/fakeai.py) serves canned AI replies for the Docker Compose demo, and [config/tracee/policy.yaml](../config/tracee/policy.yaml) holds the opt-in Tracee policy.

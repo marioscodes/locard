@@ -32,24 +32,19 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
 
 import pytest
 
-from locard.detectors.agent_loop import LoopState
 from locard.events import ProcKey
 from locard.reader import replay
 from locard.detectors.agent_loop import AgentLoopDetector, load_agent_loop_config
 from locard.pipeline import Pipeline
 from locard.replaying import REPLAY_AGENT_ID, REPLAY_POLICY_VERSION, iter_replay
-from locard.report import Evidence
 from locard.snapshot import (
     ACTIVITY_KINDS,
     MAX_ACTIVITY_CHARS,
     MAX_ACTIVITY_ITEMS,
     ActivityItem,
-    NodeSnapshot,
-    RootSnapshot,
     Snapshot,
 )
 from locard.tui_frame import (

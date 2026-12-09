@@ -31,12 +31,7 @@ Interface the tests assume (pinned by the test writer; the card leaves the names
 
 from __future__ import annotations
 
-import asyncio
 import json
-import queue
-import socket
-import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -49,12 +44,9 @@ from locard.snapshot import NodeSnapshot, RootSnapshot, Snapshot
 from locard.tui_frame import FRAME_VERSION, encode_frame
 from tests._tui_support import (
     NS,
-    SCENARIO_TIMEOUT_S,
     SIZE,
     T0,
     WAIT_S,
-    FakeSensor,
-    Sensors,
     _FakeApp,
     _live_app as _app,
     _main_code,

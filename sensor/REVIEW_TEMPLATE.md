@@ -1,6 +1,6 @@
 # BPF Hook Review Sheet Template
 
-Every PR that adds or modifies a BPF program under `sensor/bpf/` **must** include a completed copy of this sheet in the PR description (or `planning/reviews/<stage>-review-sheet.md`). All BPF programs and loader changes are **core** and require maintainer approval.
+Every PR that adds or modifies a BPF program under `sensor/bpf/` **must** include a completed copy of this sheet in the PR description. All BPF programs and loader changes are **core** and require maintainer approval.
 
 ## 1. Hook & Kernel Compatibility
 - **Program file & section:** `sensor/bpf/<name>.bpf.c` (`SEC("...")`)
@@ -25,5 +25,5 @@ Every PR that adds or modifies a BPF program under `sensor/bpf/` **must** includ
 - **Attach failure:** logged and listed in `sensor_hello.hooks_failed`
 
 ## 5. Observe-Only & Verifier Verification
-- **`tools/check_bpf_helpers.py` output:** paste exact command + `OK` output
+- **`sensor/scripts/check_bpf_helpers.py` output:** paste exact command + `OK` output
 - **Verifier log summary:** instruction count, stack usage (bytes / 512 max), kernel version tested
