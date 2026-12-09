@@ -94,7 +94,7 @@ make -C sensor check-helpers test build
 
 ## Evaluation
 
-Evaluated on **held-out recordings, scored once** with pre-registered configs frozen before scoring (archived under tag `archive/v0.1-eval-harness`). Recordings were split by whole session into fit, tune, and report sets. Wilson 95% intervals and full caveats are in [`docs/usage.md`](docs/usage.md#results-held-out-scored-once-see-the-exposure-note-below).
+Evaluated on **held-out recordings, scored once** with pre-registered configs frozen before scoring (archived under tag `archive/v0.1-eval-harness`). Recordings were split by whole session into fit, tune, and report sets. Wilson 95% intervals and full caveats are in [`docs/evaluation.md`](docs/evaluation.md).
 
 | Benchmark | Shipped config |
 |---|---|
